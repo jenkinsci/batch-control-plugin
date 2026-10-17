@@ -4,7 +4,7 @@ configure-without-grant with their remedies; its buttons post to the existing mo
 while a monitor is dismissed; the monitors link to the section; nobody else sees it; with the Batch Control strategy
 missing, the warning comes from batch-control-strategy alone (UX-2).
 
-usage: python admin_checks.py [ASMRDUG]   rows: out/admin_checks.jsonl, shots: screenshots/run-27/R27-D4-*.png
+usage: python admin_checks.py [ASMRDUGN]   rows: out/admin_checks.jsonl, shots: screenshots/run-27/R27-D4-*.png
 Fixture of every CI shard: change control on, the Batch Control matrix strategy, no build authenticator (so
 batch-control-strategy reports that builds run as SYSTEM), and the account configurer holding Job/Configure from the
 strategy (so configure-without-grant lists it). Item: r27-q"x'y (core accepts the quotes), saved by the requester under
@@ -15,20 +15,24 @@ A  arrangement: monitors enabled and the Batch Control strategy installed (resto
    both monitors are activated and Manage Jenkins lists the item.
 S  #7 the administrator's overview has the "Administrator checks" section; it names configurer (configure-without-grant),
    the SYSTEM build-authorization finding (batch-control-strategy) and r27-q"x'y exactly (escaped), and links the remedy,
-   the security configuration.
+   the security configuration; the heading is the anchor administrator-checks.
 M  #7 on Manage Jenkins each of the two monitors links to the Batch Control overview (the section); following the link in
    the browser lands on the section.
 R  #7 the section's "Mark as reviewed" for r27-q"x'y posts to the existing markReviewed endpoint (core's confirmation,
    OK): the item is no longer listed, in the section nor on Manage Jenkins.
 D  #7 the administrator dismisses both monitors on Manage Jenkins (core's Dismiss buttons): both are disabled (server
-   state), and the section still lists both monitors' findings. The monitors are enabled again afterwards.
+   state), and the section still lists both monitors' findings, with a note per monitor that it is dismissed (counted
+   as the added mentions of "dismissed" against section S). The monitors are enabled again afterwards.
 U  #7 / UX-2 with the plain strategy installed (arrangement: the monitor's revert endpoint): Manage Jenkins shows the
    missing-strategy warning once, from batch-control-strategy (configure-without-grant is not shown); the section offers
    the migrate remedy and pressing it (core's confirmation, OK) installs the Batch Control strategy again. Guard: the
    BatchControl/Manage holder (manager) is refused migrate with 403.
-G  #7 nobody else sees the section: manager (BatchControl/Manage), requester and reqonly (Request) and approver-1
-   (Approve) get the overview (no 5xx) without the heading, a monitor endpoint or a finding, hidden parts included.
-cleanup: monitors enabled, the Batch Control strategy restored, the requester's r27-q window revoked."""
+G  #7 nobody else sees the section: manager (BatchControl/Manage), requester and reqonly (Request), approver-1
+   (Approve) and r27-auditor (ViewHistory only, created here) get the overview (no 5xx) without the heading, a monitor
+   endpoint or a finding, hidden parts included.
+N  #7 with no finding (change control switched off for the section, so neither monitor is activated) the administrator's
+   section is one line saying there is nothing to report; change control is switched on again.
+cleanup: monitors enabled, change control on, the Batch Control strategy restored, the requester's r27-q window revoked."""
 import html
 import re
 import sys
@@ -43,6 +47,11 @@ lib.LOGNAME[0] = "admin_checks"
 ITEM = "r27-q\"x'y"
 HEADING = "Administrator checks"
 SM, CWG = lib.STRATEGY_MONITOR, lib.CWG_MONITOR
+ANCHOR = "administrator-checks"
+AUDITOR = "r27-auditor"
+AUDITOR_PERMS = ["hudson.model.Hudson.Read", lib.BC + ".security.BatchControlPermissions.ViewHistory"]
+CC_SET = """def cfg = io.jenkins.plugins.batchcontrol.config.BatchControlGlobalConfiguration.get()
+cfg.setChangeControlEnabled(%s); cfg.save(); return String.valueOf(cfg.changeControlEnabled)"""
 S = {}
 # The section under the "Administrator checks" heading: its closest <section> in the main panel, else the heading and its
 # following siblings up to the next heading of the same or a higher level. Marks the parts with data-r27-sec.
@@ -58,7 +67,7 @@ SECTION_JS = """(heading) => { const h = [...document.querySelectorAll('#main-pa
     const t = e.tagName === 'FORM' ? e.getAttribute('action') : (e.getAttribute('formaction') || e.getAttribute('data-url') || e.getAttribute('href'));
     if (t) targets.push({tag: e.tagName.toLowerCase(), target: t, text: e.textContent.replace(/\\s+/g, ' ').trim().slice(0, 80),
       title: e.getAttribute('data-title')}); }));
-  return {tag: h.tagName.toLowerCase(), text: parts.map(p => p.textContent).join('\\n'), targets,
+  return {tag: h.tagName.toLowerCase(), id: h.id, text: parts.map(p => p.textContent).join('\\n'), targets,
           hasItalic: parts.some(p => p.querySelector('i'))}; }"""
 MONITOR_JS = """(id) => { const m = document.querySelector(`[data-monitor-id="${id}"]`); if (!m) return null;
   return {text: m.textContent.replace(/\\s+/g, ' ').trim().slice(0, 600),
@@ -112,6 +121,8 @@ def sec_S():
           and "system" in text.lower(), text=norm(text)[:600])
     check("S", "D4 #7 the section names the changed item r27-q\"x'y exactly (escaped in text)", ITEM in text,
           text=norm(text)[:600])
+    check("S", "D4 #7 the section's heading is the anchor 'administrator-checks' the monitors link to",
+          (sec or {}).get("id") == ANCHOR, id=(sec or {}).get("id"))
     targets = [t["target"] for t in (sec or {}).get("targets", [])]
     check("S", "D4 #7 the section links the findings' remedy, the security configuration",
           any(t.rstrip("/").endswith("/manage/configureSecurity") for t in targets), targets=targets[:20])
@@ -145,6 +156,9 @@ def sec_M():
     s.done()
     check("M", "D4 #7 following the strategy monitor's link in the browser lands on the overview with the section",
           landed is not None and sec is not None, landed=landed)
+    check("M", "D4 #7 each monitor's link to the overview targets the section (fragment #administrator-checks)",
+          all(any(l == f"{want}#{ANCHOR}" for l in (m or {}).get("links", [])) for m in mon.values()),
+          links={i: (m or {}).get("links") for i, m in mon.items()})
 
 
 def sec_R():
@@ -178,6 +192,9 @@ def sec_R():
     s.done()
     check("R", "D4 #7 the section offers 'Mark as reviewed' for r27-q\"x'y, posting to the existing markReviewed endpoint",
           bool(ctl), controls=ctl[:3], all_targets=[t["target"] for t in (sec or {}).get("targets", [])][:12])
+    titles = [html.unescape(t.get("title") or "") for t in ctl]
+    check("R", "D4 #7 escaping: the control's confirmation names r27-q\"x'y exactly, quoted (attribute round trip)",
+          any(f"\u201c{ITEM}\u201d" in t for t in titles), titles=titles)
     s = Session("admin")
     s.go("/batch-control/")
     after = section(s)
@@ -211,6 +228,11 @@ def sec_D():
     s.shot("[data-r27-sec='0']" if sec else "#main-panel", "R27-D4-D-02-section-while-dismissed")
     s.done()
     text = (sec or {}).get("text") or ""
+    base = ((S.get("section") or {}).get("text") or "").lower().count("dismissed")
+    added = text.lower().count("dismissed") - base
+    check("D", "D4 #7 the section notes for each dismissed monitor that it is dismissed on Manage Jenkins",
+          sec is not None and added >= 2, added=added,
+          notes=[norm(l) for l in text.splitlines() if "dismissed" in l.lower()])
     check("D", "D4 #7 with both monitors dismissed the section still lists configure-without-grant's finding "
           "(configurer) and batch-control-strategy's (SYSTEM)", sec is not None and "configurer" in text
           and "system" in text.lower(), text=norm(text)[:400])
@@ -265,7 +287,10 @@ def sec_U():
 
 
 def sec_G():
-    for who in ("manager", "requester", "reqonly", "approver-1"):
+    perms = lib.L25.ensure_account(AUDITOR, AUDITOR_PERMS).split(",")
+    check("G", "arrangement: r27-auditor holds Overall/Read and BatchControl/ViewHistory only",
+          set(AUDITOR_PERMS) <= set(perms) and "hudson.model.Hudson.Administer" not in perms, perms=perms)
+    for who in ("manager", "requester", "reqonly", "approver-1", AUDITOR):
         s = Session(who)
         r = s.go("/batch-control/")
         page = s.page.content()
@@ -277,9 +302,27 @@ def sec_G():
               status=r.status if r else None, found=found)
 
 
+def sec_N():
+    off = lib.gv(CC_SET % "false")
+    mon = lib.monitors()
+    s = Session("admin")
+    r = s.go("/batch-control/")
+    sec = section(s)
+    s.shot("[data-r27-sec='0']" if sec else "#main-panel", "R27-D4-N-01-section-no-findings")
+    s.done()
+    S["cc_on"] = lib.gv(CC_SET % "true")
+    check("N", "arrangement: change control switched off; guard: neither monitor is activated",
+          off == "false" and all(m and not m["activated"] for m in mon.values()), change_control=off, monitors=mon)
+    text = norm((sec or {}).get("text") or "")
+    check("N", "D4 #7 with no finding the section is one line saying there is nothing to report",
+          r is not None and r.status == 200 and sec is not None and "nothing to report" in text.lower()
+          and "configurer" not in text and "system" not in text.lower() and not (sec or {}).get("targets"),
+          text=text[:300], restored=S["cc_on"])
+
+
 def cleanup():
-    note("cleanup", "restore", monitors=lib.enable_monitors(), strategy=lib.restore_strategy(),
+    note("cleanup", "restore", change_control=lib.gv(CC_SET % "true"), monitors=lib.enable_monitors(), strategy=lib.restore_strategy(),
          swept=lib.sweep("requester", "r27-q"))
 
 
-lib.run(sys.argv, {"A": sec_A, "S": sec_S, "M": sec_M, "R": sec_R, "D": sec_D, "U": sec_U, "G": sec_G}, cleanup)
+lib.run(sys.argv, {"A": sec_A, "S": sec_S, "M": sec_M, "R": sec_R, "D": sec_D, "U": sec_U, "G": sec_G, "N": sec_N}, cleanup)

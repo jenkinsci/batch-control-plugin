@@ -491,11 +491,12 @@ UNITS = [
              "Request Run through the job page dialog and lands on their own request page with 200"),
     # e2e-27 D4 (Wave D, #7, D-86). r27/admin_checks.py arranges its own item (r27-q"x'y) and a window it revokes; it
     # dismisses both Batch Control monitors and reverts the strategy, and enables the monitors and restores the Batch
-    # Control strategy again (also in its cleanup).
+    # Control strategy again (also in its cleanup); it switches change control off for one section and on again.
     Unit("r27-admin-checks", 0.6, [("r27-admin-checks", py("r27/admin_checks.py"))], group="admin and role strategy",
          doc="e2e-27 D4: the overview's 'Administrator checks' section (Administer only) lists both monitors' findings "
              "with remedies, also while the monitors are dismissed through the UI; Mark as reviewed and migrate work "
-             "from it; the monitors link to it; UX-2 missing strategy warned once; nobody else sees it"),
+             "from it; the monitors link to it; UX-2 missing strategy warned once; nobody else (auditor included) sees "
+             "it; with no finding one line says there is nothing to report"),
     # e2e-22 R3-04 (bug-hunt batch B). r22/grant_monitor.py arranges its own item (r22-monitor) and holds the GrantService
     # monitor for 10 s from the script console while the requester's REST requests run; REST only, no screenshot.
     Unit("r22-grant-monitor", 0.3, [("r22-grant-monitor", py("r22/grant_monitor.py"))],
