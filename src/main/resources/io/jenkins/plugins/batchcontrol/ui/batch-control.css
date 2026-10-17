@@ -148,3 +148,12 @@
 .batch-control-duplicate-name {
   margin-top: 0.75rem;
 }
+
+/*
+ * D-86 (#7, ops/ConfigureWithoutGrantMonitor/findings.jelly): the table of standing Configure
+ * holders inside a monitor message or the Administrator checks section, as wide as its content.
+ */
+.batch-control-monitor-table {
+  width: auto;
+  margin: 0.5rem 0;
+}

@@ -1,0 +1,138 @@
+<?jelly escape-by-default='true'?>
+<!-- D-86 (#7): the findings of the batch-control-strategy monitor with their remedies, shared by
+     the monitor (message.jelly) and the Administrator checks section of the Batch Control
+     overview, which shows them whether or not the monitor is enabled or dismissed. "it" is the
+     monitor. Item names are user input: escaped by default, shown in code and quoted in the
+     confirmation dialogs. -->
+<j:jelly xmlns:j="jelly:core" xmlns:l="/lib/layout">
+  <!-- Hosting review 2026-10-02: no block starts with a p (a p adds padding on top of the
+       alert). Each block is a div; every block after the first shown one gets the core
+       margin utility, tracked in "gap" since each block is conditional. -->
+  <j:set var="gap" value=""/>
+  <j:if test="${it.strategyUnsupported}">
+    <j:if test="${it.perItemWidening}">
+      <!-- e2e-06 DEF-04: no icon of its own, the alert already shows the monitor's icon. -->
+      <div class="jenkins-!-warning-color">
+        <strong>Before you install:</strong> converting from the installed global matrix
+        strategy makes per-item authorization properties effective. Any per-item authorization
+        property already present on a folder, job or agent will start granting the permissions
+        it lists. Check those properties first.
+      </div>
+      <j:set var="gap" value="jenkins-!-margin-top-2"/>
+    </j:if>
+    <div class="${gap}">
+      <strong>Batch Control:</strong> change control is enabled, but the installed authorization
+      strategy (${it.installedStrategyName ?: 'none'}) is not a Batch Control strategy, so active
+      grants do not confer any permission. Install the matching Batch Control strategy to restore
+      just-in-time change control.
+    </div>
+    <j:set var="gap" value="jenkins-!-margin-top-2"/>
+  </j:if>
+  <j:if test="${it.buildAuthenticatorMissing}">
+    <div class="${gap}">
+      <strong>Batch Control:</strong> change control is enabled, but no build authenticator is
+      configured, so builds run as SYSTEM. A build (for example a Pipeline <code>properties</code>
+      step or a Job DSL seed job) can then change authorization outside Batch Control's
+      self-grant guard. Install and configure
+      <a href="https://plugins.jenkins.io/authorize-project/">Authorize Project</a> under
+      <a href="${rootURL}/manage/configureSecurity">Security</a>.
+    </div>
+    <j:set var="gap" value="jenkins-!-margin-top-2"/>
+  </j:if>
+  <!-- D-50a (SPEC item 2): one fixed warning with no job names, while change control is on and
+       builds can run as SYSTEM or as an account with Configure (D-50b,
+       BatchControlStrategyMonitor#isBuildsMayRunAsSystem). -->
+  <j:if test="${it.buildsMayRunAsSystem}">
+    <div class="${gap}">
+      <strong>Batch Control:</strong> builds on this instance can run as SYSTEM or as an account
+      that already has Configure permission, so a holder of a Configure permission window can
+      make a build change a job's permissions permanently. Set a global default build
+      authorization in <a href="https://plugins.jenkins.io/authorize-project/">Authorize Project</a>
+      under <a href="${rootURL}/manage/configureSecurity">Security</a> that runs every build as
+      an account without Configure permission (for example "Run as Specific User" with a
+      dedicated low-privilege account). "Run as the user who triggered the build" is only safe
+      together with such a fallback, because timer and SCM builds have no triggering user. A
+      strategy on a single job is not enough.
+    </div>
+    <j:set var="gap" value="jenkins-!-margin-top-2"/>
+  </j:if>
+  <!-- D-58a (4): items in the "changed under a grant" state (at most 50, sorted), from
+       BatchControlStrategyMonitor#getItemsChangedUnderGrant. Administrator-only page; names are
+       escaped by default. An item that no longer resolves is listed as plain text. -->
+  <j:set var="changedItems" value="${it.itemsChangedUnderGrant}"/>
+  <!-- D-58c: the marked runs come from the Batch Control root action (ui.ReplayedRuns). -->
+  <j:set var="bcRoot" value="${app.getExtensionList('io.jenkins.plugins.batchcontrol.action.BatchControlRootAction').get(0)}"/>
+  <j:if test="${!empty(changedItems)}">
+    <div class="${gap}">
+      <strong>Batch Control:</strong> these items were saved or created by a user whose
+      permission came only from a temporary permission window (the window and its holder are
+      named for each item; the item may have been moved or renamed since), and nobody has
+      reviewed them yet. Until an item is marked as reviewed (below, or by a user with
+      Configure permission and Batch Control/Request on the job's Batch Control page), changes
+      that widen its authorization are undone, whoever saves it. Saving the item does not end
+      this.
+    </div>
+    <!-- D-58b (3): a deliberate review per item (POST, crumb added to every POST form by
+         Jenkins; BatchControlStrategyMonitor#doMarkReviewed checks Administer). -->
+    <div class="jenkins-!-margin-top-2">
+      Check what was changed under the permission window (Batch Control
+      <a href="${rootURL}/batch-control/changes/">Changes</a> tab) and the Pipeline script
+      first, then mark the item as reviewed.
+    </div>
+    <ul>
+      <j:forEach var="name" items="${changedItems}">
+        <j:set var="changedItem" value="${app.getItemByFullName(name)}"/>
+        <li>
+          <j:choose>
+            <j:when test="${changedItem != null}">
+              <a href="${rootURL}/${changedItem.url}configure"><code>${name}</code></a>
+              <!-- Name the window that recorded the change (Administer-only page). -->
+              <j:set var="changedBy" value="${bcRoot.changedUnderGrant(name)}"/>
+              <j:if test="${changedBy != null}">
+                <span class="jenkins-!-margin-left-1" data-batch-control-changed-by="${changedBy.grantId}">
+                  changed by ${changedBy.user} under permission window ${changedBy.grantId}
+                  for ${changedBy.scopeFullName}
+                </span>
+              </j:if>
+              <j:set var="itemRuns" value="${bcRoot.markedRuns(name)}"/>
+              <j:if test="${!empty(itemRuns)}">
+                <div>These runs were replayed under a temporary permission window; only an administrator can re-run them.</div>
+                <ul>
+                  <j:forEach var="r" items="${itemRuns}">
+                    <li>
+                      <j:choose>
+                        <j:when test="${r.url != null}"><a href="${rootURL}/${r.url}">${r.id}</a></j:when>
+                        <j:otherwise>${r.id}</j:otherwise>
+                      </j:choose>
+                    </li>
+                  </j:forEach>
+                </ul>
+              </j:if>
+              <!-- e2e-06 DEF-04: not a form, core floats every form in a monitor body to the
+                   right edge. core's l:confirmationLink POSTs (crumb added by core's script)
+                   with the item as the single query parameter doMarkReviewed reads. A plain
+                   jenkins-button: a tertiary one reads as plain text inside the alert. -->
+              <l:confirmationLink href="${rootURL}/${it.url}/markReviewed?item=${h.urlEncode(name)}" post="true"
+                                  class="jenkins-button jenkins-!-margin-left-1"
+                                  title="Mark &#8220;${name}&#8221; as reviewed?"
+                                  message="It is no longer listed here. Changes that widen its authorization are no longer undone, unless a folder above it or an active permission window still guards it."
+                                  okText="Mark as reviewed">Mark as reviewed</l:confirmationLink>
+            </j:when>
+            <j:otherwise>
+              <!-- #1.4 (security-30 S-30-06): a listed name that no longer resolves (the item
+                   was deleted, or renamed or moved while Jenkins was down) can still be marked
+                   reviewed from here; doMarkReviewed clears such a listed name (S-29-04). -->
+              <code>${name}</code>
+              <span class="jenkins-!-margin-left-1">(no item has this name now)</span>
+              <l:confirmationLink href="${rootURL}/${it.url}/markReviewed?item=${h.urlEncode(name)}" post="true"
+                                  class="jenkins-button jenkins-!-margin-left-1"
+                                  title="Mark &#8220;${name}&#8221; as reviewed?"
+                                  message="No item has this name now. It is no longer listed here."
+                                  okText="Mark as reviewed">Mark as reviewed</l:confirmationLink>
+            </j:otherwise>
+          </j:choose>
+        </li>
+      </j:forEach>
+    </ul>
+  </j:if>
+</j:jelly>
