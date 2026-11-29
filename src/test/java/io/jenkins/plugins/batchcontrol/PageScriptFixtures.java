@@ -3,6 +3,7 @@ package io.jenkins.plugins.batchcontrol;
 import org.htmlunit.Page;
 import org.htmlunit.WebClient;
 import org.htmlunit.WebWindow;
+import org.htmlunit.javascript.background.JavaScriptJob;
 import org.htmlunit.javascript.background.JavaScriptJobManager;
 
 import static org.junit.jupiter.api.Assertions.fail;
@@ -55,6 +56,17 @@ final class PageScriptFixtures {
         return page;
     }
 
+    /** True while a job is running or the earliest queued job is due within {@link #DUE_NOW_MS}. */
+    private static boolean isDueSoon(JavaScriptJobManager jobs) {
+        if (jobs.getJobCount() == 0) {
+            return false;
+        }
+        JavaScriptJob earliest = jobs.getEarliestJob();
+        // No queued job but a count above 0 means a job is running.
+        return earliest == null
+                || earliest.getTargetExecutionTime() - System.currentTimeMillis() <= DUE_NOW_MS;
+    }
+
     /** Waits until no window of {@code wc} has a queued or running background JavaScript job. */
     static void settle(WebClient wc) {
         long deadline = System.currentTimeMillis() + TIMEOUT_MS;
@@ -68,11 +80,18 @@ final class PageScriptFixtures {
                 }
                 idle = false;
                 busy.append(jobs.jobStatusDump(null));
-                // Run everything that is due now, and what that starts in turn, to the end.
-                jobs.waitForJobsStartingBefore(DUE_NOW_MS);
-                // Cancel the timers that are left (the Builds card's next refresh). A job that
-                // started in the meantime keeps the count above 0, so the loop checks again.
-                jobs.removeAllJobs();
+                // Run everything that is due now, and what that starts in turn, to the end. The
+                // deadline is fixed per call, so a job that runs past it can schedule a
+                // continuation that is due soon; keep waiting until nothing is running and the
+                // earliest job left is not due within the window. Only then are the far-off
+                // timers (the Builds card's next refresh) cancelled, so a job that was due soon
+                // is never dropped, however slow the runner is.
+                do {
+                    jobs.waitForJobsStartingBefore(DUE_NOW_MS);
+                } while (isDueSoon(jobs) && System.currentTimeMillis() <= deadline);
+                if (!isDueSoon(jobs)) {
+                    jobs.removeAllJobs();
+                }
             }
             if (idle) {
                 return;
