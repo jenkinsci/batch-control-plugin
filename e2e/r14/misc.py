@@ -691,7 +691,8 @@ def choose_theme(page, theme):
     radios = page.locator(f"input[data-theme={theme}]")
     radios.first.wait_for(state="attached")
     for choice in radios.all():
-        choice.check(force=True)
+        choice.evaluate("e => e.click()")  # the input sits behind its label button: a forced check never reaches it
+    assert all(c.is_checked() for c in radios.all()), f"the Appearance page left a {theme} radio unchecked"
 
 
 def sec_K():

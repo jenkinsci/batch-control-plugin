@@ -1143,7 +1143,8 @@ def set_theme(who, theme):
     radios = s.page.locator(f"input[data-theme={theme}]")
     radios.first.wait_for(state="attached")
     for choice in radios.all():
-        choice.check(force=True)
+        choice.evaluate("e => e.click()")  # the input sits behind its label button: a forced check never reaches it
+    assert all(c.is_checked() for c in radios.all()), f"the Appearance page left a {theme} radio unchecked"
     with s.page.expect_navigation(timeout=20000):
         s.page.locator("button[name=Submit]").first.click()
     s.page.wait_for_load_state("load")

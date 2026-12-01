@@ -39,7 +39,11 @@ if (step === 'set') {
   // page has this theme whatever the browser's scheme (one radio on the older picker; none fails here, as before)
   const radios = page.locator(`input[data-theme="${theme}"]`);
   await radios.first().waitFor({ state: 'attached' });
-  for (const radio of await radios.all()) await radio.check({ force: true });
+  // the input sits behind its label button: a forced check never reaches it
+  for (const radio of await radios.all()) await radio.evaluate((e) => e.click());
+  for (const radio of await radios.all()) {
+    if (!(await radio.isChecked())) throw new Error(`the Appearance page left a ${theme} radio unchecked`);
+  }
   await shot(page, radios.first().locator('xpath=ancestor::*[contains(@class,"jenkins-radio") or contains(@class,"radio-block")][1]'), `T-00-appearance-${theme}`);
   await Promise.all([page.waitForLoadState('load'), page.click('button[name="Submit"]')]);
   const bg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
