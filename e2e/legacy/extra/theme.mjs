@@ -35,8 +35,16 @@ if (step === 'set') {
   const theme = a[0];
   const { page } = await login('admin');
   await page.goto(`${BASE}/manage/appearance/`);
-  await page.locator(`input[data-theme="${theme}"]`).check({ force: true });
-  await shot(page, page.locator(`input[data-theme="${theme}"]`).locator('xpath=ancestor::*[contains(@class,"jenkins-radio") or contains(@class,"radio-block")][1]'), `T-00-appearance-${theme}`);
+  // theme-manager 369 offers each theme twice, for the light and the dark colour-scheme role: choose both, so the
+  // page has this theme whatever the browser's scheme (one radio on the older picker; none fails here, as before)
+  const radios = page.locator(`input[data-theme="${theme}"]`);
+  await radios.first().waitFor({ state: 'attached' });
+  // the input sits behind its label button: a forced check never reaches it
+  for (const radio of await radios.all()) await radio.evaluate((e) => e.click());
+  for (const radio of await radios.all()) {
+    if (!(await radio.isChecked())) throw new Error(`the Appearance page left a ${theme} radio unchecked`);
+  }
+  await shot(page, radios.first().locator('xpath=ancestor::*[contains(@class,"jenkins-radio") or contains(@class,"radio-block")][1]'), `T-00-appearance-${theme}`);
   await Promise.all([page.waitForLoadState('load'), page.click('button[name="Submit"]')]);
   const bg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
   log('theme set', theme, '-> body background', bg, 'data-theme', await page.evaluate(() => document.documentElement.dataset.theme || ''));

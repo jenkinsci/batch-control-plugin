@@ -1138,7 +1138,13 @@ def set_theme(who, theme):
     """`who` chooses the theme on the account's Appearance page ('none' is the default, light)."""
     s = Session(who)
     s.go(f"/user/{who}/appearance/")
-    s.page.locator(f"input[data-theme={theme}]").check(force=True)
+    # theme-manager 369 offers each theme twice, for the light and the dark colour-scheme role: choose both, so the
+    # page has this theme whatever the browser's scheme (one radio on the older picker; none fails here, as before)
+    radios = s.page.locator(f"input[data-theme={theme}]")
+    radios.first.wait_for(state="attached")
+    for choice in radios.all():
+        choice.evaluate("e => e.click()")  # the input sits behind its label button: a forced check never reaches it
+    assert all(c.is_checked() for c in radios.all()), f"the Appearance page left a {theme} radio unchecked"
     with s.page.expect_navigation(timeout=20000):
         s.page.locator("button[name=Submit]").first.click()
     s.page.wait_for_load_state("load")

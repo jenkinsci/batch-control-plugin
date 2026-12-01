@@ -684,6 +684,17 @@ DARK_JS = """() => {
 }"""
 
 
+def choose_theme(page, theme):
+    """Checks `theme` on the open Appearance page. theme-manager 369 offers each theme twice, for the light and the dark
+    colour-scheme role: both are chosen, so the page has this theme whatever the browser's scheme (one radio on the
+    older picker; none fails here, as before)."""
+    radios = page.locator(f"input[data-theme={theme}]")
+    radios.first.wait_for(state="attached")
+    for choice in radios.all():
+        choice.evaluate("e => e.click()")  # the input sits behind its label button: a forced check never reaches it
+    assert all(c.is_checked() for c in radios.all()), f"the Appearance page left a {theme} radio unchecked"
+
+
 def sec_K():
     ids = json.loads((lib.HERE / "out" / "ids.json").read_text())
     pages = ["/batch-control/", "/batch-control/requests/", "/batch-control/activations/", "/batch-control/grants/", "/batch-control/changes/",
@@ -698,7 +709,7 @@ def sec_K():
     light.update(s.page.evaluate(DARK_JS))  # the light theme's variables, before the switch (dark-measured compares)
     dark_rows.append(light)
     lib.log("misc", dict(light, sec="K", what="light palette"))
-    s.page.locator("input[data-theme=dark]").check(force=True)
+    choose_theme(s.page, "dark")
     s.page.locator("button[name=Submit]").first.click(); s.page.wait_for_load_state("load")
     for page in pages:
         nc = len(s.console)
@@ -718,7 +729,7 @@ def sec_K():
         lib.log("misc", dict(row, sec="K", what="dark palette"))
         s.shot("#main-panel", "K-dark-" + re.sub(r"[^a-z0-9]+", "_", page)[:50])
     s.go("/user/admin/appearance/")
-    s.page.locator("input[data-theme=none]").check(force=True)
+    choose_theme(s.page, "none")
     s.page.locator("button[name=Submit]").first.click(); s.page.wait_for_load_state("load")
     s.done()
     lib.h1.report("dark", dark_rows, {"pages": len(pages)})
