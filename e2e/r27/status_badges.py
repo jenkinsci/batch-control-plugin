@@ -187,12 +187,20 @@ def set_theme(theme):
     """approver-1 chooses the theme on the account's Appearance page ('none' is the default, light)."""
     s = Session(WHO)
     s.go(f"/user/{WHO}/appearance/")
-    s.page.locator(f"input[data-theme={theme}]").check(force=True)
+    # theme-manager 369 offers each theme twice, for the light and the dark colour-scheme role: choose both, so the
+    # page has this theme whatever the browser's scheme (one radio on the older picker; none fails here, as before)
+    radios = s.page.locator(f"input[data-theme={theme}]")
+    radios.first.wait_for(state="attached")
+    for choice in radios.all():
+        choice.evaluate("e => e.click()")  # the input sits behind its label button: a forced check never reaches it
+    assert all(c.is_checked() for c in radios.all()), f"the Appearance page left a {theme} radio unchecked"
     with s.page.expect_navigation(timeout=20000):
         s.page.locator("button[name=Submit]").first.click()
     s.page.wait_for_load_state("load")
     s.go(f"/user/{WHO}/appearance/")
-    chosen = s.page.evaluate("() => (document.querySelector('input[data-theme]:checked') || {dataset: {}}).dataset.theme")
+    # the theme every checked radio (each role) names, or the distinct ones joined with "," when the roles disagree
+    chosen = s.page.evaluate("() => [...new Set([...document.querySelectorAll('input[data-theme]:checked')]"
+                             ".map(e => e.dataset.theme))].sort().join(',') || null")
     s.done()
     return chosen
 
