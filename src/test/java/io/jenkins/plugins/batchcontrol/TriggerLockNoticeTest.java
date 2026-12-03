@@ -66,12 +66,9 @@ public class TriggerLockNoticeTest {
     }
 
     /**
-     * T-06-49 (#21, #152): a reader of a job with blockTimer on sees a notice naming blockTimer
-     * (and not blockUpstream) that points at the job configuration; with blockUpstream on, the
-     * notice names blockUpstream (and not blockTimer); with both on, both are named.
-     *
-     * <p>The "on / not off" half is read from the status part of the notice (the text before how
-     * to clear it). The how-to-clear sentence may name both field titles (T-06-114).
+     * T-06-49 (#21): a reader of a job with blockTimer on sees a notice naming blockTimer (and
+     * not blockUpstream) that points at the job configuration; with blockUpstream on, the notice
+     * names blockUpstream (and not blockTimer); with both on, both are named.
      */
     @Test
     public void t_06_49_jobPageNoticeNamesTheBlockingSwitch() throws Exception {
@@ -80,19 +77,17 @@ public class TriggerLockNoticeTest {
         job("notice-both", true, true);
 
         String timer = jobText("notice-timer");
-        String timerStatus = statusText(timer);
-        assertTrue(TIMER.matcher(timerStatus).find(), "the job page must name blockTimer while it is on: " + excerpt(timer));
-        assertFalse(UPSTREAM.matcher(timerStatus).find(), "blockUpstream is off and must not be named as on: " + excerpt(timer));
+        assertTrue(TIMER.matcher(timer).find(), "the job page must name blockTimer while it is on: " + excerpt(timer));
+        assertFalse(UPSTREAM.matcher(timer).find(), "blockUpstream is off and must not be named: " + excerpt(timer));
         assertNoticeExplainsHowToClear("notice-timer", TIMER);
 
         String upstream = jobText("notice-upstream");
-        String upstreamStatus = statusText(upstream);
-        assertTrue(UPSTREAM.matcher(upstreamStatus).find(), "the job page must name blockUpstream while it is on: " + excerpt(upstream));
-        assertFalse(TIMER.matcher(upstreamStatus).find(), "blockTimer is off and must not be named as on: " + excerpt(upstream));
+        assertTrue(UPSTREAM.matcher(upstream).find(), "the job page must name blockUpstream while it is on: " + excerpt(upstream));
+        assertFalse(TIMER.matcher(upstream).find(), "blockTimer is off and must not be named: " + excerpt(upstream));
         assertNoticeExplainsHowToClear("notice-upstream", UPSTREAM);
 
         String both = jobText("notice-both");
-        assertTrue(TIMER.matcher(statusText(both)).find() && UPSTREAM.matcher(statusText(both)).find(),
+        assertTrue(TIMER.matcher(both).find() && UPSTREAM.matcher(both).find(),
                 "with both switches on the notice must name both: " + excerpt(both));
     }
 
@@ -129,29 +124,37 @@ public class TriggerLockNoticeTest {
     }
 
     /**
-     * T-06-114 (#152): the how-to-clear sentence names the two job-configuration field titles
-     * ("Block cron (timer) triggers" and "Block upstream triggers") and does not point at a
+     * T-06-114 (#152): the how-to-clear sentence names the field title of the switch that is
+     * on, does not name the title of a switch that is off, and does not point at a
      * "Batch Control section". A reader is not linked to the configure page; a user who may
      * configure the job is linked to it from that sentence.
      *
-     * <p>The fixture is a job with only blockTimer on, so both titles can appear together only
-     * in the how-to-clear sentence (the status list names only the switch that is on).
+     * <p>With only blockTimer on, the sentence names "Block cron (timer) triggers" and not
+     * "Block upstream triggers". With only blockUpstream on, it names "Block upstream
+     * triggers" and not the cron title.
      */
     @Test
     public void t_06_114_noticeNamesTheJobConfigurationFieldTitles() throws Exception {
         job("notice-titles", true, false);
 
         HtmlPage readerPage = jobPage("notice-titles");
-        assertHowToClearNamesFieldTitles(readerPage);
+        assertHowToClearNamesTheSwitchThatIsOn(readerPage,
+                "Block cron (timer) triggers", "Block upstream triggers");
         assertFalse(howToClearLinksToConfigure(readerPage, "notice-titles"),
                 "a reader must not be linked to the configure page from the how-to-clear sentence: "
                         + excerpt(readerPage.asNormalizedText()));
 
         HtmlPage configurerPage = jobPage("notice-titles", "admin");
-        assertHowToClearNamesFieldTitles(configurerPage);
+        assertHowToClearNamesTheSwitchThatIsOn(configurerPage,
+                "Block cron (timer) triggers", "Block upstream triggers");
         assertTrue(howToClearLinksToConfigure(configurerPage, "notice-titles"),
                 "a user who may configure the job must be linked to the configure page from the how-to-clear sentence: "
                         + excerpt(configurerPage.asNormalizedText()));
+
+        job("notice-titles-upstream", false, true);
+        HtmlPage upstreamPage = jobPage("notice-titles-upstream");
+        assertHowToClearNamesTheSwitchThatIsOn(upstreamPage,
+                "Block upstream triggers", "Block cron (timer) triggers");
     }
 
     // ---------------------------------------------------------------- helpers
@@ -181,22 +184,13 @@ public class TriggerLockNoticeTest {
         return jobPage(name).asNormalizedText();
     }
 
-    /**
-     * The status part of the notice: the visible text before how to clear it. If that sentence
-     * is missing, the whole page is used, so an always-absent how-to-clear sentence cannot hide
-     * an off switch being named as on.
-     */
-    private static String statusText(String pageText) {
-        int cut = pageText.toLowerCase(Locale.ROOT).indexOf("to clear it");
-        return cut < 0 ? pageText : pageText.substring(0, cut);
-    }
-
-    private static void assertHowToClearNamesFieldTitles(HtmlPage page) {
+    private static void assertHowToClearNamesTheSwitchThatIsOn(HtmlPage page, String onTitle, String offTitle) {
         String howToClear = howToClearText(page);
-        assertTrue(howToClear.contains("Block cron (timer) triggers"),
-                "the how-to-clear sentence must name 'Block cron (timer) triggers': " + excerpt(howToClear));
-        assertTrue(howToClear.contains("Block upstream triggers"),
-                "the how-to-clear sentence must name 'Block upstream triggers': " + excerpt(howToClear));
+        assertTrue(howToClear.contains(onTitle),
+                "the how-to-clear sentence must name '" + onTitle + "': " + excerpt(howToClear));
+        assertFalse(howToClear.contains(offTitle),
+                "the how-to-clear sentence must not name '" + offTitle + "' when that switch is off: "
+                        + excerpt(howToClear));
         assertFalse(howToClear.contains("Batch Control section"),
                 "the how-to-clear sentence must not point at a 'Batch Control section': " + excerpt(howToClear));
     }
