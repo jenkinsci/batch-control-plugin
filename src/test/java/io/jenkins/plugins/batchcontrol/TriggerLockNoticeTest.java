@@ -14,6 +14,7 @@ import org.htmlunit.HttpMethod;
 import org.htmlunit.WebRequest;
 import org.htmlunit.html.DomElement;
 import org.htmlunit.html.DomNode;
+import org.htmlunit.html.HtmlAnchor;
 import org.htmlunit.html.HtmlPage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -30,14 +31,18 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * SPEC item 6, "when {@code blockTimer} or {@code blockUpstream} is on for a job, the job page
  * shows a notice naming the switch that blocks it and how to clear it (the job configuration,
  * which is change-controlled), to users who can read the job. The notice is absent when both are
- * off or when run control is off. (#21)". Matrix rows T-06-49, T-06-50 (note 86).
+ * off or when run control is off. (#21)". Matrix rows T-06-49, T-06-50 (note 86) and T-06-114
+ * (issue #152, note 381).
  *
  * <p>The switch is recognised by its name, either the field name ({@code blockTimer},
  * {@code blockUpstream}) or its label ("Block timer", "Block upstream"), case-insensitively.
  * The viewer is a plain reader (Jenkins/Read + Item/Read), who has no Configure link in the
- * sidebar, so the "how to clear it" half is measured inside the notice itself.
+ * sidebar, so the "how to clear it" half is measured inside the notice itself. T-06-114 also
+ * reads the page as a user who may configure the job, to check that the how-to-clear sentence
+ * still links the configure page.
  *
- * Written from docs/SPEC.md, issue #21 and docs/TEST-MATRIX.md only (no src/main knowledge).
+ * Written from docs/SPEC.md, issues #21 and #152, and docs/TEST-MATRIX.md only (no src/main
+ * knowledge).
  */
 @WithJenkins
 public class TriggerLockNoticeTest {
@@ -118,6 +123,40 @@ public class TriggerLockNoticeTest {
                 "control: the same job shows the notice once run control is on: " + excerpt(rcOn));
     }
 
+    /**
+     * T-06-114 (#152): the how-to-clear sentence names the field title of the switch that is
+     * on, does not name the title of a switch that is off, and does not point at a
+     * "Batch Control section". A reader is not linked to the configure page; a user who may
+     * configure the job is linked to it from that sentence.
+     *
+     * <p>With only blockTimer on, the sentence names "Block cron (timer) triggers" and not
+     * "Block upstream triggers". With only blockUpstream on, it names "Block upstream
+     * triggers" and not the cron title.
+     */
+    @Test
+    public void t_06_114_noticeNamesTheJobConfigurationFieldTitles() throws Exception {
+        job("notice-titles", true, false);
+
+        HtmlPage readerPage = jobPage("notice-titles");
+        assertHowToClearNamesTheSwitchThatIsOn(readerPage,
+                "Block cron (timer) triggers", "Block upstream triggers");
+        assertFalse(howToClearLinksToConfigure(readerPage, "notice-titles"),
+                "a reader must not be linked to the configure page from the how-to-clear sentence: "
+                        + excerpt(readerPage.asNormalizedText()));
+
+        HtmlPage configurerPage = jobPage("notice-titles", "admin");
+        assertHowToClearNamesTheSwitchThatIsOn(configurerPage,
+                "Block cron (timer) triggers", "Block upstream triggers");
+        assertTrue(howToClearLinksToConfigure(configurerPage, "notice-titles"),
+                "a user who may configure the job must be linked to the configure page from the how-to-clear sentence: "
+                        + excerpt(configurerPage.asNormalizedText()));
+
+        job("notice-titles-upstream", false, true);
+        HtmlPage upstreamPage = jobPage("notice-titles-upstream");
+        assertHowToClearNamesTheSwitchThatIsOn(upstreamPage,
+                "Block upstream triggers", "Block cron (timer) triggers");
+    }
+
     // ---------------------------------------------------------------- helpers
 
     private void job(String name, boolean blockTimer, boolean blockUpstream) throws Exception {
@@ -131,14 +170,80 @@ public class TriggerLockNoticeTest {
     }
 
     private HtmlPage jobPage(String name) throws Exception {
-        JenkinsRule.WebClient wc = j.createWebClient().withThrowExceptionOnFailingStatusCode(false).login("reader");
+        return jobPage(name, "reader");
+    }
+
+    private HtmlPage jobPage(String name, String user) throws Exception {
+        JenkinsRule.WebClient wc = j.createWebClient().withThrowExceptionOnFailingStatusCode(false).login(user);
         HtmlPage page = (HtmlPage) wc.getPage(new WebRequest(new URL(j.getURL(), "job/" + name + "/"), HttpMethod.GET));
-        assertEquals(200, page.getWebResponse().getStatusCode(), "the reader must reach job/" + name + "/");
+        assertEquals(200, page.getWebResponse().getStatusCode(), user + " must reach job/" + name + "/");
         return page;
     }
 
     private String jobText(String name) throws Exception {
         return jobPage(name).asNormalizedText();
+    }
+
+    private static void assertHowToClearNamesTheSwitchThatIsOn(HtmlPage page, String onTitle, String offTitle) {
+        String howToClear = howToClearText(page);
+        assertTrue(howToClear.contains(onTitle),
+                "the how-to-clear sentence must name '" + onTitle + "': " + excerpt(howToClear));
+        assertFalse(howToClear.contains(offTitle),
+                "the how-to-clear sentence must not name '" + offTitle + "' when that switch is off: "
+                        + excerpt(howToClear));
+        assertFalse(howToClear.contains("Batch Control section"),
+                "the how-to-clear sentence must not point at a 'Batch Control section': " + excerpt(howToClear));
+    }
+
+    private static String howToClearText(HtmlPage page) {
+        DomElement element = howToClearElement(page);
+        assertTrue(element != null, "the notice must say how to clear the block: " + excerpt(page.asNormalizedText()));
+        return element.getTextContent();
+    }
+
+    /** The innermost element whose visible text contains "To clear it". */
+    private static DomElement howToClearElement(HtmlPage page) {
+        List<DomElement> candidates = page.getByXPath("//body//*[not(self::script) and not(self::style)]");
+        for (DomElement element : candidates) {
+            String own = element.getTextContent();
+            if (own == null || !own.toLowerCase(Locale.ROOT).contains("to clear it")) {
+                continue;
+            }
+            if (hasChildContaining(element, "to clear it")) {
+                continue;
+            }
+            return element;
+        }
+        return null;
+    }
+
+    private static boolean howToClearLinksToConfigure(HtmlPage page, String name) throws Exception {
+        DomElement element = howToClearElement(page);
+        if (element == null) {
+            return false;
+        }
+        String marker = "/job/" + name + "/configure";
+        for (DomElement child : element.getElementsByTagName("a")) {
+            if (!(child instanceof HtmlAnchor)) {
+                continue;
+            }
+            String href = ((HtmlAnchor) child).getHrefAttribute();
+            if (href != null && page.getFullyQualifiedUrl(href).getPath().contains(marker)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasChildContaining(DomElement element, String phrase) {
+        String needle = phrase.toLowerCase(Locale.ROOT);
+        for (DomElement child : element.getChildElements()) {
+            String text = child.getTextContent();
+            if (text != null && text.toLowerCase(Locale.ROOT).contains(needle)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** The element naming the switch, or one of its three nearest ancestors, points at the job configuration. */
