@@ -122,6 +122,26 @@ jobs:
             .mvn/maven.config
             target/maven-line.txt
           cache-read-only: true
+      # #190: cache across runs; share one checked pair across jobs on a cold run.
+      # The downloader backs off on 429 for the one job that may contact Central.
+      - name: Cache the pinned JaCoCo jars
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: e2e/ci/.cache/jacoco
+          key: batch-control-jacoco-${{ runner.os }}-${{ hashFiles('e2e/ci/jacoco.env') }}
+      - name: Verify or fetch the pinned JaCoCo jars
+        run: e2e/ci/fetch-jacoco.sh
+      - name: Upload the verified JaCoCo jars
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: e2e-jacoco
+          path: |
+            e2e/ci/.cache/jacoco/jacocoagent.jar
+            e2e/ci/.cache/jacoco/jacococli.jar
+          # upload-artifact skips the hidden .cache directory by default.
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
       - name: Build the plugin (tests skipped)
         run: mvn -ntp -B clean package -DskipTests
       # One build for every job: the classes the coverage job reads must be the ones in the hpi.
@@ -173,6 +193,11 @@ jobs:
         with:
           name: e2e-build
           path: target/
+      - name: Download the verified JaCoCo jars
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: e2e-jacoco
+          path: e2e/ci/.cache/jacoco/
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: '3.12'
@@ -261,6 +286,11 @@ jobs:
         with:
           name: e2e-build
           path: target/
+      - name: Download the verified JaCoCo jars
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: e2e-jacoco
+          path: e2e/ci/.cache/jacoco/
       # Without merge-multiple: one directory per shard, e2e/ci/out/e2e-shard-<k>/jacoco-<k>.exec.
       - name: Download the shard outputs
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -270,7 +300,7 @@ jobs:
       - name: Install the Python packages
         id: pip
         run: pip install -r e2e/ci/requirements.txt
-      - name: Fetch the JaCoCo CLI
+      - name: Verify the JaCoCo jars
         run: e2e/ci/fetch-jacoco.sh
       # Pull request: its base commit. Push to main: the previous tip (all zeros for a new
       # branch, then there is nothing to compare with). workflow_dispatch: no base.
