@@ -65,8 +65,13 @@ def resolves(sub, name):
 
 def variants(rid, suffixes=(".VALUES", ".Values", ".values")):
     v = [(f"{rid}{s}/", f"id{s}") for s in suffixes]
-    v += [(f"{rid.upper()}/", "ID in upper case"), ("x.y/", "x.y"), (f"{rid}~1/", "id~1 (8.3 short name)"),
-          ("no-such-id.VALUES/", "no-such-id.VALUES")]
+    if rid.upper() != rid:
+        v.append((f"{rid.upper()}/", "ID in upper case"))
+    else:
+        # an id without a letter (an incident whose 6 random characters are all digits, about 1 run in 2,200) is its own
+        # upper-case spelling: that URL is the record's own URL and 200 is the right answer, so there is nothing to check
+        note("P", "the upper-case variant is skipped: the id has no letter, so its upper-case spelling is the id itself", id=rid)
+    v += [("x.y/", "x.y"), (f"{rid}~1/", "id~1 (8.3 short name)"), ("no-such-id.VALUES/", "no-such-id.VALUES")]
     return v
 
 
@@ -132,8 +137,13 @@ return d.exists() ? (d.listFiles().findAll { it.name ==~ /\\d{8}-\\d{6}-[a-z0-9]
     check("P", "the requester (no ViewHistory) gets the incidents section's 403 for the real incident id and for every malformed "
           "one alike, so the answer tells nothing about the id", gated and all(v == 403 for v in gated.values()), statuses=gated)
     # POST to the revoke endpoint with ids that are not window ids: 404, nothing revoked
-    revoke = {p: st("admin", f"/batch-control/grants/active/{p}/revoke", "POST")
-              for p in ("x.y", f"{gid}.xml", gid.upper(), f"{gid}~1")}
+    bad_ids = ["x.y", f"{gid}.xml"]
+    if gid.upper() != gid:
+        bad_ids.append(gid.upper())
+    else:
+        note("P", "the upper-case revoke id is skipped: the id has no letter, so its upper-case spelling is the id itself", id=gid)
+    bad_ids.append(f"{gid}~1")
+    revoke = {p: st("admin", f"/batch-control/grants/active/{p}/revoke", "POST") for p in bad_ids}
     check("P", "POST grants/active/<bad id>/revoke as admin answers 404 for x.y, <id>.xml, the id in upper case and <id>~1",
           all(v == 404 for v in revoke.values()), statuses=revoke)
     # server state afterwards
