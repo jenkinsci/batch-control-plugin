@@ -909,6 +909,24 @@ from scripts.
     `stashedFileParameterValueFiles/` until an administrator removes them
     (D-72).
 
+<!-- Item 57 was added after 56 and sits here by topic. The comment ends the list so that it renders as 57, not 33. -->
+
+57. **An approved run is not recovered after a restart if Jenkins takes more
+    than ten minutes to start.** Startup recovery submits the approved runs
+    that were not in the build queue when Jenkins stopped, and it waits until
+    Jenkins has completed its initialization so that core's own queue restore
+    cannot run them twice (SPEC item 4, issue #200). If that takes more than
+    ten minutes from the moment the jobs were loaded, nothing is submitted,
+    and `io.jenkins.plugins.batchcontrol.ops.StartupRecovery` logs a WARNING
+    beginning "Jenkins has not completed its initialization". The requests
+    stay `APPROVED`, their approved-run timeout counts from that moment, and
+    the timeout ends them as `EXPIRED`: a run may be missed, but it never
+    runs twice. Once a request has expired, its requester submits the run
+    again and an approver approves the new request. Do not do it sooner: an
+    approved request cannot be cancelled, and one still `APPROVED` when
+    Jenkins next starts is submitted by that start's recovery, so a restart
+    in between would run the batch twice.
+
 ## Before you switch either control on
 
 Two consequences of the design that are easy to meet unprepared. Both were
