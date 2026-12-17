@@ -72,7 +72,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * property, its settings are in force from the job's next start after the step's build, and the
  * rules of a configure-page save apply to it as well (SPEC 5, 6 and 6a; D-31, D-34, D-46).
  *
- * <p>Matrix rows T-06-115 .. T-06-118, T-06a-116 and T-06a-117 (note 383). Each step row has a
+ * <p>Matrix rows T-06-115 .. T-06-118, T-06a-116 and T-06a-117 (note 385). Each step row has a
  * configure-page twin that performs the same steps with a configure-page save instead of the step
  * and asserts the same outcome (T-06-117 for T-06-115/116, T-06a-117 for T-06a-116); T-06-118 is
  * the step on a job without the property, the path that has to keep working.
