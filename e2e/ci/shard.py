@@ -512,6 +512,25 @@ UNITS = [
          doc="#31: Deploy Plugin with the built .hpi on a clean controller without plugins installs Batch Control at the "
              "build's version and resolves cloudbees-folder, ionicons-api and caffeine-api from the update center; after "
              "a restart all are active and /batch-control/ answers; guard: none was there before"),
+    # e2e-31 (D-88 chat and webhook channels, issue #207). r31/channels.py starts its own mock webhook receiver
+    # (r31/Receiver.java run by the e2e image's JDK, a container on the shard's compose network, removed at its end and by
+    # run.sh), creates its credentials through the credentials UI, its folders and jobs (r31-*) and the account r31-inj,
+    # and at its end empties the channel list, puts the system credentials, the authorization strategy and the settings
+    # it changes back (its JCasC section re-applies the container's casc/jenkins.yaml) and cancels what it leaves
+    # pending. It needs no `last`. Its own group: no group's label fits, and the only group with room, "core windows and
+    # runs", says something else. Weight: a fresh local stack through ci/run.sh (2026-12-18, MacBook, Docker Desktop):
+    # 106 s, counted as 2.0 for the runner.
+    Unit("r31-channels", 2.0, [("r31-channels", py("r31/channels.py"))], group="chat and webhook channels",
+         doc="e2e-31 D-88: an administrator adds Secret text credentials through the credentials UI and the four channel "
+             "types on the Batch Control page (Global-scope warning, a test message per type, duplicate name refused, "
+             "every field kept after a reload, Manage Jenkins > System round trip); a BatchControl/Manage holder gets "
+             "the read-only table and neither their save nor a crafted POST changes the stored list; requester, "
+             "approvers and canceller in the browser: folder routing, one delivery per subscribed event, names, link, "
+             "reason only where included, the generic signature checked with the USER-GUIDE's snippet; mentions, links, "
+             "addresses and U+202E neutralised per type, raw in the generic webhook; three failed deliveries (three "
+             "attempts each, 2 s and 10 s apart) put the channel on Manage Jenkins with HTTP 500 and no URL, a success "
+             "clears it; the USER-GUIDE's JCasC block applies as written; no URL or secret in the log or JENKINS_HOME; "
+             "no connection at all while no channel is configured (D-12)"),
     # e2e-29 (core-flow gap audit, 2026-11-26): the rows of the coverage inventory (permission windows T1-T10, run
     # approval R1-R12) that no CI driver asserted, or only in part. Each driver arranges its own items (r29/, r29-*) and
     # accounts (w29, r29-dual) and puts back what it changes globally. Every group already had its `last` unit, so they
@@ -583,6 +602,8 @@ GROUPS = [
         "r19-gate", "r22-scripted-build", "r19-plugins", "r19-triggers", "r19-lifecycle", "r18-final"]),
     # e2e-29 (2026-11-26): the core-flow gap checks; their units name this group (group=), r29-restart is its `last`
     ("core windows and runs", []),
+    # e2e-31 (2026-12-18): the D-88 chat and webhook channels; its unit names this group (group=)
+    ("chat and webhook channels", []),
 ]
 # A unit may name its group in UNITS (Unit(..., group=<label>)) instead of being listed above: it joins the end of that
 # group's list here, before anything reads GROUPS (a label that is no group's leaves the unit in no group, which `check`

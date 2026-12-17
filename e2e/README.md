@@ -41,10 +41,10 @@ shard per runner); it runs the same way locally.
 mvn -ntp clean package -DskipTests                     # target/batch-control.hpi and target/classes, one build
 python3 -m venv venv && venv/bin/pip install -r e2e/ci/requirements.txt    # Python >= 3.10
 venv/bin/python -m playwright install chromium         # or BC_BROWSER_CHANNEL=chrome for the installed Chrome
-PY=$PWD/venv/bin/python e2e/ci/run.sh 1/8              # shard 1 of 8 = group 1; artefacts in e2e/ci/out/1/ (then 2/8 ... 8/8)
+PY=$PWD/venv/bin/python e2e/ci/run.sh 1/9              # shard 1 of 9 = group 1; artefacts in e2e/ci/out/1/ (then 2/9 ... 9/9)
 python3 e2e/ci/shard.py check                          # the groups: labels, units, minutes; fails on a bad GROUPS
-python3 e2e/ci/shard.py plan 3/8                       # the steps shard 3 runs (setup, then its units)
-BC_UNITS=round3,role PY=$PWD/venv/bin/python e2e/ci/run.sh 1/8     # the setup plus just these units
+python3 e2e/ci/shard.py plan 3/9                       # the steps shard 3 runs (setup, then its units)
+BC_UNITS=round3,role PY=$PWD/venv/bin/python e2e/ci/run.sh 1/9     # the setup plus just these units
 venv/bin/python e2e/ci/coverage-diff.py --exec 'e2e/ci/out/*/jacoco-*.exec' --base main   # -> e2e/ci/out/coverage/summary.md
 venv/bin/python -m pytest e2e/ci/test_selftest_content.py --browser chromium   # the crawl's content checks on synthetic pages (no Jenkins)
 venv/bin/python -m playwright show-trace e2e/ci/out/1/traces/<step>/<n>-<user>.zip    # the trace of a failed step
@@ -52,7 +52,7 @@ venv/bin/python -m playwright show-trace e2e/ci/out/1/traces/<step>/<n>-<user>.z
 
 Against a stack that is already up (its setup done), one step or unit at a time:
 `BC_BASE=http://localhost:18080/jenkins BC_UNITS=round3 BC_SKIP_SETUP=1 venv/bin/python -m pytest e2e/ci/test_shard.py
---bc-shard 1/8 --bc-out /tmp/out -s` (add `-k round3` to select steps by name; `<k>/<N>` must name a group, `N` = 8,
+--bc-shard 1/9 --bc-out /tmp/out -s` (add `-k round3` to select steps by name; `<k>/<N>` must name a group, `N` = 9,
 also with `BC_UNITS`, which then replaces that group's units).
 
 `run.sh` uses its own compose project (`bc-cov-<k>`), its own container names and ports 18080/18025, so it can run
@@ -228,6 +228,10 @@ The eighth group, `core windows and runs` (2026-11-26, e2e-29), holds `r29-windo
 (`last`: it stops and starts Jenkins). Every other group already had its `last` unit and was at 19.4 to 22.0 minutes,
 so the e2e-29 units would have taken any of them above the heaviest. The workflow builds its matrix from
 `shard.py matrix`, so the new job needed no workflow change. `shard.py check` prints the current table.
+
+The ninth group, `chat and webhook channels` (2026-12-18, e2e-31), holds `r31-channels`, the D-88 unit. No label fitted
+it, and the only group with room, `core windows and runs`, says something else; as its own job a red result also
+names the feature. It needs no `last` unit.
 
 The weights were calibrated against that run at the same time: the step seconds in each shard's `summary.json`, summed
 per unit. Where the CI minutes differed from the weight by more than 0.3 min and more than 10%, the weight became the
@@ -476,7 +480,7 @@ Other profiles:
 | `compose.prefix.yml` | `docker compose -f docker-compose.yml -f compose.prefix.yml up -d --build`; back with `docker compose up -d jenkins` | Jenkins under the context path `/jenkins` (`http://localhost:8080/jenkins/`, Jenkins URL set through `BC_JENKINS_URL`) with the new job page experiment on for every user (`-Dnew-job-page.flag.defaultValue=true`; a user can still turn it off on `/me/experiments/`) (e2e-06) |
 | `compose.jdk25.yml` | `docker compose -f docker-compose.yml -f compose.prefix.yml -f compose.jdk25.yml up -d --build` | The same image built on `jenkins/jenkins:2.568.3-lts-jdk25` (Dockerfile `ARG JENKINS_TAG`), tagged `batch-control-e2e-jenkins:2.568.3-jdk25`; shares the JENKINS_HOME volume, so `down -v` first for a fresh home (e2e-11, R4-1) |
 | `compose.ci-fs.yml` | `BC_CI_FS_DIR=<empty host directory>` with `BC_COMPOSE_EXTRA` (`ci/run.sh`) or as an extra `-f` | `JENKINS_HOME/batch-control` on the host's file system, case-insensitive on default macOS: the S-39-01 premise for `r17/s39.py` P (e2e-17) |
-| `compose.permissions.yml` | extra overlay through `BC_COMPOSE_EXTRA` (`ci/run.sh`): `BC_COMPOSE_EXTRA=$PWD/e2e/compose.permissions.yml BC_UNITS=r27-revert-permissions e2e/ci/run.sh 3/8` | Overall/Manage and Overall/SystemRead switched on by their system properties (`JENKINS_JAVA_OPTS`), as an operator does; without it `r27/revert_permissions.py` switches on what is off through the script console for its pass and says so in its arrangement check (e2e-27) |
+| `compose.permissions.yml` | extra overlay through `BC_COMPOSE_EXTRA` (`ci/run.sh`): `BC_COMPOSE_EXTRA=$PWD/e2e/compose.permissions.yml BC_UNITS=r27-revert-permissions e2e/ci/run.sh 3/9` | Overall/Manage and Overall/SystemRead switched on by their system properties (`JENKINS_JAVA_OPTS`), as an operator does; without it `r27/revert_permissions.py` switches on what is off through the script console for its pass and says so in its arrangement check (e2e-27) |
 | `compose.coverage.yml` | last overlay, after `ci/fetch-jacoco.sh`; normally through `ci/run.sh` (section below) | JaCoCo agent in the Jenkins JVM (`JAVA_TOOL_OPTIONS`), exec file `/var/jenkins_home/jacoco/jacoco-${BC_SHARD}.exec`, own container names `${BC_CONTAINER}-jenkins` / `-mail` so it can run next to the regular stack (use another `-p` project and other `BC_PORT`/`BC_MAIL_PORT`); `BC_JACOCO_AGENT=<absolute path>` when used with another checkout's compose files |
 
 The permission names in `casc/jenkins.yaml` are `BatchControl/<Name>`; if the
@@ -950,7 +954,7 @@ loads and keeps working. Verdicts `PASS h3 <check> {json}` / `FAIL h3 <check> {j
 
 Alone, without a shard: `BC_RELEASED_HPI=... venv/bin/python e2e/h3/upgrade.py` (needs `e2e/.env` and
 `target/batch-control.hpi`; about 2 to 2.5 minutes locally). In a shard: `BC_UNITS=h3-upgrade PY=$PWD/venv/bin/python
-e2e/ci/run.sh 4/8`. Not covered: an upgrade between two different code bases (on 2026-10-31 the release and `main` had
+e2e/ci/run.sh 4/9`. Not covered: an upgrade between two different code bases (on 2026-10-31 the release and `main` had
 the same `src/main`, so today the unit guards the next change), Pipeline jobs, folders, file and secret parameters
 (`r19/restart.py` covers those across a restart), role-strategy, a JCasC-configured Batch Control, retention.
 
@@ -1001,7 +1005,7 @@ that entry the same way; Cancel must leave a Batch Control strategy installed (O
 `r27/titles_revert.py`). The rows are judged by `ci/h1_rules.py`
 (driver `destructive`): `destructive-button`, `destructive-dialog`, and `destructive-measured` (each of the six
 controls of `DESTRUCTIVE_CONTROLS` needs a row whose probe resolves). Screenshots `R21-D-<where>-control.png` and
-`-dialog.png`. Alone: `BC_UNITS=r21-reject-color PY=$PWD/venv/bin/python e2e/ci/run.sh 1/8` (about 6 minutes, most of
+`-dialog.png`. Alone: `BC_UNITS=r21-reject-color PY=$PWD/venv/bin/python e2e/ci/run.sh 1/9` (about 6 minutes, most of
 it the shared setup).
 
 ## e2e-29 driver (`r29/`): core-flow gaps
@@ -1036,7 +1040,7 @@ approves windows and writes their files. `windows.py F` runs it alone (section A
 `windows.py` adds the accounts `w29` (RequestGrant only) and `r29-dual` (Request, RequestGrant, Approve; on the approver
 list only during its run) through the script console, so it must run before anything that restarts Jenkins in the
 same shard. `runs.py` puts the label `r29-nowhere` on the built-in node for one section and takes it off again.
-Alone, on a fresh stack: `BC_UNITS=r29-windows,r29-runs,r29-restart PY=$PWD/venv/bin/python e2e/ci/run.sh 8/8`.
+Alone, on a fresh stack: `BC_UNITS=r29-windows,r29-runs,r29-restart PY=$PWD/venv/bin/python e2e/ci/run.sh 8/9`.
 
 `faketime.py` needs a controller whose clock it can move, so it is not a CI unit. `r29/faketime.sh` builds the e2e
 image and its libfaketime variant (`faketime/Dockerfile`), starts a fresh stack with JCasC only (no CI setup, so
@@ -1045,6 +1049,48 @@ the driver and removes the stack and its volume (`BC_KEEP=1` keeps it):
 `PY=$PWD/venv/bin/python e2e/r29/faketime.sh`. libfaketime reads the offset from `r29/out/faketime/rc`, re-read at most
 once a second (`FAKETIME_CACHE_DURATION=1`); the driver writes `+3900` into it, so the controller's wall clock jumps 65
 minutes while the monotonic clock (Jenkins' timers) stays real. Nothing in JENKINS_HOME is edited.
+
+## e2e-31 driver (`r31/`): chat and webhook channels (D-88)
+
+Written on 2026-12-18 for D-88 (issue #207, SPEC 13 criteria "(D-88)"), from what the JenkinsRule rows T-13-24..100
+cannot show: a person driving the credentials UI and the channel list, the read-only view, the three roles' flow in a
+browser, and what a receiver on another host gets from a real controller. `r31/channels.py` loads `r29/lib.py` with
+screenshots in `screenshots/run-31/` and rows in `r31/out/r31.jsonl`; each check names the task item it covers (`[1]`
+setup, `[2]` read-only, `[3]` flow, `[4]` injection, `[5]` failures, `[6]` no channel, `[JCasC]`).
+
+The mock receiver (`r31/Receiver.java`) is a plain HTTP/1.1 server run by the e2e image's own JDK (`java
+Receiver.java`), so no other image is pulled. The driver starts it as the container `<jenkins container>-r31-receiver`
+on the Jenkins container's compose network under the alias `r31-receiver`, with its port published on a free
+127.0.0.1 port for the control calls, and removes it at its end (`ci/run.sh` removes it too, before the network, when a
+step was killed). It records every delivery (method, path, headers, the raw body) and every accepted TCP connection
+with its remote address, and answers the status set per path prefix (200 by default; the Teams path 202, as Workflows
+does; 500 on demand) with a body Jenkins must never show. Every webhook URL holds the marker `E2E31URL`, which no page,
+log line or JENKINS_HOME file may contain.
+
+| Section | What it checks |
+|---|---|
+| A | arrangement: the receiver, folders `r31-pay`, `r31-other`, `r31-flaky` with approval-required jobs, the account `r31-inj` (Request, no Build) |
+| B | eight Secret text credentials created through Manage Jenkins > Credentials (seven System, one Global) |
+| C | no channel configured: a request is created, mailed and cancelled, and the receiver sees no connection from the Jenkins container (green on `main` too: D-12) |
+| D | six channels of the four types added on the Batch Control page; the Global-scope warning; Send test message per type (`HTTP 200`, Teams `HTTP 202` "accepted by Teams"); the generic sample signed; duplicate name refused with its message; every field kept after a reload; Manage Jenkins > System shows the list and its unchanged save keeps it |
+| E | `manager` (BatchControl/Manage): the read-only table, no inputs; their save and a crafted POST of a changed list (Playwright rewrites the form's `json`) keep `<notificationChannels>` byte for byte |
+| F | requester, approver-1, approver-2 in the browser: create, approve, reject, cancel; folder routing; one delivery per subscribed event; job, display names, decider or canceller, link, reason only where included; the D-38a notice; the generic signature checked with the USER-GUIDE's own `is_authentic()` (read from `docs/USER-GUIDE.md`); the approved run executed |
+| G | `r31-inj`'s full name and reason with `<!channel> @here <at>x</at> https://evil.example www.evil.example a@b.example` and U+202E, typed in the request form: Slack only `plain_text`, `unfurl_*` false; Teams `<` + U+2060; Google Chat HTML-escaped; U+2060 inside the addresses; no bidi control in the chat payloads; the raw values in the generic webhook |
+| H | three deliveries answered 500 (three attempts each, 2 s and 10 s apart under one delivery id); the Manage Jenkins warning names the channel and `HTTP 500`, the page source has no URL; the next success clears it; the container log has the WARNING lines and no URL |
+| J | the USER-GUIDE's "Configuration as Code" block applied as written (the `${...}` values as system properties, through `ConfigurationAsCode.configureWith`, which merges it with the container's own `casc/jenkins.yaml`, as an operator's reload does): its credentials and channels, the other Batch Control settings as the merged files say, then a delivery to its unfiltered channels, signed with its secret. The re-applied container file resets the authorization strategy and the CI arrangement's `pendingTimeoutHours` 24, and the block replaces the system credentials: all three are put back after it |
+| L | the container log and every JENKINS_HOME file (plugins, war, coverage data excluded) hold no URL marker and no signing secret (a negative check: green on `main` too) |
+| Z | cleanup (always): channels emptied, credentials and retention put back, pending requests cancelled, receiver removed (`BC_R31_KEEP=1` keeps everything) |
+
+Against `main` (no channel feature), A, B and C pass, and so do L, F's core-flow check (the approved run ran) and G's
+premise; every D-88 check fails (2026-12-18: see `docs/reports/e2e-22.md`).
+
+`channels.py DF` runs the named sections (A first and the cleanup last are always added). Sections D and later need
+B's credentials, and F to H need D's channels. `BC_R31_DOC_IMAGES=1` (local, with Pillow) also writes
+`docs/images/chat-channel.png`, `chat-channels-read-only.png` and `chat-channel-warning.png` during D, E and H.
+Alone, on a fresh stack: `BC_UNITS=r31-channels PY=$PWD/venv/bin/python e2e/ci/run.sh 9/9` (about 2 minutes after
+the setup; against `main` about 13, because every delivery wait runs out). Again on a stack that run kept
+(`BC_KEEP=1`): `BC_BASE=http://localhost:18080/jenkins BC_MAIL_PORT=18025 BC_CONTAINER=bc-cov-9 venv/bin/python
+e2e/r31/channels.py` (without `BC_CONTAINER` on the plain `docker-compose.yml` stack, container `batch-control-e2e`).
 
 ## e2e-16 driver (`r16/`)
 
@@ -1155,7 +1201,7 @@ inheritance (administrators only) and the top-level jobs the disk scenarios remo
 
 `compose.ci-fs.yml` puts `JENKINS_HOME/batch-control` on a host directory (`BC_CI_FS_DIR`, empty at the start), which on
 macOS with Docker Desktop is case-insensitive, for the S-39-01 premise:
-`BC_CI_FS_DIR=<empty dir> BC_COMPOSE_EXTRA=$PWD/e2e/compose.ci-fs.yml BC_UNITS=r17-s39 e2e/ci/run.sh 1/8`.
+`BC_CI_FS_DIR=<empty dir> BC_COMPOSE_EXTRA=$PWD/e2e/compose.ci-fs.yml BC_UNITS=r17-s39 e2e/ci/run.sh 1/9`.
 
 ## e2e-15 driver (`r15/`)
 
