@@ -4,28 +4,26 @@ import hudson.model.Cause;
 import hudson.model.CauseAction;
 import hudson.model.Item;
 import hudson.model.Items;
-import hudson.model.JobProperty;
 import hudson.model.Result;
 import hudson.model.User;
 import hudson.model.queue.QueueTaskFuture;
 import hudson.triggers.TimerTrigger;
 import io.jenkins.plugins.batchcontrol.config.BatchControlGlobalConfiguration;
 import io.jenkins.plugins.batchcontrol.config.BatchControlJobProperty;
+import io.jenkins.plugins.batchcontrol.model.ChangeRecord;
 import io.jenkins.plugins.batchcontrol.model.ChangeType;
 import io.jenkins.plugins.batchcontrol.model.RequestStatus;
-import io.jenkins.plugins.batchcontrol.model.RunRequest;
 import io.jenkins.plugins.batchcontrol.policy.ActivationService;
 import io.jenkins.plugins.batchcontrol.policy.RunRequestService;
 import io.jenkins.plugins.batchcontrol.queue.ApprovedCause;
 import io.jenkins.plugins.batchcontrol.security.BatchControlPermissions;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
-import java.util.stream.Collectors;
 import jenkins.model.Jenkins;
+import jenkins.security.QueueItemAuthenticatorConfiguration;
 import org.htmlunit.Page;
 import org.htmlunit.WebResponse;
 import org.htmlunit.html.DomElement;
@@ -41,25 +39,34 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.jvnet.hudson.test.JenkinsRule;
 import org.jvnet.hudson.test.MockAuthorizationStrategy;
+import org.jvnet.hudson.test.MockQueueItemAuthenticator;
 import org.jvnet.hudson.test.junit.jupiter.WithJenkins;
 
 import static io.jenkins.plugins.batchcontrol.ActivationFixtures.isActivated;
 import static io.jenkins.plugins.batchcontrol.ActivationFixtures.recordsFor;
-import static io.jenkins.plugins.batchcontrol.ApproverFormFixtures.assertClientError;
 import static io.jenkins.plugins.batchcontrol.ApproverFormFixtures.assertSuccess;
 import static io.jenkins.plugins.batchcontrol.ApproverFormFixtures.decideRun;
 import static io.jenkins.plugins.batchcontrol.ApproverFormFixtures.excerpt;
 import static io.jenkins.plugins.batchcontrol.ApproverFormFixtures.post;
-import static io.jenkins.plugins.batchcontrol.ApproverFormFixtures.runRequestIds;
-import static io.jenkins.plugins.batchcontrol.ApproverFormFixtures.submitRun;
 import static io.jenkins.plugins.batchcontrol.ApproverFormFixtures.submitRunOk;
 import static io.jenkins.plugins.batchcontrol.BatchControlFixtures.activate;
-import static io.jenkins.plugins.batchcontrol.BatchControlFixtures.setBatchControl;
+import static io.jenkins.plugins.batchcontrol.PropertiesStepFixtures.assertDiffReplacesTheOldCopy;
+import static io.jenkins.plugins.batchcontrol.PropertiesStepFixtures.assertOnlyProperty;
+import static io.jenkins.plugins.batchcontrol.PropertiesStepFixtures.assertRefused;
+import static io.jenkins.plugins.batchcontrol.PropertiesStepFixtures.assertTightenedSettingsInForce;
+import static io.jenkins.plugins.batchcontrol.PropertiesStepFixtures.batchControlProperties;
+import static io.jenkins.plugins.batchcontrol.PropertiesStepFixtures.configureRecordIds;
+import static io.jenkins.plugins.batchcontrol.PropertiesStepFixtures.describe;
+import static io.jenkins.plugins.batchcontrol.PropertiesStepFixtures.describeRecords;
+import static io.jenkins.plugins.batchcontrol.PropertiesStepFixtures.fieldLines;
+import static io.jenkins.plugins.batchcontrol.PropertiesStepFixtures.hasValues;
+import static io.jenkins.plugins.batchcontrol.PropertiesStepFixtures.newConfigureRecords;
+import static io.jenkins.plugins.batchcontrol.PropertiesStepFixtures.openActivatedJob;
+import static io.jenkins.plugins.batchcontrol.PropertiesStepFixtures.runUpstream;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -72,10 +79,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * property, its settings are in force from the job's next start after the step's build, and the
  * rules of a configure-page save apply to it as well (SPEC 5, 6 and 6a; D-31, D-34, D-46).
  *
- * <p>Matrix rows T-06-115 .. T-06-118, T-06a-116 and T-06a-117 (note 385). Each step row has a
+ * <p>Matrix rows T-06-115 .. T-06-120, T-06a-116 .. T-06a-118 (note 385). Each step row has a
  * configure-page twin that performs the same steps with a configure-page save instead of the step
  * and asserts the same outcome (T-06-117 for T-06-115/116, T-06a-117 for T-06a-116); T-06-118 is
- * the step on a job without the property, the path that has to keep working.
+ * the step on a job without the property, the path that has to keep working. Two cases the issue
+ * left open were settled by the maintainer afterwards with the rule "the newest Batch Control
+ * property wins" (note 385): the step's save is recorded like a configure-page save, as one
+ * CONFIGURE record by the build's identity (T-06-119, with its guard T-06-120 under a queue item
+ * authenticator), and a later run of the step without {@code batchControl} leaves the job without
+ * the property and its activation unchanged (T-06a-118). The third, a job that holds two copies at
+ * startup, needs a restart and is in {@link NewJobPropertiesStepRestartTest}.
  *
  * <p>What a configure-page save does, derived from SPEC and the existing rows: the saved values
  * are the job's only Batch Control property (T-CFG-15) and apply to the next start (SPEC 3: the
@@ -91,7 +104,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * so that a refused Build measures the run gate, not core's permission check), {@code a1} and
  * {@code a2} (Overall/Read, Job/Read, BatchControl/Approve). Upstream jobs {@code up},
  * {@code other-up} and {@code feeder} and the job {@code fresh} are created while run control is
- * off, so they are activated at creation (D-45) and carry no property.
+ * off, so they are activated at creation (D-45) and carry no property. Change control is on only
+ * in T-06-119 and T-06-120, the rows about the change record, as in the CONFIGURE recording rows
+ * of SPEC 9.
  *
  * <p>Written from docs/SPEC.md, docs/DECISIONS.md, docs/TEST-MATRIX.md and issue #205 only (no
  * src/main knowledge).
@@ -110,6 +125,10 @@ public class NewJobPropertiesStepTest {
             + "echo 'properties step done'\n";
 
     private static final String NO_STEP = "echo 'no properties step'\n";
+
+    /** A later run of the step that no longer sets {@code batchControl} (note 385 (b)). */
+    private static final String DROPPING_STEP = "properties([])\n"
+            + "echo 'properties step without batchControl'\n";
 
     private JenkinsRule j;
     private WorkflowJob up;
@@ -148,7 +167,7 @@ public class NewJobPropertiesStepTest {
      */
     @Test
     public void t_06_115_propertiesStepLeavesOneBatchControlPropertyWithTheStepsValues() throws Exception {
-        WorkflowJob job = openActivatedJob("target", TIGHTENING_STEP);
+        WorkflowJob job = openActivatedJob(j, "target", TIGHTENING_STEP);
         adminBuildsOnce(job);
 
         assertOnlyProperty(job, "#205: after the properties step's build", true, false, true,
@@ -168,13 +187,13 @@ public class NewJobPropertiesStepTest {
     @Test
     @Tag("core")
     public void t_06_116_propertiesStepSettingsAreInForceFromTheNextStart() throws Exception {
-        WorkflowJob job = openActivatedJob("target", TIGHTENING_STEP);
+        WorkflowJob job = openActivatedJob(j, "target", TIGHTENING_STEP);
         String pending = submitRunOk(j, "u1", job, "month-end batch, two approvers", "a1", "a2");
         adminBuildsOnce(job);
         assertEquals(RequestStatus.PENDING, RunRequestService.get().load(pending).getStatus(),
                 "premise: the request designating a1 and a2 is still pending after the step's build");
 
-        assertTightenedSettingsInForce(job, pending, "the properties step");
+        assertTightenedSettingsInForce(j, job, up, otherUp, pending, "the properties step");
     }
 
     /**
@@ -185,7 +204,7 @@ public class NewJobPropertiesStepTest {
      */
     @Test
     public void t_06_117_configurePageSaveOfTheSameValuesIsInForceFromTheNextStart() throws Exception {
-        WorkflowJob job = openActivatedJob("target", NO_STEP);
+        WorkflowJob job = openActivatedJob(j, "target", NO_STEP);
         String pending = submitRunOk(j, "u1", job, "month-end batch, two approvers", "a1", "a2");
         adminBuildsOnce(job);
         saveOnConfigurePage(job, true, false, true, List.of("a2"), List.of("up"));
@@ -193,7 +212,7 @@ public class NewJobPropertiesStepTest {
         assertOnlyProperty(job, "the configure-page save", true, false, true, List.of("a2"), List.of("up"));
         assertEquals(RequestStatus.PENDING, RunRequestService.get().load(pending).getStatus(),
                 "premise: the request designating a1 and a2 is still pending after the save");
-        assertTightenedSettingsInForce(job, pending, "the configure-page save");
+        assertTightenedSettingsInForce(j, job, up, otherUp, pending, "the configure-page save");
     }
 
     /**
@@ -212,7 +231,7 @@ public class NewJobPropertiesStepTest {
 
         assertOnlyProperty(fresh, "the properties step on a job without the property", true, false, true,
                 List.of("a2"), List.of("up"));
-        assertTightenedSettingsInForce(fresh, null, "the properties step on a job without the property");
+        assertTightenedSettingsInForce(j, fresh, up, otherUp, null, "the properties step on a job without the property");
     }
 
     /**
@@ -250,67 +269,128 @@ public class NewJobPropertiesStepTest {
         assertClearedLockOutcome(job, "the configure-page save");
     }
 
-    // ---------------------------------------------------------------- shared outcomes
+    /**
+     * T-06-119 (#205, note 385 (a); SPEC 9): run control and change control on, no queue item
+     * authenticator (premise); the job of T-06-115 (open property, activated) whose script runs
+     * the tightening step; the administrator's plain Build. The step's build writes exactly one
+     * CONFIGURE record for the job: it names the build's identity, SYSTEM (not the administrator
+     * who started the build), carries no grant id, and its diff goes from the previous values to
+     * the step's (every value only the old copy had removed, every value only the step's copy has
+     * added, none of the step's removed). The job then holds the step's copy only.
+     */
+    @Test
+    public void t_06_119_propertiesStepSaveIsOneConfigureRecordByTheBuildIdentity() throws Exception {
+        changeControlOn();
+        assertTrue(QueueItemAuthenticatorConfiguration.get().getAuthenticators().isEmpty(),
+                "premise: no queue item authenticator is configured, so the job's builds run as SYSTEM");
+        WorkflowJob job = openActivatedJob(j, "target", TIGHTENING_STEP);
+        List<String> previous = fieldLines(job.getProperty(BatchControlJobProperty.class));
+        Set<String> before = configureRecordIds("target");
+        adminBuildsOnce(job);
+
+        List<BatchControlJobProperty> held = batchControlProperties(job);
+        BatchControlJobProperty newest = held.get(held.size() - 1);
+        assertTrue(hasValues(newest, true, false, true, List.of("a2"), List.of("up")),
+                "premise: the newest (last) Batch Control property of target is the step's, the job holds " + describe(held));
+        List<ChangeRecord> written = newConfigureRecords("target", before);
+        assertEquals(1, written.size(), "#205 (a): the properties step's build must write exactly one CONFIGURE record"
+                + " for target, it wrote " + describeRecords(written));
+        ChangeRecord record = written.get(0);
+        assertEquals("SYSTEM", String.valueOf(record.getUser()).toUpperCase(Locale.ROOT), "#205 (a): the record names"
+                + " the build's identity, SYSTEM without a queue item authenticator, not admin who started the build: "
+                + describeRecords(written));
+        assertNull(record.getGrantId(), "SPEC 9: the step's save was made under no grant, so the record carries no"
+                + " grantId: " + describeRecords(written));
+        assertDiffReplacesTheOldCopy(record, previous, fieldLines(newest), true, "#205 (a): the step's CONFIGURE record");
+        assertOnlyProperty(job, "#205 (a): after the recorded save", true, false, true, List.of("a2"), List.of("up"));
+    }
 
     /**
-     * The settings approvalRequired=true, blockUpstream=true, jobApprovers [a2] and
-     * allowedUpstreamJobs [up] are in force. {@code pendingBoth} is a pending request designating
-     * a1 and a2 made before the change, or null.
+     * T-06-120 (#205, note 385 (a), guard of T-06-119): as T-06-119, plus a queue item
+     * authenticator that runs target's builds as {@code admin}; u1 starts the build with a plain
+     * Build (admitted: approvalRequired is false and the job is activated). The step's build
+     * writes exactly one CONFIGURE record for the job, and it names {@code admin}, the identity
+     * the authenticator gave the build, not u1 who started it and not SYSTEM.
      */
-    private void assertTightenedSettingsInForce(WorkflowJob job, String pendingBoth, String how) throws Exception {
+    @Test
+    public void t_06_120_propertiesStepRecordNamesTheIdentityTheAuthenticatorGivesTheBuild() throws Exception {
+        changeControlOn();
+        WorkflowJob job = openActivatedJob(j, "target", TIGHTENING_STEP);
+        QueueItemAuthenticatorConfiguration.get().getAuthenticators()
+                .add(new MockQueueItemAuthenticator().authenticate("target", User.getById("admin", true).impersonate2()));
+        assertEquals(1, QueueItemAuthenticatorConfiguration.get().getAuthenticators().size(),
+                "fixture: one queue item authenticator, which runs target's builds as admin");
+        Set<String> before = configureRecordIds("target");
+        userBuilds(job, "u1", 1, "fixture (D-46 (a)): u1's plain Build of target (approvalRequired false, activated)");
+
+        List<ChangeRecord> written = newConfigureRecords("target", before);
+        assertEquals(1, written.size(), "#205 (a): the properties step's build must write exactly one CONFIGURE record"
+                + " for target, it wrote " + describeRecords(written));
+        assertEquals("admin", written.get(0).getUser(), "#205 (a): with a queue item authenticator the record names the"
+                + " identity it gives the build (admin), not u1 who started the build and not SYSTEM: "
+                + describeRecords(written));
+        assertOnlyProperty(job, "#205 (a): after the recorded save", true, false, true, List.of("a2"), List.of("up"));
+    }
+
+    /**
+     * T-06a-118 (#205, note 385 (b); SPEC 6a, D-46 (a)): the job {@code locked} of T-06a-116 after
+     * its clearing step's build (premises: one property with the three switches off; not
+     * activated). Its script then runs {@code properties([])}, a later run of the step without
+     * {@code batchControl}, started by u1's plain Build (#2). The step removes the property it set:
+     * the job holds no Batch Control property, in memory and in its stored config.xml, and nothing
+     * puts the creation lock back. Activation is unchanged: not activated, no ACTIVATED record, no
+     * activation request; a timer cause and feeder's trigger are refused (triple each); u1's plain
+     * Build is admitted (#3). Guard: after an approved activation the timer cause (#4) and feeder's
+     * trigger (#5) are admitted.
+     */
+    @Test
+    public void t_06a_118_laterPropertiesStepWithoutBatchControlLeavesNoPropertyAndTheJobNotActivated() throws Exception {
+        WorkflowJob job = lockedJob("locked", CLEARING_STEP);
+        adminRunsOnceThroughAnApprovedRequest(job);
+        assertOnlyProperty(job, "premise (T-06a-116): after the clearing step's build", false, false, false,
+                List.of(), List.of());
+        assertFalse(isActivated(job), "premise (SPEC 6a): the clearing step did not activate locked");
+        job.setDefinition(new CpsFlowDefinition(DROPPING_STEP, true));
+        userBuilds(job, "u1", 2, "premise (D-46 (a)): u1's plain Build of locked, whose approvalRequired the step cleared,"
+                + " runs the step without batchControl");
+
         String name = job.getFullName();
+        String how = "the later step without batchControl";
+        assertTrue(batchControlProperties(job).isEmpty(), "#205 (b): after " + how + " " + name
+                + " must hold no Batch Control property, it holds " + describe(batchControlProperties(job)));
+        assertNull(job.getProperty(BatchControlJobProperty.class), "#205 (b): the plugin reads no property of " + name);
+        List<BatchControlJobProperty> onDisk = batchControlProperties((WorkflowJob) Items.getConfigFile(job).read());
+        assertTrue(onDisk.isEmpty(), "#205 (b): the stored config.xml of " + name + " must hold no Batch Control"
+                + " property, it holds " + describe(onDisk));
+
+        assertFalse(isActivated(job), "SPEC 6a: " + how + " must not activate " + name);
+        assertTrue(recordsFor(ChangeType.ACTIVATED, name).isEmpty(), "SPEC 6a: no ACTIVATED record after " + how);
+        assertTrue(ActivationService.get().list().isEmpty(),
+                "SPEC 6a: " + how + " creates no activation request: " + ActivationService.get().list());
         int next = job.getNextBuildNumber();
         int builds = job.getBuilds().size();
-        assertTrue(job.getACL().hasPermission2(User.getById("u1", true).impersonate2(), Item.BUILD),
-                "premise: u1 holds Job/Build on " + name + ", so a refusal is the run gate's");
+        assertNull(job.scheduleBuild2(0, new CauseAction(new TimerTrigger.TimerTriggerCause())),
+                "SPEC 6a: after " + how + " the timer cause of " + name + " (not activated) must be refused");
+        assertRefused(j, job, next, builds, "SPEC 6a: the timer cause after " + how);
+        runUpstream(j, feeder, name);
+        assertRefused(j, job, next, builds, "SPEC 6a: after " + how + ", the trigger from feeder (" + name + " not activated)");
+        userBuilds(job, "u1", next, "SPEC 6a, D-46 (a) (#205 (b)): after " + how + " u1's plain Build of " + name);
 
-        WebResponse build = post(j, "u1", job.getUrl() + "build", new ArrayList<>());
-        assertTrue(build.getStatusCode() >= 400, "SPEC 6 (#205): after " + how + " set approvalRequired, u1's plain"
-                + " Build of " + name + " must be refused, got HTTP " + build.getStatusCode() + ": "
-                + excerpt(build.getContentAsString()));
-        assertTrue(build.getContentAsString().toLowerCase(Locale.ROOT).contains("approval"),
-                "SPEC 6: the refusal must say that an approval is required: " + excerpt(build.getContentAsString()));
-        assertRefused(job, next, builds, "u1's plain Build after " + how);
-
-        if (pendingBoth != null) {
-            assertClientError(decideRun(j, "a1", pendingBoth, "approve", "ok"), "SPEC 3 (#205): after " + how
-                    + " set jobApprovers [a2], the approval by a1, who is not on the job's list,");
-            RunRequest refused = RunRequestService.get().load(pendingBoth);
-            assertEquals(RequestStatus.PENDING, refused.getStatus(), "a refused approval leaves the request PENDING");
-            assertNull(refused.getDecidedBy(), "a refused approval names no decider");
-            assertRefused(job, next, builds, "a1's refused approval after " + how);
-        }
-        Set<String> before = runRequestIds();
-        assertClientError(submitRun(j, "u1", job, "designating a1 after the change", "a1"),
-                "SPEC 3, T-05-06 (#205): after " + how + " set jobApprovers [a2], u1's request designating a1");
-        assertEquals(before, runRequestIds(), "a refused designation stores no request");
-
-        runUpstream(otherUp, name);
-        assertRefused(job, next, builds, "SPEC 6 (#205): after " + how + " set blockUpstream with allowedUpstreamJobs [up],"
-                + " the trigger from other-up");
-
-        String approvable = pendingBoth != null ? pendingBoth
-                : submitRunOk(j, "u1", job, "month-end batch, a2 only", "a2");
-        assertSuccess(decideRun(j, "a2", approvable, "approve", "ok"), "guard: the approval by a2, who is on the job's list,");
-        j.waitUntilNoActivity();
-        RunRequest executed = RunRequestService.get().load(approvable);
-        assertEquals(RequestStatus.EXECUTED, executed.getStatus(), "guard: a2's approval runs the request");
-        assertEquals("a2", executed.getDecidedBy(), "guard: the request names a2 as its decider");
-        assertEquals(builds + 1, job.getBuilds().size(), "guard: a2's approval runs exactly one build of " + name);
-        WorkflowRun approved = job.getBuildByNumber(next);
-        assertNotNull(approved, "guard: build #" + next + " of " + name + " is the approved run");
-        assertNotNull(approved.getCause(ApprovedCause.class), "guard: the approved run carries the ApprovedCause");
-        j.assertBuildStatusSuccess(approved);
-
-        runUpstream(up, name);
-        assertEquals(builds + 2, job.getBuilds().size(), "guard: the allow-listed upstream job up triggers one build of " + name);
-        WorkflowRun fromUp = job.getBuildByNumber(next + 1);
-        assertNotNull(fromUp, "guard: build #" + (next + 1) + " of " + name + " is up's");
-        Cause.UpstreamCause cause = fromUp.getCause(Cause.UpstreamCause.class);
-        assertNotNull(cause, "guard: the run carries an UpstreamCause");
-        assertEquals("up", cause.getUpstreamProject(), "guard: the UpstreamCause names up");
-        j.assertBuildStatusSuccess(fromUp);
+        activate(job, "u1", "a1");
+        QueueTaskFuture<WorkflowRun> timer = job.scheduleBuild2(0, new CauseAction(new TimerTrigger.TimerTriggerCause()));
+        assertNotNull(timer, "guard: activated and without the property, the timer cause of " + name + " must be admitted");
+        j.assertBuildStatusSuccess(timer);
+        runUpstream(j, feeder, name);
+        assertEquals(builds + 3, job.getBuilds().size(), "guard: activated and without the property, the upstream job"
+                + " feeder must trigger one build of " + name);
+        WorkflowRun fromFeeder = job.getBuildByNumber(next + 2);
+        assertNotNull(fromFeeder, "build #" + (next + 2) + " of " + name + " is feeder's");
+        Cause.UpstreamCause upstream = fromFeeder.getCause(Cause.UpstreamCause.class);
+        assertNotNull(upstream, "feeder's run carries an UpstreamCause");
+        assertEquals("feeder", upstream.getUpstreamProject(), "the UpstreamCause names feeder");
     }
+
+    // ---------------------------------------------------------------- shared outcomes
 
     /** The three switches of the lock are cleared on a job that is not activated (SPEC 6a, T-06a-10). */
     private void assertClearedLockOutcome(WorkflowJob job, String how) throws Exception {
@@ -326,9 +406,9 @@ public class NewJobPropertiesStepTest {
         int builds = job.getBuilds().size();
         assertNull(job.scheduleBuild2(0, new CauseAction(new TimerTrigger.TimerTriggerCause())),
                 "SPEC 6a: after " + how + " the timer cause of " + name + " (not activated) must be refused");
-        assertRefused(job, next, builds, "SPEC 6a: the timer cause after " + how);
-        runUpstream(feeder, name);
-        assertRefused(job, next, builds, "SPEC 6a: after " + how + ", the trigger from feeder (" + name + " not activated)");
+        assertRefused(j, job, next, builds, "SPEC 6a: the timer cause after " + how);
+        runUpstream(j, feeder, name);
+        assertRefused(j, job, next, builds, "SPEC 6a: after " + how + ", the trigger from feeder (" + name + " not activated)");
 
         WebResponse build = post(j, "u1", job.getUrl() + "build", new ArrayList<>());
         assertTrue(build.getStatusCode() < 400, "D-46 (a), T-06a-54 (#205): after " + how + " cleared approvalRequired,"
@@ -347,7 +427,7 @@ public class NewJobPropertiesStepTest {
         assertNotNull(timer, "T-08-289 (#205): activated, with blockTimer cleared by " + how + ", the timer cause of "
                 + name + " must be admitted");
         j.assertBuildStatusSuccess(timer);
-        runUpstream(feeder, name);
+        runUpstream(j, feeder, name);
         assertEquals(builds + 3, job.getBuilds().size(), "T-08-27 (#205): activated, with blockUpstream cleared by " + how
                 + ", the upstream job feeder must trigger one build of " + name);
         WorkflowRun fromFeeder = job.getBuildByNumber(next + 2);
@@ -357,52 +437,7 @@ public class NewJobPropertiesStepTest {
         assertEquals("feeder", upstream.getUpstreamProject(), "the UpstreamCause names feeder");
     }
 
-    /**
-     * The matrix's blocking triple, each part naming {@code what} was refused: the queue is empty,
-     * the next build number is unchanged and no build was added after the instance settled.
-     */
-    private void assertRefused(WorkflowJob job, int nextBefore, int buildsBefore, String what) throws Exception {
-        String refused = what + " must be refused at queue entry: ";
-        assertEquals(0, j.jenkins.getQueue().getItems().length, refused + "the queue must be empty");
-        j.waitUntilNoActivity();
-        assertEquals(nextBefore, job.getNextBuildNumber(), refused + "the next build number of " + job.getFullName()
-                + " must not move");
-        assertEquals(buildsBefore, job.getBuilds().size(), refused + "no build of " + job.getFullName() + " may have run");
-        assertEquals(0, j.jenkins.getQueue().getItems().length, refused + "the queue must still be empty after settling");
-    }
-
-    /**
-     * Runs {@code upstream} (activated, no property) with a script that triggers {@code target}
-     * without waiting, and waits until everything settled. The upstream run's own result is not
-     * pinned (note 6): a refused trigger fails it.
-     */
-    private void runUpstream(WorkflowJob upstream, String target) throws Exception {
-        upstream.setDefinition(new CpsFlowDefinition("build job: '" + target + "', wait: false\n", true));
-        QueueTaskFuture<WorkflowRun> run = upstream.scheduleBuild2(0);
-        assertNotNull(run, "fixture: " + upstream.getFullName() + " (activated, no property) must start");
-        j.waitForCompletion(run.get());
-        j.waitUntilNoActivity();
-    }
-
     // ---------------------------------------------------------------- fixtures
-
-    /**
-     * A Pipeline job created under run control (so it starts with the creation lock, premise),
-     * whose property is then set to approvalRequired=false, blockTimer=false, blockUpstream=false
-     * and empty lists (the issue's "already carry the property"), with {@code script}, activated.
-     */
-    private WorkflowJob openActivatedJob(String name, String script) throws Exception {
-        WorkflowJob job = j.jenkins.createProject(WorkflowJob.class, name);
-        assertOnlyProperty(job, "premise (D-31, D-34): created under run control", true, true, true, List.of(), List.of());
-        BatchControlJobProperty open = new BatchControlJobProperty(false);
-        open.setBlockTimer(false);
-        open.setBlockUpstream(false);
-        setBatchControl(job, open);
-        job.setDefinition(new CpsFlowDefinition(script, true));
-        activate(job, "u1", "a1");
-        assertOnlyProperty(job, "premise: the property the job already carries", false, false, false, List.of(), List.of());
-        return job;
-    }
 
     /** A Pipeline job created under run control, locked and not activated (premises), with {@code script}. */
     private WorkflowJob lockedJob(String name, String script) throws Exception {
@@ -424,6 +459,33 @@ public class NewJobPropertiesStepTest {
         assertNotNull(first, "fixture: the administrator's Build must have run as build #1");
         j.assertBuildStatus(Result.SUCCESS, first);
         assertEquals(1, job.getBuilds().size(), "fixture: exactly one build of " + job.getFullName());
+    }
+
+    /**
+     * {@code user}'s plain Build (a human cause), which must be admitted and run as build
+     * {@code number} with a UserIdCause naming {@code user}, and succeed.
+     */
+    private void userBuilds(WorkflowJob job, String user, int number, String what) throws Exception {
+        assertEquals(number, job.getNextBuildNumber(), "premise: the next build of " + job.getFullName() + " is #" + number);
+        WebResponse build = post(j, user, job.getUrl() + "build", new ArrayList<>());
+        assertTrue(build.getStatusCode() < 400, what + " must be admitted, got HTTP " + build.getStatusCode() + ": "
+                + excerpt(build.getContentAsString()));
+        j.waitUntilNoActivity();
+        WorkflowRun run = job.getBuildByNumber(number);
+        assertNotNull(run, what + " must have run as build #" + number);
+        Cause.UserIdCause cause = run.getCause(Cause.UserIdCause.class);
+        assertNotNull(cause, what + ": the run carries a UserIdCause");
+        assertEquals(user, cause.getUserId(), what + ": the run names " + user);
+        j.assertBuildStatus(Result.SUCCESS, run);
+    }
+
+    /** Change control on as well (run control is on from setUp), as in the CONFIGURE recording rows. */
+    private static void changeControlOn() throws Exception {
+        BatchControlGlobalConfiguration cfg = BatchControlGlobalConfiguration.get();
+        cfg.setChangeControlEnabled(true);
+        cfg.save();
+        assertTrue(BatchControlGlobalConfiguration.get().isChangeControlEnabled()
+                && BatchControlGlobalConfiguration.get().isRunControlEnabled(), "fixture: change control and run control must be on");
     }
 
     /**
@@ -458,60 +520,6 @@ public class NewJobPropertiesStepTest {
         Page saved = j.submit(form);
         assertTrue(saved.getWebResponse().getStatusCode() < 400, "fixture: the administrator's configure-page save of "
                 + job.getFullName() + " must succeed, got HTTP " + saved.getWebResponse().getStatusCode());
-    }
-
-    // ---------------------------------------------------------------- property reads
-
-    /**
-     * The job holds exactly one Batch Control property, in memory and in its stored config.xml,
-     * it is the one the plugin reads ({@code getProperty}), and it carries the given values.
-     */
-    private void assertOnlyProperty(WorkflowJob job, String when, boolean approvalRequired, boolean blockTimer,
-                                    boolean blockUpstream, List<String> approvers, List<String> upstream)
-            throws Exception {
-        List<BatchControlJobProperty> held = batchControlProperties(job);
-        assertEquals(1, held.size(), when + ": " + job.getFullName() + " must hold exactly one Batch Control property,"
-                + " it holds " + describe(held));
-        WorkflowJob stored = (WorkflowJob) Items.getConfigFile(job).read();
-        List<BatchControlJobProperty> onDisk = batchControlProperties(stored);
-        assertEquals(1, onDisk.size(), when + ": the stored config.xml of " + job.getFullName()
-                + " must hold exactly one Batch Control property, it holds " + describe(onDisk));
-        BatchControlJobProperty read = job.getProperty(BatchControlJobProperty.class);
-        assertSame(held.get(0), read, when + ": the property the plugin reads must be the job's only one");
-        String values = when + ": the Batch Control property of " + job.getFullName() + " is " + describe(held)
-                + ", expected " + describe(approvalRequired, blockTimer, blockUpstream, approvers, upstream);
-        assertEquals(approvalRequired, read.isApprovalRequired(), values);
-        assertEquals(blockTimer, read.isBlockTimer(), values);
-        assertEquals(blockUpstream, read.isBlockUpstream(), values);
-        assertEquals(approvers, orEmpty(read.getJobApprovers()), values);
-        assertEquals(upstream, orEmpty(read.getAllowedUpstreamJobs()), values);
-    }
-
-    private static List<BatchControlJobProperty> batchControlProperties(WorkflowJob job) {
-        List<BatchControlJobProperty> out = new ArrayList<>();
-        for (JobProperty<? super WorkflowJob> property : job.getAllProperties()) {
-            if (property instanceof BatchControlJobProperty batchControl) {
-                out.add(batchControl);
-            }
-        }
-        return out;
-    }
-
-    private static List<String> orEmpty(List<String> list) {
-        return list == null ? Collections.emptyList() : list;
-    }
-
-    private static String describe(List<BatchControlJobProperty> properties) {
-        return properties.stream()
-                .map(p -> describe(p.isApprovalRequired(), p.isBlockTimer(), p.isBlockUpstream(),
-                        orEmpty(p.getJobApprovers()), orEmpty(p.getAllowedUpstreamJobs())))
-                .collect(Collectors.joining(", ", "[", "]"));
-    }
-
-    private static String describe(boolean approvalRequired, boolean blockTimer, boolean blockUpstream,
-                                   List<String> approvers, List<String> upstream) {
-        return "{approvalRequired=" + approvalRequired + ", blockTimer=" + blockTimer + ", blockUpstream="
-                + blockUpstream + ", jobApprovers=" + approvers + ", allowedUpstreamJobs=" + upstream + "}";
     }
 
     // ---------------------------------------------------------------- configure-page form
