@@ -67,6 +67,35 @@ either (section 10).
   users send stored credentials to a URL of their choice) is why the test
   button rules in section 5 exist.
 
+A code-level review of six notifier plugins at implementation start
+(2026-12-18: Slack Notification, Office 365 Connector, Telegram Bot,
+Mattermost, Google Chat Notification, Interactive CI) changed sections 7 and 8
+in these points, each taken from a mistake one of them made:
+
+- `ProxyConfiguration.newHttpClient()` follows redirects; Interactive CI uses
+  it. We build from `newHttpClientBuilder()` and set `Redirect.NEVER` ourselves.
+- Teams Workflows answers **202**. Office 365 Connector accepted only 200 and
+  posted every message three times (its issue #356). Any 2xx is success.
+- Teams Workflows turns a plain `<at>…</at>` in text into a real mention
+  without any mention entities (Office 365 Connector issue #416, PR #418), so
+  leaving out entities is not enough.
+- The Slack plugin always sends `link_names: 1`, which turns a literal
+  `@channel` into a ping; we never send `link_names` or `parse`.
+- Logging: Google Chat Notification logs the raw webhook URL on failure,
+  Mattermost logs the URL and the payload, Telegram's `toString()` returns the
+  bot token. Office 365 Connector's habit of logging scheme and host only is
+  the one to copy.
+- Retries: Office 365 Connector retries three times at once and on 4xx too;
+  the Slack, Mattermost and Google Chat plugins do not retry and post on the
+  build thread.
+- Test buttons that reflect `e.getMessage()` or the response body (Slack,
+  Mattermost) are replaced by `HTTP <status>` or a fixed failure kind.
+- Advisories in this family: SECURITY-976 (Slack) and SECURITY-985
+  (Mattermost), test connection without POST or permission check;
+  SECURITY-1628 (Mattermost), SECURITY-3294 (Telegram) and SECURITY-2056
+  (build-notifications), secrets stored in plain text; SECURITY-3752 (Google
+  Chat Notification), credentials looked up in the wrong context.
+
 ## 3. The decisions that shape it
 
 | # | Decision | Recommendation |
@@ -253,9 +282,9 @@ platform does not parse, and escapes where it must.
 
 | Channel | Payload | Where user text goes | What stops injection |
 |---|---|---|---|
-| Slack | Block Kit (`header`, `section` with `fields`, a context line) plus a top-level `text` fallback for notifications | `plain_text` objects only | `plain_text` is never parsed for mentions or links; the fallback `text` escapes `&`, `<`, `>`; the link is a `mrkdwn` `<url\|Open request>` built from the configured Jenkins URL and a fixed label |
-| Microsoft Teams | Adaptive Card 1.4 in a `message` attachment, for the Workflows "post to a channel when a webhook request is received" trigger | `RichTextBlock` → `TextRun` | `TextRun` is not parsed as Markdown; no `<at>` entities are sent, so no mention can form; the link is `Action.OpenUrl` |
-| Google Chat | `cardsV2` with a header and `decoratedText` widgets | widget `text` | Card text accepts an HTML subset, so `&`, `<`, `>`, `"` are HTML-escaped; no top-level `text` (where `<users/all>` would ping); the link is an `openLink` button |
+| Slack | Block Kit (`header`, `section` with `fields`, a context line) plus a top-level `text` fallback for notifications | `plain_text` objects only | `plain_text` is never parsed for mentions or links; the fallback `text` escapes `&`, `<`, `>`; `link_names` and `parse` are never sent; the link is a `mrkdwn` `<url\|Open request>` built from the configured Jenkins URL and a fixed label |
+| Microsoft Teams | Adaptive Card 1.4 in a `message` attachment, for the Workflows "post to a channel when a webhook request is received" trigger | `RichTextBlock` → `TextRun` | `TextRun` is not parsed as Markdown; no mention entities are sent, and every `<` in user text is followed by U+2060 WORD JOINER, because Workflows turns a plain `<at>…</at>` into a mention; the link is `Action.OpenUrl` |
+| Google Chat | `cardsV2` with a header and `decoratedText` widgets | widget `text` | Card text accepts an HTML subset, so `&`, `<`, `>`, `"` are HTML-escaped; header title, subtitle and labels are fixed plugin strings (their formatting is undocumented); no top-level `text` (where `<users/all>` would ping); the link is an `openLink` button |
 | Generic webhook | Fixed JSON document, schema version `1` | JSON string values | The receiver gets data, not markup; JSON encoding by the library, never by string concatenation |
 
 Lengths are capped to each platform's limits (Slack header 150 characters,
@@ -297,29 +326,40 @@ The fixed schema is deliberate: no user-defined templates (section 10).
 
 ## 8. Delivery mechanics
 
-- **Its own thread.** One `ChannelNotifier` extension registers with the
-  existing dispatcher and only enqueues; the posts run on a second
+- **Its own thread, per channel.** One `ChannelNotifier` extension registers
+  with the existing dispatcher and only enqueues. Each channel has its own
   single-thread executor with a bounded queue (1,000, overflow dropped and
-  logged, as D-36 does). A dead webhook endpoint therefore never delays the
-  e-mail, and one thread keeps each channel's messages in order. Shut down by a
+  logged, as D-36 does). A dead endpoint therefore never delays the e-mail or
+  another channel, and one thread keeps each channel's messages in order. With
+  retries sleeping on one shared thread, a single failing channel would hold
+  every other channel up for over a minute per message. Shut down by a
   `@Terminator`, like the dispatcher.
-- **HTTP.** Java's `HttpClient` from `ProxyConfiguration.newHttpClientBuilder()`,
-  so the Jenkins proxy and its no-proxy hosts apply. Connect timeout 5 s,
-  request timeout 10 s. Redirects are **not** followed (a 3xx is a failure).
-  The response body is discarded unread.
+- **HTTP.** Java's `HttpClient` from `ProxyConfiguration.newHttpClientBuilder()`
+  with `followRedirects(Redirect.NEVER)` set explicitly, and requests from
+  `ProxyConfiguration.newHttpRequestBuilder(uri)`, so the Jenkins proxy, its
+  no-proxy hosts and the Jenkins User-Agent apply. Connect timeout 5 s, request
+  timeout 10 s. Any 2xx is success; a 3xx is a failure. The response body is
+  discarded unread. Timeouts and retry delays are system properties
+  (`io.jenkins.plugins.batchcontrol.ops.WebhookPoster.*`), so tests and
+  operators can shorten them.
 - **Scheme.** `http://` and `https://` are accepted for every channel type, as
   Interactive CI does; any other scheme is refused. The real Slack, Teams and
   Google Chat URLs are HTTPS anyway, so an HTTPS-only rule for them would
   protect little, and `http://` keeps self-hosted relays and the tests' local
   receiver possible. (Changed at implementation start, 2026-12-18.)
 - **Retries.** Up to two retries, after 2 s and 10 s, on a connection failure,
-  a timeout, HTTP 429 (honouring `Retry-After`, capped at 30 s) or 5xx. No
-  retry on any other 4xx: the webhook is gone or the payload is wrong, and
-  repeating it helps nobody.
+  a timeout, HTTP 429 (honouring `Retry-After` given in seconds or as an
+  HTTP-date, capped at 30 s) or 5xx. No retry on any other 4xx: the webhook is
+  gone or the payload is wrong, and repeating it helps nobody. While a channel
+  is on the failure monitor, a delivery makes one attempt without retries.
 - **The URL is never logged.** It is the credential. Log lines name the
-  channel, the event, the request id and the HTTP status; an exception is
-  logged by class and a message from which the URL is removed (some
-  `java.net` exceptions put the URI in their message).
+  channel, the event, the request id, the HTTP status and at most the URL's
+  scheme and host; an exception is logged by class and a message from which
+  the URL is removed (some `java.net` exceptions put the URI in their message).
+  Payloads and response bodies are never logged.
+- **Teams accepts before it renders.** Workflows answers 202 even when the
+  card is later rejected; that failure shows only in the flow's run history.
+  The test button therefore says "accepted by Teams", and LIMITATIONS says so.
 - **Failures are visible.** An `AdministrativeMonitor` shows "Batch Control
   could not deliver to channel *name* since *time* (HTTP 404)" after three
   consecutive failed deliveries to a channel, and clears on the next success.
