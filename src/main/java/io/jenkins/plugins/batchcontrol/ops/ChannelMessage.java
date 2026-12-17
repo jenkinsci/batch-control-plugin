@@ -9,6 +9,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.function.UnaryOperator;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import jenkins.model.Jenkins;
@@ -19,8 +20,10 @@ import org.kohsuke.accmod.restrictions.NoExternalUse;
 /**
  * One event as a channel renders it (D-88): the {@link Notification} the dispatcher built plus what
  * belongs to the delivery (its id, the time it was handed over, whether the reason is included).
- * Also holds the plain-text helpers every format shares: the labels, the one-line folding and the
- * truncation with a visible ellipsis. The formats escape for their platform themselves.
+ * Also holds the plain-text helpers the three chat formats share: the labels, the one-line folding,
+ * the neutralisation of user text ({@link #chatText}: bidirectional controls removed, links broken)
+ * and the length cap applied before each platform's own escaping ({@link #cap}). The generic webhook
+ * does not use them: it sends the notification's raw values as data.
  */
 @Restricted(NoExternalUse.class)
 final class ChannelMessage {
@@ -33,6 +36,15 @@ final class ChannelMessage {
     /** The visible marker of a truncated value. */
     static final String ELLIPSIS = "…";
 
+    /** The invisible character that breaks a link, a mention or an {@code <at>} tag (U+2060 WORD JOINER). */
+    static final String WORD_JOINER = "⁠";
+
+    /** The fixed requester id of the test button's sample, shown literally (D-88 A6). */
+    static final String SAMPLE_REQUESTER = "sample-requester";
+
+    /** The fixed approver id of the test button's sample, shown literally (D-88 A6). */
+    static final String SAMPLE_APPROVER = "sample-approver";
+
     private final String eventName;
     @CheckForNull
     private final NotificationEvent event;
@@ -41,9 +53,13 @@ final class ChannelMessage {
     private final boolean includeReason;
     private final String deliveryId;
     private final Instant sentAt;
+    /** Whether user ids are shown as display names; {@code false} for the test button's sample. */
+    private final boolean resolveNames;
 
     private ChannelMessage(String eventName, @CheckForNull NotificationEvent event, String title,
-                           Notification notification, boolean includeReason, String deliveryId, Instant sentAt) {
+                           Notification notification, boolean includeReason, String deliveryId, Instant sentAt,
+                           boolean resolveNames) {
+        this.resolveNames = resolveNames;
         this.eventName = eventName;
         this.event = event;
         this.title = title;
@@ -56,20 +72,22 @@ final class ChannelMessage {
     /** A real event for one channel; the delivery id is new and stays the same on every retry. */
     static ChannelMessage of(NotificationEvent event, Notification notification, boolean includeReason) {
         return new ChannelMessage(event.name(), event, event.getTitle(), notification, includeReason,
-                UUID.randomUUID().toString(), BatchClock.now());
+                UUID.randomUUID().toString(), BatchClock.now(), true);
     }
 
     /**
-     * The test button's fixed sample (D-88): no real request data, the plugin's own wording, and the
-     * link to the Batch Control page when a Jenkins URL is configured.
+     * The test button's fixed sample (D-88, A6): no real request data, the plugin's own wording, the
+     * fixed ids {@value #SAMPLE_REQUESTER} and {@value #SAMPLE_APPROVER} shown literally (never
+     * resolved to a Jenkins user's display name), and the link to the Batch Control page when a
+     * Jenkins URL is configured.
      */
     static ChannelMessage sample() {
-        Notification sample = new Notification(Notification.KIND_RUN, "TEST", "example/sample-job", "requester",
+        Notification sample = new Notification(Notification.KIND_RUN, "TEST", "example/sample-job", SAMPLE_REQUESTER,
                 "This is a test message from Batch Control. No request was made.", List.of(),
                 rootLink("batch-control/"), null, null,
-                List.of("This is a test message; there is nothing to decide."), List.of("approver"), null);
+                List.of("This is a test message; there is nothing to decide."), List.of(SAMPLE_APPROVER), null);
         return new ChannelMessage(TEST_EVENT, null, "Test message from Batch Control", sample, false,
-                UUID.randomUUID().toString(), BatchClock.now());
+                UUID.randomUUID().toString(), BatchClock.now(), false);
     }
 
     /** {@code REQUEST_CREATED} and the like, or {@link #TEST_EVENT} for the test button. */
@@ -113,31 +131,32 @@ final class ChannelMessage {
     /**
      * The facts every chat format shows, in order (D-88 section 6): the request, the job or scope,
      * the requester, the designated approvers and the decider or canceller. Values are plain text
-     * with user ids shown as display names and line breaks folded; each format escapes them for its
-     * platform.
+     * with user ids shown as display names and line breaks folded; the user-controlled ones (job or
+     * scope, names) are neutralised ({@link #chatText}), the request line is the plugin's own. Each
+     * format then caps and escapes them for its platform.
      */
     List<Field> fields() {
         Notification n = notification;
         List<Field> fields = new ArrayList<>();
         fields.add(new Field("Request", kindLabel(n) + " " + n.getRequestId()));
-        fields.add(new Field(subjectLabel(n), oneLine(nullToEmpty(n.getSubject()))));
+        fields.add(new Field(subjectLabel(n), chatText(oneLine(nullToEmpty(n.getSubject())))));
         if (n.getRequester() != null) {
-            fields.add(new Field("Requester", oneLine(displayName(n.getRequester()))));
+            fields.add(new Field("Requester", chatText(oneLine(name(n.getRequester())))));
         }
         if (!n.getApprovers().isEmpty()) {
             List<String> names = new ArrayList<>();
             for (String id : n.getApprovers()) {
-                names.add(oneLine(displayName(id)));
+                names.add(chatText(oneLine(name(id))));
             }
             fields.add(new Field("Approvers", String.join(", ", names)));
         }
         if (n.getActor() != null) {
-            fields.add(new Field(actorLabel(event), oneLine(displayName(n.getActor()))));
+            fields.add(new Field(actorLabel(event), chatText(oneLine(name(n.getActor())))));
         }
         return fields;
     }
 
-    /** The D-38a notices, one line each. */
+    /** The D-38a notices, one line each: the plugin's own wording, never user text, so not neutralised. */
     List<String> notices() {
         List<String> notices = new ArrayList<>();
         for (String notice : notification.getNotices()) {
@@ -146,26 +165,145 @@ final class ChannelMessage {
         return notices;
     }
 
-    /** The reason with its line breaks, or {@code null} when it is not included or there is none. */
+    /**
+     * The reason with its line breaks, neutralised; {@code null} when it is not included or there is
+     * none.
+     */
     @CheckForNull
     String reason() {
         if (!includeReason) {
             return null;
         }
         String reason = notification.getReason();
-        return reason == null || reason.trim().isEmpty() ? null : reason.strip();
+        return reason == null || reason.trim().isEmpty() ? null : chatText(reason.strip());
     }
 
-    /** The detail lines, one line each; empty when the reason is not included. */
+    /** The detail lines, one line each and neutralised; empty when the reason is not included. */
     List<String> details() {
         List<String> details = new ArrayList<>();
         if (!includeReason) {
             return details;
         }
         for (String detail : notification.getDetails()) {
-            details.add(oneLine(detail));
+            details.add(chatText(oneLine(detail)));
         }
         return details;
+    }
+
+    /** A user as shown in chat: the display name, or the id itself for the test button's sample. */
+    private String name(String id) {
+        return resolveNames ? displayName(id) : id;
+    }
+
+    // ------------------------------------------------------------------ neutralising user text (D-88 A2, A3)
+
+    /**
+     * User-controlled text made safe for the chat formats, before each platform's own escaping:
+     * bidirectional controls removed ({@link #stripBidi}), then links, domains and addresses broken
+     * ({@link #breakLinks}). Fixed plugin strings and the Jenkins link do not go through here.
+     */
+    static String chatText(String text) {
+        return breakLinks(stripBidi(nullToEmpty(text)));
+    }
+
+    /**
+     * D-88 A3: removes the bidirectional controls U+200E, U+200F, U+061C, U+202A..U+202E and
+     * U+2066..U+2069, so user text cannot reorder itself or the text after it (a requester shown as
+     * someone else). Right-to-left scripts still render through the implicit bidi algorithm.
+     */
+    static String stripBidi(String text) {
+        StringBuilder out = new StringBuilder(text.length());
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (!isBidiControl(c)) {
+                out.append(c);
+            }
+        }
+        return out.toString();
+    }
+
+    static boolean isBidiControl(char c) {
+        return c == '\u200E' || c == '\u200F' || c == '\u061C'
+                || (c >= '\u202A' && c <= '\u202E') || (c >= '\u2066' && c <= '\u2069');
+    }
+
+    /**
+     * D-88 A2 (SPEC 13 criterion 4, "cannot produce a link"): a {@link #WORD_JOINER} is inserted
+     * <ol>
+     *   <li>between {@code :} and {@code //} of every {@code ://},</li>
+     *   <li>after every {@code .} with a letter or digit right before it and a letter right after
+     *       it ({@code evil.example}, {@code www.evil.example}; {@code 1.2} is left alone),</li>
+     *   <li>after every {@code @} with a letter or digit right before and after it (an e-mail
+     *       address).</li>
+     * </ol>
+     * "Letter" and "digit" are meant in the Unicode sense (categories L and N).
+     * The joiner is invisible, so the text reads the same, but no client finds a URL, a bare domain
+     * or an address in it. Neighbours are judged on the text as given.
+     */
+    static String breakLinks(String text) {
+        StringBuilder out = new StringBuilder(text.length() + 8);
+        int length = text.length();
+        int i = 0;
+        while (i < length) {
+            int cp = text.codePointAt(i);
+            int next = i + Character.charCount(cp);
+            out.appendCodePoint(cp);
+            int before = i > 0 ? text.codePointBefore(i) : -1;
+            int after = next < length ? text.codePointAt(next) : -1;
+            if (cp == ':' && text.startsWith("//", next)) {
+                out.append(WORD_JOINER);
+            } else if (cp == '.' && isLetterOrNumber(before) && after >= 0 && Character.isLetter(after)) {
+                out.append(WORD_JOINER);
+            } else if (cp == '@' && isLetterOrNumber(before) && isLetterOrNumber(after)) {
+                out.append(WORD_JOINER);
+            }
+            i = next;
+        }
+        return out.toString();
+    }
+
+    /** A letter or any number (Unicode categories L and N); {@code false} for -1 (no character). */
+    private static boolean isLetterOrNumber(int cp) {
+        if (cp < 0) {
+            return false;
+        }
+        int type = Character.getType(cp);
+        return Character.isLetter(cp) || type == Character.DECIMAL_DIGIT_NUMBER
+                || type == Character.LETTER_NUMBER || type == Character.OTHER_NUMBER;
+    }
+
+    /**
+     * D-88 A8: {@code text} escaped for a platform and no longer than {@code max}. The cap is applied
+     * to the text before escaping: when the escaped whole does not fit, the longest prefix whose
+     * escaped form and a visible {@link #ELLIPSIS} fit is kept, so an escape sequence (an HTML
+     * entity, a joiner after {@code <}) is never cut and a surrogate pair is never split.
+     */
+    static String cap(String text, int max, UnaryOperator<String> escape) {
+        String source = nullToEmpty(text);
+        String whole = escape.apply(source);
+        if (whole.length() <= max) {
+            return whole;
+        }
+        int low = 0;
+        int high = source.length();
+        while (low < high) {
+            int mid = (low + high + 1) >>> 1;
+            if (escape.apply(prefix(source, mid)).length() + ELLIPSIS.length() <= max) {
+                low = mid;
+            } else {
+                high = mid - 1;
+            }
+        }
+        return escape.apply(prefix(source, low)) + ELLIPSIS;
+    }
+
+    /** The first {@code length} chars of {@code text}, one fewer when that would split a surrogate pair. */
+    private static String prefix(String text, int length) {
+        int end = length;
+        if (end > 0 && end < text.length() && Character.isHighSurrogate(text.charAt(end - 1))) {
+            end--;
+        }
+        return text.substring(0, end);
     }
 
     /** The request page link from the configured Jenkins URL, or {@code null}. */
@@ -228,22 +366,6 @@ final class ChannelMessage {
 
     static String nullToEmpty(String text) {
         return text == null ? "" : text;
-    }
-
-    /**
-     * {@code text} cut to at most {@code max} characters, the last of which is a visible
-     * {@link #ELLIPSIS}, so a truncated value is never mistaken for the whole. A surrogate pair is
-     * never split.
-     */
-    static String truncate(String text, int max) {
-        if (text == null || text.length() <= max) {
-            return text;
-        }
-        int end = Math.max(0, max - ELLIPSIS.length());
-        if (end > 0 && Character.isHighSurrogate(text.charAt(end - 1))) {
-            end--;
-        }
-        return text.substring(0, end) + ELLIPSIS;
     }
 
     /** A link below the configured Jenkins URL, or {@code null} when none is configured (security-08 S-04). */

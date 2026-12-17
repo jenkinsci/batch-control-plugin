@@ -4,8 +4,10 @@ import hudson.Extension;
 import hudson.util.FormValidation;
 import io.jenkins.plugins.batchcontrol.config.BatchControlGlobalConfiguration;
 import java.net.URI;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import jenkins.model.Jenkins;
@@ -64,6 +66,58 @@ public class ChannelNotifier extends BatchControlNotifier {
     }
 
     /**
+     * D-88 A5: called once a new channel list is in effect (a save, JCasC). Every channel name that
+     * was configured before and is not any more (removed or renamed) has its queued deliveries
+     * dropped, its thread stopped and its entry on the {@link ChannelFailureMonitor} cleared. A
+     * delivery already in flight finishes but is no longer recorded on the monitor. Never throws.
+     */
+    public static void channelsReplaced(List<NotificationChannel> before, List<NotificationChannel> after) {
+        try {
+            Set<String> kept = names(after);
+            ChannelFailureMonitor monitor = ChannelFailureMonitor.get();
+            for (String name : names(before)) {
+                if (kept.contains(name)) {
+                    continue;
+                }
+                int dropped = WebhookPoster.retire(name);
+                if (monitor != null) {
+                    monitor.forget(name);
+                }
+                if (dropped > 0) {
+                    LOGGER.log(Level.INFO, "Channel ''{0}'' was removed or renamed; {1} queued deliveries were dropped",
+                            new Object[] {name, dropped});
+                }
+            }
+        } catch (RuntimeException e) {
+            LOGGER.log(Level.WARNING, "Could not stop the deliveries of removed channels", e);
+        }
+    }
+
+    private static Set<String> names(List<NotificationChannel> channels) {
+        Set<String> names = new HashSet<>();
+        for (NotificationChannel channel : channels) {
+            if (channel != null && channel.getName() != null) {
+                names.add(channel.getName());
+            }
+        }
+        return names;
+    }
+
+    /** Whether a channel of this name is configured now (a retired channel's late outcome is not recorded). */
+    private static boolean isConfigured(String channelName) {
+        try {
+            for (NotificationChannel channel : BatchControlGlobalConfiguration.get().getNotificationChannels()) {
+                if (channelName.equals(channel.getName())) {
+                    return true;
+                }
+            }
+        } catch (RuntimeException e) {
+            LOGGER.log(Level.FINE, "Could not read the notification channels", e);
+        }
+        return false;
+    }
+
+    /**
      * One delivery on the channel's thread: the credential is resolved now (in the system context,
      * {@link ChannelCredentials}), the message formatted, posted with retries (one attempt while the
      * channel is failing), and the outcome recorded on the {@link ChannelFailureMonitor}.
@@ -95,7 +149,7 @@ public class ChannelNotifier extends BatchControlNotifier {
             LOGGER.log(Level.WARNING, "{0}: not delivered to {1}: {2}{3}", new Object[] {
                 context, WebhookPoster.where(uri), outcome.description(), failing ? " (one attempt: the channel is failing)" : ""});
         }
-        if (monitor != null) {
+        if (monitor != null && isConfigured(channel.getName())) {
             if (outcome.success()) {
                 monitor.recordSuccess(channel.getName());
             } else {

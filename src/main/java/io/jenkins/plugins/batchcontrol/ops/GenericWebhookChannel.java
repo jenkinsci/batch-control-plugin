@@ -124,14 +124,22 @@ public class GenericWebhookChannel extends NotificationChannel {
         return headers;
     }
 
-    /** Lowercase hex HMAC-SHA256 of {@code data} (UTF-8) with {@code secret} (UTF-8) as the key. */
+    /** The warning of {@code doCheckSigningCredentialsId} for a Global credential (D-88 A4). */
+    static final String GLOBAL_SIGNING_WARNING = "This credential has scope Global, so any job can read the signing"
+            + " secret and sign deliveries of its own. Use a credential with scope System.";
+
+    /**
+     * Lowercase hex HMAC-SHA256 of {@code data} (UTF-8) with {@code secret} (UTF-8) as the key. The
+     * secret is never empty here: {@link ChannelCredentials#secretText} refuses an empty one as
+     * {@link DeliveryFailure#EMPTY_CREDENTIAL} (D-88 A9).
+     */
     static String hmacSha256Hex(String secret, String data) {
         try {
             Mac mac = Mac.getInstance("HmacSHA256");
             mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
             return HexFormat.of().formatHex(mac.doFinal(data.getBytes(StandardCharsets.UTF_8)));
         } catch (GeneralSecurityException e) {
-            // HmacSHA256 is a required JDK algorithm; an empty key is the only realistic cause.
+            // HmacSHA256 is a required JDK algorithm, so this does not happen.
             throw new IllegalStateException("Cannot compute the HMAC-SHA256 signature: " + e.getClass().getName());
         }
     }
@@ -163,6 +171,20 @@ public class GenericWebhookChannel extends NotificationChannel {
         public ListBoxModel doFillSigningCredentialsIdItems(@QueryParameter String signingCredentialsId) {
             boolean administer = Jenkins.get().hasPermission(Jenkins.ADMINISTER);
             return secretTextItems(administer, signingCredentialsId);
+        }
+
+        /**
+         * D-88 A4: warns when the signing secret's credential has scope Global, which any job can
+         * bind and read (and then sign forged deliveries). Read-only; OK without a message for anyone
+         * who lacks {@code Overall/Administer}.
+         */
+        @Restricted(NoExternalUse.class)
+        @POST
+        public FormValidation doCheckSigningCredentialsId(@QueryParameter String value) {
+            if (!Jenkins.get().hasPermission(Jenkins.ADMINISTER)) {
+                return FormValidation.ok();
+            }
+            return scopeValidation(value, GLOBAL_SIGNING_WARNING);
         }
 
         /**

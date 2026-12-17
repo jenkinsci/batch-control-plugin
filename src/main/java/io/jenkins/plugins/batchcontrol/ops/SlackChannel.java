@@ -27,7 +27,9 @@ import org.kohsuke.stapler.verb.POST;
  * <p>Neutralisation (D-88 section 7): every user-controlled value (job or scope, display names,
  * reason, details, notices) is placed only in {@code plain_text} objects, which Slack never parses
  * for mentions, links or formatting, with {@code emoji} off, and with a WORD JOINER (U+2060) after
- * every {@code <} so no {@code <!...>} sequence can appear even there. The fallback text holds fixed
+ * every {@code <} so no {@code <!...>} sequence can appear even there. Before that the text loses
+ * its bidirectional controls and has its URLs, domains and addresses broken
+ * ({@link ChannelMessage#chatText}), and link unfurling is off. The fallback text holds fixed
  * plugin words and the request id only, with {@code &}, {@code <} and {@code >} escaped.
  * {@code link_names} and {@code parse} are never sent. The only markup is plugin-made: the link
  * {@code <url|Open request>} from the configured Jenkins URL, and {@code <!subteam^ID>} for the
@@ -147,14 +149,20 @@ public class SlackChannel extends NotificationChannel {
         payload.put("text", escape("[Batch Control] " + message.getTitle() + ": "
                 + ChannelMessage.kindLabel(message.getNotification()) + " " + message.getNotification().getRequestId()));
         payload.put("blocks", blocks);
+        // D-88 A7: Slack fetches nothing behind a link in the message.
+        payload.put("unfurl_links", false);
+        payload.put("unfurl_media", false);
         return payload.toString();
     }
 
-    /** A {@code plain_text} object: emoji off, every {@code <} followed by U+2060, truncated. */
+    /**
+     * A {@code plain_text} object: emoji off, capped to {@code max} before every {@code <} gets its
+     * U+2060 (D-88 A8), so the result never exceeds the Block Kit limit.
+     */
     static JSONObject plainText(String text, int max) {
         JSONObject object = new JSONObject();
         object.put("type", "plain_text");
-        object.put("text", ChannelMessage.truncate(breakAngles(text), max));
+        object.put("text", ChannelMessage.cap(text, max, SlackChannel::breakAngles));
         object.put("emoji", false);
         return object;
     }

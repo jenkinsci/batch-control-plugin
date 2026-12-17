@@ -434,12 +434,15 @@ public final class NotificationDispatcher {
             LOGGER.log(Level.WARNING, "Could not look up notifiers for " + event, e);
             return;
         }
+        // D-88 (spec review m-4): the channel notifier takes part only while a channel is configured,
+        // so an instance with neither Mailer nor a channel queues no background task at all.
+        notifiers.removeIf(notifier -> notifier instanceof ChannelNotifier
+                && !((ChannelNotifier) notifier).hasChannels());
         if (notification.getRecipients().isEmpty()) {
             // D-88: a channel posts to a shared audience and receives each subscribed event whoever
             // the recipients are; every other notifier (the e-mail among them) is still called only
             // when there is someone to notify, exactly as before.
-            notifiers.removeIf(notifier -> !(notifier instanceof ChannelNotifier)
-                    || !((ChannelNotifier) notifier).hasChannels());
+            notifiers.removeIf(notifier -> !(notifier instanceof ChannelNotifier));
         }
         if (notifiers.isEmpty()) {
             return;

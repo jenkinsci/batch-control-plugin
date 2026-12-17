@@ -2,6 +2,7 @@ package io.jenkins.plugins.batchcontrol.config;
 
 import hudson.Extension;
 import hudson.ExtensionList;
+import hudson.Util;
 import hudson.model.Descriptor;
 import hudson.model.listeners.SaveableListener;
 import hudson.security.Permission;
@@ -9,6 +10,7 @@ import hudson.util.FormValidation;
 import io.jenkins.plugins.batchcontrol.Messages;
 import io.jenkins.plugins.batchcontrol.model.ChangeRecord;
 import io.jenkins.plugins.batchcontrol.model.ChangeType;
+import io.jenkins.plugins.batchcontrol.ops.ChannelNotifier;
 import io.jenkins.plugins.batchcontrol.ops.NotificationChannel;
 import io.jenkins.plugins.batchcontrol.ops.SlackChannel;
 import io.jenkins.plugins.batchcontrol.security.BatchControlPermissions;
@@ -17,8 +19,10 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.function.UnaryOperator;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -216,6 +220,11 @@ public class BatchControlGlobalConfiguration extends GlobalConfiguration {
         if (mayConfigureChannels()) {
             validateChannels(submittedChannels);
             channels = channelsOf(req, submittedChannels);
+            // D-88 A1 again on the bound channels (their names as the channels trim them).
+            String problem = channelNamesProblem(channels);
+            if (problem != null) {
+                throw new FormException(problem, "name");
+            }
         }
         boolean recordingTurnedOn;
         synchronized (this) {
@@ -275,10 +284,15 @@ public class BatchControlGlobalConfiguration extends GlobalConfiguration {
         }
         boolean previousRun = runControlEnabled;
         boolean previousChange = changeControlEnabled;
+        List<NotificationChannel> previousChannels = channels();
         String changes = describeChanges(this, bound);
         copyFrom(bound);
         SaveableListener.fireOnChange(this, getConfigFile());
         afterSwitchesChanged(previousRun, previousChange);
+        if (channels != null) {
+            // D-88 A5: a removed or renamed channel's queued deliveries stop here.
+            ChannelNotifier.channelsReplaced(previousChannels, channels());
+        }
         if (!changes.isEmpty()) {
             recordConfigChange(changes);
         }
@@ -681,9 +695,13 @@ public class BatchControlGlobalConfiguration extends GlobalConfiguration {
     }
 
     /**
-     * Replaces the channel list (JCasC, scripts). {@code null} entries are dropped. The web form
-     * does not come through here: {@link #configure} replaces the list only for an
-     * {@code Overall/Administer} holder.
+     * Replaces the channel list (JCasC, scripts). {@code null} is an empty list and {@code null}
+     * entries are dropped. The web form does not come through here: {@link #configure} replaces the
+     * list only for an {@code Overall/Administer} holder.
+     *
+     * @throws IllegalArgumentException when a channel has no name or two channels have the same
+     *                                  (trimmed, case-sensitive) name (D-88 A1); the list is then
+     *                                  unchanged, and a JCasC import fails with this message
      */
     @DataBoundSetter
     public void setNotificationChannels(List<NotificationChannel> notificationChannels) {
@@ -695,7 +713,46 @@ public class BatchControlGlobalConfiguration extends GlobalConfiguration {
                 }
             }
         }
+        String problem = channelNamesProblem(sanitized);
+        if (problem != null) {
+            throw new IllegalArgumentException(problem);
+        }
+        List<NotificationChannel> previous = channels();
         this.notificationChannels = sanitized;
+        if (!candidate) {
+            // D-88 A5: a removed or renamed channel's queued deliveries stop here.
+            ChannelNotifier.channelsReplaced(previous, sanitized);
+        }
+    }
+
+    /**
+     * D-88 A1 (spec review B-1, m-5; security-41 S-41-03): executors and the failure monitor are
+     * keyed by channel name, so every channel needs a name and no two may share one (compared
+     * trimmed and case-sensitively). Returns the message naming the first problem, or {@code null}.
+     */
+    @edu.umd.cs.findbugs.annotations.CheckForNull
+    static String channelNamesProblem(List<NotificationChannel> channels) {
+        Set<String> seen = new HashSet<>();
+        int position = 0;
+        for (NotificationChannel channel : channels) {
+            position++;
+            String name = Util.fixEmptyAndTrim(channel.getName());
+            if (name == null) {
+                return blankNameMessage(position);
+            }
+            if (!seen.add(name)) {
+                return duplicateNameMessage(name);
+            }
+        }
+        return null;
+    }
+
+    static String blankNameMessage(int position) {
+        return LABEL_CHANNELS + ": channel " + position + " needs a name.";
+    }
+
+    static String duplicateNameMessage(String name) {
+        return LABEL_CHANNELS + ": two channels are named '" + name + "'. Each channel needs a name of its own.";
     }
 
     private List<NotificationChannel> channels() {
@@ -741,16 +798,17 @@ public class BatchControlGlobalConfiguration extends GlobalConfiguration {
     }
 
     /**
-     * D-88: refuses a submitted channel without a name or a credential, and a Slack
-     * {@code mentionGroupId} that is not a user group id ({@code S} followed by up to 19 uppercase
-     * letters and digits), naming the field. Checked on the submitted values, before anything is
-     * bound.
+     * D-88: refuses a submitted channel without a name, with the name of an earlier channel (A1,
+     * trimmed, case-sensitive) or without a credential, and a Slack {@code mentionGroupId} that is
+     * not a user group id ({@code S} followed by up to 19 uppercase letters and digits), naming the
+     * field. Checked on the submitted values, before anything is bound.
      */
     static void validateChannels(Object submitted) throws FormException {
         if (submitted == null || submitted instanceof net.sf.json.JSONNull) {
             return;
         }
         JSONArray entries = submitted instanceof JSONArray ? (JSONArray) submitted : JSONArray.fromObject(submitted);
+        Set<String> names = new HashSet<>();
         int position = 0;
         for (Object entry : entries) {
             position++;
@@ -761,7 +819,10 @@ public class BatchControlGlobalConfiguration extends GlobalConfiguration {
             String name = text(channel, "name");
             String which = name == null ? "channel " + position : "channel '" + name + "'";
             if (name == null) {
-                throw new FormException(LABEL_CHANNELS + ": " + which + " needs a name.", "name");
+                throw new FormException(blankNameMessage(position), "name");
+            }
+            if (!names.add(name)) {
+                throw new FormException(duplicateNameMessage(name), "name");
             }
             if (text(channel, "credentialsId") == null) {
                 throw new FormException(LABEL_CHANNELS + ": " + which + " needs a credential holding the webhook URL.",

@@ -1,15 +1,16 @@
 package io.jenkins.plugins.batchcontrol.ops;
 
 import com.cloudbees.plugins.credentials.CredentialsMatchers;
+import com.cloudbees.plugins.credentials.CredentialsScope;
 import com.cloudbees.plugins.credentials.common.StandardListBoxModel;
 import edu.umd.cs.findbugs.annotations.CheckForNull;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import hudson.DescriptorExtensionList;
-import hudson.ExtensionPoint;
 import hudson.Util;
 import hudson.model.AbstractDescribableImpl;
 import hudson.model.Descriptor;
 import hudson.security.ACL;
+import hudson.util.FormValidation;
 import hudson.util.ListBoxModel;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -27,7 +28,9 @@ import org.jenkinsci.plugins.plaincredentials.StringCredentials;
 import org.kohsuke.accmod.Restricted;
 import org.kohsuke.accmod.restrictions.NoExternalUse;
 import org.kohsuke.stapler.DataBoundSetter;
+import org.kohsuke.stapler.QueryParameter;
 import org.kohsuke.stapler.StaplerRequest2;
+import org.kohsuke.stapler.verb.POST;
 
 /**
  * One chat or webhook channel that receives Batch Control request events (D-88, SPEC item 13): an
@@ -41,10 +44,12 @@ import org.kohsuke.stapler.StaplerRequest2;
  * <p>A channel holds credential ids only, never a URL or a secret, so neither {@code config.xml},
  * the D-52 change record nor {@link #toString()} can carry one. The credential is resolved when a
  * message is delivered ({@link ChannelNotifier}).
+ *
+ * <p>Not an extension point (spec review D-88 m-6): the four types above are the only ones, and the
+ * methods a type implements are package-private.
  */
 @SuppressWarnings("deprecation") // the frozen D-88 contract names AbstractDescribableImpl as the base class
-public abstract class NotificationChannel extends AbstractDescribableImpl<NotificationChannel>
-        implements ExtensionPoint {
+public abstract class NotificationChannel extends AbstractDescribableImpl<NotificationChannel> {
 
     private static final Logger LOGGER = Logger.getLogger(NotificationChannel.class.getName());
 
@@ -255,6 +260,35 @@ public abstract class NotificationChannel extends AbstractDescribableImpl<Notifi
         public List<NotificationEvent> getDefaultEvents() {
             return new ArrayList<>(DEFAULT_EVENTS);
         }
+
+        /**
+         * D-88 A4: warns when the credential holding the webhook URL has scope Global, which any job
+         * can bind and read. Read-only (it changes nothing), and answers OK without a message to
+         * anyone who lacks {@code Overall/Administer}.
+         */
+        @Restricted(NoExternalUse.class)
+        @POST
+        public FormValidation doCheckCredentialsId(@QueryParameter String value) {
+            if (!Jenkins.get().hasPermission(Jenkins.ADMINISTER)) {
+                return FormValidation.ok();
+            }
+            return scopeValidation(value, GLOBAL_URL_WARNING);
+        }
+    }
+
+    /** The warning of {@code doCheckCredentialsId} for a Global credential (D-88 A4). */
+    static final String GLOBAL_URL_WARNING = "This credential has scope Global, so any job can read the webhook URL"
+            + " and post to the channel. Use a credential with scope System.";
+
+    /**
+     * {@code warning} when {@code credentialsId} names a credential of the system store with scope
+     * Global, otherwise OK (no credential, an unknown id, scope System). The caller has checked
+     * {@code Overall/Administer}.
+     */
+    static FormValidation scopeValidation(@CheckForNull String credentialsId, String warning) {
+        return ChannelCredentials.scopeOf(credentialsId) == CredentialsScope.GLOBAL
+                ? FormValidation.warning(warning)
+                : FormValidation.ok();
     }
 
     /** The event names of a form value: absent, one name or a list; blanks and unknown names dropped. */

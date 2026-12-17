@@ -18,6 +18,8 @@ final class DeliveryFailure extends Exception {
     static final String TIMED_OUT = "timed out";
     static final String CREDENTIAL_NOT_FOUND = "credential not found";
     static final String NOT_SECRET_TEXT = "not a Secret text credential";
+    /** D-88 A9: a Secret text whose value is empty (webhook URL or signing secret). */
+    static final String EMPTY_CREDENTIAL = "empty credential";
     static final String UNSUPPORTED_URL = "unsupported URL";
 
     /** One of the fixed kinds above. */

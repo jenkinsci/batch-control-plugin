@@ -111,6 +111,28 @@ public final class WebhookPoster {
         }
     }
 
+    /**
+     * D-88 A5: the channel {@code channelName} was removed or renamed. Its executor stops accepting
+     * work and is forgotten (a later channel of that name gets a new one), its queued deliveries are
+     * dropped, and a delivery already in flight is left to finish.
+     *
+     * @return how many queued deliveries were dropped
+     */
+    static int retire(String channelName) {
+        ThreadPoolExecutor executor;
+        synchronized (WebhookPoster.class) {
+            executor = EXECUTORS.remove(channelName);
+        }
+        if (executor == null) {
+            return 0;
+        }
+        // shutdown() first, so nothing new is queued after the queue is drained.
+        executor.shutdown();
+        List<Runnable> dropped = new ArrayList<>();
+        executor.getQueue().drainTo(dropped);
+        return dropped.size();
+    }
+
     private static ThreadPoolExecutor newExecutor(String channelName) {
         ThreadPoolExecutor executor = new ThreadPoolExecutor(1, 1, 60L, TimeUnit.SECONDS,
                 new ArrayBlockingQueue<>(QUEUE_CAPACITY),

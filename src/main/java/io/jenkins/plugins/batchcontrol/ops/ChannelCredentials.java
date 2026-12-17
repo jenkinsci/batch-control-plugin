@@ -2,6 +2,7 @@ package io.jenkins.plugins.batchcontrol.ops;
 
 import com.cloudbees.plugins.credentials.CredentialsMatchers;
 import com.cloudbees.plugins.credentials.CredentialsProvider;
+import com.cloudbees.plugins.credentials.CredentialsScope;
 import com.cloudbees.plugins.credentials.common.StandardCredentials;
 import edu.umd.cs.findbugs.annotations.CheckForNull;
 import hudson.Util;
@@ -30,13 +31,42 @@ final class ChannelCredentials {
      *
      * @throws DeliveryFailure {@link DeliveryFailure#CREDENTIAL_NOT_FOUND} when no credential has the
      *                         id (or none is set), {@link DeliveryFailure#NOT_SECRET_TEXT} when it is
-     *                         of another type
+     *                         of another type, {@link DeliveryFailure#EMPTY_CREDENTIAL} when its
+     *                         value is empty or blank (D-88 A9)
      */
     static String secretText(@CheckForNull String credentialsId) throws DeliveryFailure {
         String id = Util.fixEmptyAndTrim(credentialsId);
         if (id == null) {
             throw new DeliveryFailure(DeliveryFailure.CREDENTIAL_NOT_FOUND);
         }
+        StandardCredentials credentials = find(id);
+        if (credentials == null) {
+            throw new DeliveryFailure(DeliveryFailure.CREDENTIAL_NOT_FOUND, id);
+        }
+        if (!(credentials instanceof StringCredentials)) {
+            throw new DeliveryFailure(DeliveryFailure.NOT_SECRET_TEXT, id);
+        }
+        String value = ((StringCredentials) credentials).getSecret().getPlainText();
+        if (value == null || value.trim().isEmpty()) {
+            throw new DeliveryFailure(DeliveryFailure.EMPTY_CREDENTIAL, id);
+        }
+        return value;
+    }
+
+    /**
+     * D-88 A4: the scope of the credential {@code credentialsId} in the system (root) context, or
+     * {@code null} when there is none. Only the scope is read, never the value.
+     */
+    @CheckForNull
+    static CredentialsScope scopeOf(@CheckForNull String credentialsId) {
+        String id = Util.fixEmptyAndTrim(credentialsId);
+        StandardCredentials credentials = id == null ? null : find(id);
+        return credentials == null ? null : credentials.getScope();
+    }
+
+    /** The credential with this id in the system (root) context, or {@code null}. */
+    @CheckForNull
+    private static StandardCredentials find(String id) {
         Jenkins jenkins = Jenkins.get();
         // ACL.SYSTEM2, with its reason: delivery runs on a background thread with no user, and the
         // test button's caller already passed the Overall/Administer check before this lookup. The
@@ -44,17 +74,10 @@ final class ChannelCredentials {
         // the list, D-88), who may use any system credential; the lookup is by that configured id
         // only, in the root context (the system store), and the value is used only as the
         // delivery target or signing key, never shown, logged or recorded.
-        StandardCredentials credentials = CredentialsMatchers.firstOrNull(
+        return CredentialsMatchers.firstOrNull(
                 CredentialsProvider.lookupCredentialsInItemGroup(StandardCredentials.class, jenkins, ACL.SYSTEM2,
                         Collections.emptyList()),
                 CredentialsMatchers.withId(id));
-        if (credentials == null) {
-            throw new DeliveryFailure(DeliveryFailure.CREDENTIAL_NOT_FOUND, id);
-        }
-        if (!(credentials instanceof StringCredentials)) {
-            throw new DeliveryFailure(DeliveryFailure.NOT_SECRET_TEXT, id);
-        }
-        return ((StringCredentials) credentials).getSecret().getPlainText();
     }
 
     /**

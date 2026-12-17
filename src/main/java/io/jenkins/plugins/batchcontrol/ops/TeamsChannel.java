@@ -23,7 +23,8 @@ import org.kohsuke.stapler.verb.POST;
  * {@code RichTextBlock}, which Teams does not parse as Markdown; there is no {@code TextBlock}. No
  * mention entities are sent (no {@code msteams} key), and every {@code <} is followed by a WORD
  * JOINER (U+2060), because Workflows turns a plain {@code <at>...</at>} into a real mention (Office
- * 365 Connector issue #416). The link is an {@code Action.OpenUrl} titled {@code Open in Jenkins}.
+ * 365 Connector issue #416). User text also loses its bidirectional controls and has its URLs,
+ * domains and addresses broken ({@link ChannelMessage#chatText}). The link is an {@code Action.OpenUrl} titled {@code Open in Jenkins}.
  * Workflows answers 202 before it renders the card; a card error shows only in the flow's run
  * history.
  */
@@ -112,11 +113,11 @@ public class TeamsChannel extends NotificationChannel {
         return block;
     }
 
-    /** A {@code TextRun}: every {@code <} followed by U+2060, truncated. */
+    /** A {@code TextRun}: capped to {@value #MAX_TEXT} before every {@code <} gets its U+2060 (D-88 A8). */
     private static JSONObject run(String text, String weight, String size) {
         JSONObject run = new JSONObject();
         run.put("type", "TextRun");
-        run.put("text", ChannelMessage.truncate(neutralise(text), MAX_TEXT));
+        run.put("text", ChannelMessage.cap(text, MAX_TEXT, TeamsChannel::neutralise));
         if (weight != null) {
             run.put("weight", weight);
         }

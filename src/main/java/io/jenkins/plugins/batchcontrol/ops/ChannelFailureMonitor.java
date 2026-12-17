@@ -74,6 +74,11 @@ public class ChannelFailureMonitor extends AdministrativeMonitor {
         streaks.remove(channelName);
     }
 
+    /** D-88 A5: the channel was removed or renamed, so its streak is forgotten. */
+    void forget(String channelName) {
+        streaks.remove(channelName);
+    }
+
     /**
      * A failed delivery.
      *

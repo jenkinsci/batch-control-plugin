@@ -20,7 +20,8 @@ import org.kohsuke.stapler.verb.POST;
  *
  * <p>Neutralisation (D-88 section 7): card text accepts an HTML subset, so every user-controlled
  * value goes only into a {@code decoratedText.text} with {@code &}, {@code <}, {@code >} and
- * {@code "} HTML-escaped. The header title is the fixed {@code Batch Control}, the subtitle the
+ * {@code "} HTML-escaped, after its bidirectional controls are removed and its URLs, domains and
+ * addresses broken ({@link ChannelMessage#chatText}). The header title is the fixed {@code Batch Control}, the subtitle the
  * plugin's event title, and every {@code topLabel} a fixed label. There is no top-level
  * {@code text} (where {@code <users/all>} would ping everyone). The link is a button with
  * {@code onClick.openLink}.
@@ -106,7 +107,8 @@ public class GoogleChatChannel extends NotificationChannel {
     private static JSONObject decoratedText(String label, String value) {
         JSONObject text = new JSONObject();
         text.put("topLabel", label);
-        text.put("text", ChannelMessage.truncate(escape(value), MAX_TEXT));
+        // D-88 A8: capped before escaping, so a field never ends inside an entity.
+        text.put("text", ChannelMessage.cap(value, MAX_TEXT, GoogleChatChannel::escape));
         text.put("wrapText", true);
         JSONObject widget = new JSONObject();
         widget.put("decoratedText", text);
