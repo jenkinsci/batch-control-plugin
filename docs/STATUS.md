@@ -13,6 +13,21 @@
 
 ---
 
+## 2026-12-17 — #203: recovery sees a restored run that an executor is starting
+- Found in a code review of #202. Core's `Executor.run` creates the build under the queue lock but copies the item's actions, the approval marker among them, onto it only after the lock. In that gap the run is on no queue item and on no marked build, so the recovery submitted it again.
+- Delegated:
+  - test-author ← the red test (T-RT-22, note 383). A test job type holds the restored item's executor in `getEstimatedDuration()`, between the two steps, until Jenkins has completed its startup. Red 4 of 4 on main (two builds); green with the hold off.
+  - core-dev ← the fix. Under the queue lock, the recovery also reads the marker on every executor's current work unit, the one-off executors included. Such a request is only re-based, never submitted.
+- Results:
+  - Locally (JDK 25): T-RT-22 green 3 of 3, T-RT-21 green 3 of 3.
+  - 48 restart, recovery, expiry and queue-gate classes (267 tests) green.
+  - JDK 21 and Windows are left to CI.
+- Also from that review:
+  - The expiry has the same blind spot (core-dev). `ExpiryPeriodicWork` excludes only queued requests. A run whose approved-run timeout elapsed while it waited in the queue can be ended while an executor starts it. It gets its own issue.
+  - The other findings concern the timer deferral: the pass holds the queue lock on a live Jenkins, the ten-minute give-up, and an approval racing the pass. The `ItemListener#onLoaded()` proposal below would remove them.
+- Waiting: the human's decision on that proposal (an ARCHITECTURE §2 change).
+- Open requests: none.
+
 ## 2026-12-15 — #200: a recovered approval runs once, whatever order the queue restore takes
 - Found as a Windows flake of T-05-131 on #199's ci.jenkins.io build: one recovered approval, two builds. Core's `Queue.init` and the startup recovery share an initializer band; when recovery submitted first and the run started, core's restore entered it again from `queue.xml`.
 - Delegated:
