@@ -64,7 +64,7 @@ import static org.junit.jupiter.api.Assertions.fail;
  * twice on connection failure, 429 or 5xx", with the contract's HTTP rules (any 2xx is success; a
  * 3xx is a failure; no retry on another 4xx; {@code Retry-After} in seconds or as an HTTP-date,
  * capped; one attempt while a channel is failing; a bounded queue of 1000 whose overflow is
- * dropped and logged). Matrix rows T-13-61 .. T-13-72 (note 383).
+ * dropped and logged). Matrix rows T-13-61 .. T-13-72 (note 388).
  *
  * <p>Waits are shortened with the contract's tunables (connect 2 s, request 5 s unless a row says
  * otherwise, retries after 50 ms and 50 ms) and restored after each row. The plugin clock is not
@@ -122,7 +122,7 @@ public class ChannelDeliveryTest {
      * the stalled channel still holds the first request. A request that waited for the stalled
      * channel would take at least 10 s; a shared delivery thread would hold the second request's
      * deliveries behind the stalled one for 30 s. A first submission before any channel exists
-     * takes the web client's and the mail's start-up cost out of the measured rounds (note 384:
+     * takes the web client's and the mail's start-up cost out of the measured rounds (note 389:
      * the first full run measured 4.8 s for round 1 under four parallel forks).
      */
     @Test
@@ -274,7 +274,7 @@ public class ChannelDeliveryTest {
      * the delay is rounded down to whole seconds) gives a gap of at least 1.5 s;
      * {@code Retry-After: 120} with the cap set to 1 s is retried within 10 s. The date is computed
      * when the answer is served, not when it is scripted, so the time the first delivery takes to
-     * arrive cannot shorten it (note 385).
+     * arrive cannot shorten it (note 390).
      */
     @Test
     public void t_13_67_retryAfterIsHonouredAndCapped() throws Exception {

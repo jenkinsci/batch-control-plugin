@@ -52,7 +52,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * SPEC item 13, second D-88 criterion: "the webhook URL is held only in a Secret text credential
  * and is never logged, written to a record or shown in a result" (with the contract's log rule:
  * channel name, event, request id, status, scheme and host only; never the path, token, secret,
- * payload or response body). Matrix rows T-13-76 and T-13-77 (note 383). The record and the test
+ * payload or response body). Matrix rows T-13-76 and T-13-77 (note 388). The record and the test
  * button's result are rows T-13-43 and T-13-37/38; the monitor is rows T-13-73 .. T-13-75.
  *
  * <p>Every URL path ends in a random marker, so the scan of every plugin log record and every

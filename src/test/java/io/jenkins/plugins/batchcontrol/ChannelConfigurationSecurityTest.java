@@ -73,7 +73,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * or list credentials for it; a save by a BatchControl/Manage holder without Administer leaves the
  * list unchanged. The test button requires POST and Administer, sends a fixed sample, and shows
  * only the HTTP status." Plus the contract's D-52 record for a channel change and the
- * {@code mentionGroupId} check. Matrix rows T-13-33 .. T-13-45 (note 383).
+ * {@code mentionGroupId} check. Matrix rows T-13-33 .. T-13-45 (note 388).
  *
  * <p>Actors: {@code admin} (Overall/Administer), {@code manager} (Overall/Read, Item/Read,
  * BatchControl/Manage: enough to open and save the Batch Control page, SPEC 6), {@code reader}
@@ -493,7 +493,7 @@ public class ChannelConfigurationSecurityTest {
                 + storedChannels());
     }
 
-    // ================================================================== review regressions (note 384)
+    // ================================================================== review regressions (note 389)
 
     /**
      * T-13-91 (contract amendment A4, security-41 S-41-04): POST {@code checkCredentialsId} on each

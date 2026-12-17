@@ -47,7 +47,9 @@ newer sections in English.
    control is off, are activated. A job **created** while run control is on is
    the exception: it starts not activated (item 39) and with cron and upstream
    blocked (item 13), so this applies to it only once an approver has activated
-   it and, for cron and upstream, somebody has cleared the switches.
+   it and, for cron and upstream, somebody has cleared the switches. Whether
+   an upstream trigger passes does not depend on what started the chain that
+   reached it, a person's Build Now included (item 58).
 4. **A blocked job called from a Pipeline `build` step fails its caller.** When
    a protected job is refused at queue entry, the upstream job ends as `FAILURE`.
    This happens even with `wait: false`; it is Jenkins' behaviour, not a choice
@@ -67,6 +69,64 @@ newer sections in English.
    a build that is already running: not flipping a global switch, not toggling a
    job property, not changing the job's configuration, and not a permission
    window expiring mid-build.
+
+<!-- Item 58 was added after 57 and sits here by topic. The comment ends the list so that it renders as 58, not 8. -->
+
+58. **The upstream gate reads only the job directly above, not what started
+    the chain.** A Pipeline `build` step submits the job it calls with one
+    upstream cause naming the calling build; the cause that started the chain
+    (a person's Build Now, a timer) is nested inside it. The gate judges a
+    submission by its own cause (D-47), so on the called job the run is
+    unattended whoever started the chain: it needs the job's activation
+    (D-46), and `blockUpstream` and `allowedUpstreamJobs` are matched against
+    the job directly above (D-16). Neither the root of the chain nor any job
+    between the root and the job directly above is read. Measured with
+    `build job: ..., wait: false` over one and two hops, with builds running
+    as SYSTEM, Jenkins' default (T-06-115..118):
+
+    - A person who may build an unprotected job that calls a protected one
+      gets the protected job run without a request, with the values the
+      calling script passes, while their own submission of the protected job
+      is refused. The person in these tests held no permission on the
+      protected job; the `build` step's own `Item/Build` check on it did not
+      involve them, since the calling build ran as SYSTEM.
+    - Listing a job in `allowedUpstreamJobs` trusts whatever can start it,
+      transitively. With only B listed on P, and A calling B, which calls P,
+      P runs whoever starts A; once A calls P directly, its call is refused
+      whoever starts A, and A ends as `FAILURE` (item 4).
+    - `approvalRequired` on the calling job stops a person's Build Now of it,
+      not its timer, and its timer run still runs the protected job.
+
+    A protected job is therefore exposed to every job allowed to call it and
+    to every job that can start one of those: to whoever may build them, to
+    their timers and other triggers, and to whoever can change their scripts,
+    which decide what is called and with which values. An edit to a job's
+    configuration is recorded with its diff (SPEC item 9), and while change
+    control is on a user without standing `Item/Configure` makes one only
+    through an approved window; a Pipeline script kept in Git is out of scope
+    by design. What narrows the exposure is `blockUpstream` on the protected
+    job, with a list naming only trusted calling jobs, and `approvalRequired`
+    (with `blockTimer` where the timer must not call it either) on each
+    calling job whose manual run should need approval.
+
+    The gate does not walk the chain. A submission made by a `build` step in
+    the middle of a build cannot be tied to a run request, so refusing a
+    chain that a person started would only fail the calling build (item 4),
+    not send it to approval. Nor is the root a reliable signal: core keeps
+    nested upstream causes only to a depth of 10 and 25 entries (a
+    `DeeplyNestedUpstreamCause` after that), drops the causes of an upstream
+    build already seen in the chain, and a queue item that merged a timer
+    submission with a person's carries both causes.
+
+    The audit history has a gap here: the protected job's run record has
+    cause `UPSTREAM` and an empty user, and the person appears only on the
+    record of the job they started. Jenkins' build page of the protected job
+    shows the chain ("Started by upstream project … originally caused by …").
+    Not tested: builds running under Authorize Project as the triggering user
+    or another account, where the `build` step's own `Item/Build` check on the
+    called job could refuse the call before the gate is asked; and other ways
+    of calling a job (a Freestyle "Build other projects" trigger,
+    Parameterized Trigger, a `build` step with `wait: true`).
 
 ## The authorization strategy
 

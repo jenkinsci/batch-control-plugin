@@ -37,7 +37,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * monitor are keyed by the channel name, so a name is trimmed and a blank name or two channels
  * with the same trimmed name (case-sensitive) are refused, through the API, the configuration
  * form and JCasC. Without this a healthy channel clears a failing namesake from the monitor and
- * SPEC item 13 criterion 5 is not met. Matrix rows T-13-83 .. T-13-85 (note 384).
+ * SPEC item 13 criterion 5 is not met. Matrix rows T-13-83 .. T-13-85 (note 389).
  *
  * <p>Written from docs/SPEC.md item 13 (D-88), docs/reports/spec-review-d88.md B-1 and the
  * frozen D-88 contract with its amendments; no src/main knowledge.

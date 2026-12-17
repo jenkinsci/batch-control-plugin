@@ -71,7 +71,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * Shared fixtures for the D-88 rows (SPEC item 13, the five criteria ending "(D-88)"; matrix rows
- * T-13-24 .. T-13-77, note 383): a local webhook receiver, Secret text credentials, the delivery
+ * T-13-24 .. T-13-77, note 388): a local webhook receiver, Secret text credentials, the delivery
  * tunables, a strict JSON reader for the payloads, the walkers that say where a string sits in a
  * payload, log and file scans for the webhook URL, and a tap on the configuration form's JSON.
  *

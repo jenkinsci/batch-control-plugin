@@ -29,7 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * SPEC item 13, first D-88 criterion, and the contract's JCasC line: the four channel types are
  * configured from YAML under {@code unclassified: batchControl: notificationChannels:} with their
  * symbols {@code slack}, {@code teams}, {@code googleChat} and {@code genericWebhook}, read back
- * with every value, and exported again. Matrix row T-13-27 (note 383).
+ * with every value, and exported again. Matrix row T-13-27 (note 388).
  *
  * <p>Written from docs/SPEC.md item 13 (D-88), docs/DESIGN-CHAT-NOTIFICATIONS.md section 5 and the
  * frozen D-88 contract; no src/main knowledge.

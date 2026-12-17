@@ -58,7 +58,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * SPEC item 13, first D-88 criterion: the channel list, its per-channel defaults, and "the list is
  * empty by default and an empty list opens no connection, so an upgrade changes nothing". Matrix
- * rows T-13-24 .. T-13-26 (note 383).
+ * rows T-13-24 .. T-13-26 (note 388).
  *
  * <p>T-13-25 and its guard T-13-26 drive every {@link NotificationEvent} (all nine of SPEC 13) with
  * the plugin clock fixed and moved ({@code BatchClock}, {@code ExpiryPeriodicWork.doRun()}), so no

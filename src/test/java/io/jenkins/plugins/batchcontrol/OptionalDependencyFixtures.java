@@ -62,7 +62,7 @@ final class OptionalDependencyFixtures {
     /**
      * The plugins batch-control requires (README Requirements, dependency-01 section 1;
      * caffeine-api since R4-2, the requester-build cache; credentials and plain-credentials since
-     * D-88, the channel webhook URLs held as Secret text credentials, note 384).
+     * D-88, the channel webhook URLs held as Secret text credentials, note 389).
      */
     static final String[] REQUIRED = {"cloudbees-folder", "ionicons-api", "caffeine-api", "credentials", "plain-credentials"};
 
