@@ -1175,6 +1175,120 @@ code does on purpose.
     subject and reason text but no link, rather than guessing one from the
     request that triggered it (security-08 S-04, D-36).
 
+## Chat and webhook notifications
+
+These concern the Slack, Microsoft Teams, Google Chat and generic webhook
+channels ([user guide](USER-GUIDE.md#chat-and-webhook-notifications), D-88).
+"Design section" refers to
+[`DESIGN-CHAT-NOTIFICATIONS.md`](DESIGN-CHAT-NOTIFICATIONS.md).
+
+58. **Everyone in a chat channel reads its messages, whatever their Jenkins
+    permissions.** A Jenkins page or a Batch Control e-mail reaches only the
+    people the plugin chose; a chat channel's membership is managed in the
+    chat tool, and Jenkins knows nothing of it. Every message names the job
+    (or the change request's scope), the requester and the designated
+    approvers, because a message without the job cannot be triaged. The
+    reason and the detail lines are left out unless the channel's **Include
+    the request's reason and details** is on, for this reason: the reason is
+    free text written for the approvers and may hold ticket numbers, customer
+    names or other data not meant for a wider audience. The same applies to a
+    generic webhook's receiver and to whatever it passes the document on to.
+    Post to a private channel whose members may read these names, and use the
+    folder filter so that a team's channel receives only that team's jobs
+    (D-88, design section 6).
+59. **Microsoft Teams accepts a message before it renders it.** A Workflows
+    webhook answers HTTP 202 once it has taken the request, before the flow
+    posts the card. If the flow fails afterwards, the error appears only in
+    the flow's run history in Workflows: Batch Control has counted the
+    delivery as successful, so nothing shows in Jenkins and the failure
+    warning on Manage Jenkins is not raised. The test button therefore says
+    "accepted by Teams" rather than "delivered". When a test answers 202 and
+    nothing appears in the channel, look at the flow's run history (design
+    section 8).
+60. **A chat message links to the request only when the Jenkins URL is
+    configured.** As with e-mail (item 38), the link is built from the URL
+    set under Manage Jenkins → System (Jenkins Location) and never guessed
+    from the request. Without it, a message still names the request id and
+    the job, and approvers find the request under **Batch Control**; the
+    generic webhook sends `"url": null`.
+61. **Rendering on the real Slack, Teams and Google Chat services is not
+    tested in CI.** The build checks the JSON each channel type sends (its
+    structure, which field each value goes into, the escaping and the
+    neutralisation of item 62) against a local receiver, but it holds no
+    webhook of a real workspace. How each platform displays the message, and
+    whether its client still turns some text into a link, a mention or
+    formatting, is checked only by hand against real workspaces, not on every
+    build. A change on the platform's side can break a message's appearance
+    without any Batch Control test failing (security-41 S-41-10).
+62. **Web addresses, domain names and e-mail addresses in user text do not
+    paste back exactly.** So that a chat client cannot turn user-written text
+    into a working link, the Slack, Teams and Google Chat messages put an
+    invisible U+2060 WORD JOINER inside every `://`, after a `.` that has a
+    letter or digit before it and a letter after it, and after an `@` between
+    letters or digits, in every value a user controls: the reason, the detail
+    lines, display names and the job or scope. Bidirectional control
+    characters are removed from the same values, so that a name cannot
+    reorder itself to read as another. The text looks unchanged, but a link,
+    domain, e-mail address or file name (`report.csv`) copied from a message
+    carries the invisible character: a pasted link does not open, and a chat
+    search may not find the word. Copy such text from the request's page in
+    Jenkins instead. The plugin's own link to the request is not altered, and
+    the generic webhook sends every value unchanged (security-41 S-41-01,
+    S-41-02).
+63. **The failure warning is held in memory.** The count of failed deliveries
+    behind the "chat and webhook channels failed their last deliveries"
+    warning on Manage Jenkins is not stored, so a restart clears both the
+    warning and the count. A channel that was failing before the restart is
+    shown again only after three more failed deliveries, and until then each
+    of its messages is retried as usual. Deliveries are not audit records
+    either: like e-mails, they do not appear in the Batch Control history.
+64. **Messages waiting to be sent are lost on a restart.** Each channel's
+    queue is in memory. When Jenkins shuts down, the messages still waiting
+    are dropped (their number is logged), a delivery in progress is
+    interrupted, and nothing is sent again after the restart. The messages
+    queued for a channel are also dropped when an administrator removes or
+    renames the channel; one already being sent then finishes. The requests
+    themselves are not affected, and approvers still find them under
+    **Batch Control**.
+65. **Each channel's queue holds at most 1,000 messages.** When an endpoint
+    is slow or failing and 1,000 messages are already waiting for it, every
+    further message for that channel is dropped and logged at `WARNING`
+    ("The delivery queue of channel '…' is full or shutting down; dropping
+    the … message of request …"), until the queue drains. Other channels and
+    the e-mail are not affected (design section 8, D-36).
+66. **A requester can flood a channel.** Every request event is posted, so a
+    user who files and withdraws requests in a loop produces two messages per
+    round in every channel that subscribes to those events, and a Slack
+    channel with a user group mentions the whole group each time. Enough of
+    them fill the channel's queue (item 65), and legitimate messages are then
+    dropped. E-mail has the same exposure, there is no rate limit (item 31),
+    and every request is attributable in the history. Taking
+    `BatchControl/Request` from the user stops it; unchecking **Request
+    cancelled** on a channel halves it there (security-41 S-41-08).
+67. **A proxy that needs Basic authentication for HTTPS may block
+    deliveries.** Deliveries use Java's built-in HTTP client with the proxy
+    configured in Jenkins, its no-proxy hosts included. The JDK disables
+    Basic authentication for tunnelling HTTPS through a proxy by default
+    (the system property `jdk.http.auth.tunneling.disabledSchemes`, whose
+    default is `Basic`), so such a proxy may refuse the connection and every
+    delivery fail. Starting Jenkins with
+    `-Djdk.http.auth.tunneling.disabledSchemes=` (an empty value) may be
+    needed. This is a JDK setting rather than a Batch Control one, and it has
+    not been verified against such a proxy.
+68. **Channel names are compared case-sensitively.** Every channel needs a
+    name of its own, and a save or a JCasC import with a duplicate is
+    refused, but the comparison respects case after trimming spaces, so
+    `Ops` and `ops` are two different channels. They are delivered and
+    tracked separately; only the log and the failure warning, which name
+    channels, then tell them apart by case alone. Choose names that differ by
+    more than case.
+69. **A channel's folder filter is matched by name.** The filter compares
+    the request's job full name or change scope with the folder's full name
+    as typed. When the folder is renamed or moved, its requests no longer
+    match and the channel stops receiving them, and a new folder created
+    under the old name takes its place in the filter. Update the channel's
+    **Folder** field when you rename or move the folder.
+
 ## Activation and other plugins' buttons
 
 39. **While run control is on, a job created under it runs unattended only
