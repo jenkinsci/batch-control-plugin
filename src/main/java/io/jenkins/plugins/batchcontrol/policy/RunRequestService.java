@@ -3,6 +3,8 @@ package io.jenkins.plugins.batchcontrol.policy;
 import edu.umd.cs.findbugs.annotations.CheckForNull;
 import hudson.model.Action;
 import hudson.model.CauseAction;
+import hudson.model.Computer;
+import hudson.model.Executor;
 import hudson.model.Item;
 import hudson.model.Job;
 import hudson.model.ParameterDefinition;
@@ -13,6 +15,7 @@ import hudson.model.Queue;
 import hudson.model.Run;
 import hudson.model.SimpleParameterDefinition;
 import hudson.model.StringParameterValue;
+import hudson.model.queue.WorkUnit;
 import hudson.security.ACL;
 import hudson.security.ACLContext;
 import io.jenkins.plugins.batchcontrol.config.BatchControlGlobalConfiguration;
@@ -1381,9 +1384,10 @@ public final class RunRequestService {
 
     /**
      * Re-submits APPROVED, never-executed requests exactly once after a restart (SPEC item 4).
-     * Idempotency (T-RT-17): a request whose marker is sitting on a queue item (waiting, blocked,
-     * buildable or pending), or whose build already exists, is not submitted; otherwise its
-     * consumption ticket is re-issued and the request is submitted again. D-72b (7), security-35
+     * Idempotency (T-RT-17, T-RT-22): a request whose marker is sitting on a queue item (waiting,
+     * blocked, buildable or pending), on the work unit of an executor that is starting or running
+     * its build, or on a build that already exists, is not submitted; otherwise its consumption
+     * ticket is re-issued and the request is submitted again. D-72b (7), security-35
      * S-35-07: a request whose queue item was cancelled ({@link RunRequest#getQueueCancelledAt()})
      * is never submitted again; the approved-run timeout ends it and its files are disposed of
      * then. The approved-run timeout is judged from the recovery moment (SPEC item 7 exception),
@@ -1395,9 +1399,11 @@ public final class RunRequestService {
      * dropped, or started and then entered once more from the file. Startup recovery calls this
      * when Jenkins has completed its initialization
      * ({@link io.jenkins.plugins.batchcontrol.ops.StartupRecovery}). The whole pass runs under the
-     * queue lock, under which an executor turns a pending item into its build (core's
-     * {@code Executor.run}), so every approved run is either on a queue item the dedup sees or a
-     * build it finds.
+     * queue lock. Core's {@code Executor.run} takes a pending item off the queue and creates its
+     * build under that lock, but copies the item's actions, the marker among them, onto the build
+     * only after releasing it (issue #203). So under the lock an approved run's marker is on a
+     * queue item, on the current work unit of the executor that took the item, or on its build,
+     * and the dedup reads all three.
      */
     public void recoverApprovedRequests() {
         recover(true);
@@ -1428,15 +1434,15 @@ public final class RunRequestService {
     }
 
     private void recoverUnderQueueLock(Jenkins jenkins, boolean submit) {
-        Set<String> queuedIds = queuedMarkerRequestIds(jenkins);
+        Set<String> takenIds = new HashSet<>(queuedMarkerRequestIds(jenkins));
+        takenIds.addAll(startingMarkerRequestIds(jenkins));
         Instant now = BatchClock.now();
         for (RunRequest snapshot : store.listOpenRunRequests()) {
-            if (snapshot.getStatus() != RequestStatus.APPROVED || snapshot.getExecutedRunId() != null) {
-                continue;
-            }
-            if (snapshot.getQueueCancelledAt() != null) {
-                LOGGER.info(() -> "Not recovering approved run request " + snapshot.getId()
-                        + ": its queue item was cancelled");
+            if (!recoverable(snapshot)) {
+                if (snapshot.getQueueCancelledAt() != null) {
+                    LOGGER.info(() -> "Not recovering approved run request " + snapshot.getId()
+                            + ": its queue item was cancelled");
+                }
                 continue;
             }
             Job<?, ?> job = jenkins.getItemByFullName(snapshot.getJobFullName(), Job.class);
@@ -1464,9 +1470,9 @@ public final class RunRequestService {
                 }
                 // SPEC 7 exception: downtime does not count against approvedRunTimeoutMinutes.
                 request.setExpiryBase(now);
-                if (!submit || queuedIds.contains(request.getId())) {
-                    // A queue item carrying its marker will run it, or nothing may be submitted
-                    // now: just persist the new expiry base.
+                if (!submit || takenIds.contains(request.getId())) {
+                    // A queue item or an executor carrying its marker will run it, or nothing may
+                    // be submitted now: just persist the new expiry base.
                     persist(request);
                 } else {
                     // Re-issue the consumption ticket for exactly one recovery submission.
@@ -1513,6 +1519,38 @@ public final class RunRequestService {
                 ApprovedRunAction marker = item.getAction(ApprovedRunAction.class);
                 if (marker != null) {
                     ids.add(marker.getRequestId());
+                }
+            }
+        }
+        return ids;
+    }
+
+    /**
+     * Request ids whose approval marker is on the current work unit of an executor, which is
+     * about to start, starting or running the request's build (issue #203). Core assigns the work
+     * unit under the queue lock ({@code Queue.maintain}) and keeps it on the executor until the
+     * build has ended. Its {@code context.actions} are what core copies onto the build, after
+     * {@code Executor.run} has released the queue lock: until then the item has left the queue
+     * and the build exists without the marker.
+     *
+     * <p>Called under the queue lock, under which core's {@code Queue.maintain} reads the same
+     * work units. Every computer's executors are read, the one-off executors that Pipeline runs
+     * on among them, and interrupted ones too, which {@code Queue.maintain} skips: an executor told
+     * to abort in that gap may still copy the marker onto its build. Core filters none of these
+     * reads by permission, so no ACL switch is needed.
+     */
+    private static Set<String> startingMarkerRequestIds(Jenkins jenkins) {
+        Set<String> ids = new HashSet<>();
+        for (Computer computer : jenkins.getComputers()) {
+            for (Executor executor : computer.getAllExecutors()) {
+                WorkUnit unit = executor.getCurrentWorkUnit();
+                if (unit == null) {
+                    continue;
+                }
+                for (Action action : unit.context.actions) {
+                    if (action instanceof ApprovedRunAction marker) {
+                        ids.add(marker.getRequestId());
+                    }
                 }
             }
         }
