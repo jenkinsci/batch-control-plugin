@@ -1,7 +1,7 @@
 # Design: chat and webhook notifications for approvers
 
-Status: **proposal, awaiting the owner's decision.** Nothing here is implemented.
-It exists to be argued with before code is written.
+Status: **stage 1 adopted as D-88 (owner decision, 2026-12-18).** Section 11 is
+recorded in `docs/DECISIONS.md` and SPEC item 13. Stage 2 is still a proposal.
 
 ## 1. What was asked
 
