@@ -493,6 +493,10 @@ channel picks a system credential and sends to the address it holds, so a
 non-administrator who could configure one could use any Secret text credential
 on the instance as a delivery target.
 
+The frames drawn on the screenshots in this section mark where to look.
+
+![The Chat and webhook notifications entry as a BatchControl/Manage holder without Overall/Administer sees it: a table with the columns Name, Type, Webhook URL credential, Folder, Events and Reason in messages. It lists six channels: a Slack channel marked Mentions user group S0614TZR7, a Microsoft Teams (Workflows) channel, a Google Chat channel, and three Generic JSON webhook channels, one marked Signed with credential r31-generic-sig and two marked Unsigned. Each row gives the credential id, the folder, the subscribed event titles, and Included or Not included. A frame surrounds the note below the table: Only a Jenkins administrator (Overall/Administer) can add, change or remove channels.](images/chat-channels-read-only.png)
+
 Every change to the list is recorded as a `CONFIG_CHANGE` naming each channel's
 type, name, credential ids, folder, events and reason setting, never a URL.
 
@@ -541,15 +545,22 @@ Batch Control therefore stores only a credential id and reads the URL from the
 credential store at each delivery. The URL is never shown, logged, or written
 to the Batch Control configuration or its change records.
 
-Go to **Manage Jenkins → Credentials**, open the Jenkins (system) store, add a
-credential of kind **Secret text**, paste the URL as the secret, and give it the
-scope **System**. Use scope **System** for a generic webhook's signing secret
-too. Any job can bind and read a credential with scope Global, so anyone who may
-configure a job could post a fake "awaiting your decision" message into the
-approvers' channel or, with the signing secret, sign forged deliveries. The
-channel form warns when the chosen credential has scope Global. Only the Secret
-text credentials of the system store are offered; credentials kept in folders
-are not.
+Go to **Manage Jenkins → Credentials → System → Global credentials
+(unrestricted)** and choose **Add Credentials**; the **System** page itself
+offers only **Add domain**. (The **Add Credentials** button on **Manage Jenkins
+→ Credentials** opens the same dialog in one step.) In the dialog, pick the kind
+**Secret text** and choose **Next**, then set the scope to **System**: the
+dialog starts at Global, and the "Global" in the domain's name "Global
+credentials (unrestricted)" is not the credential's scope. Paste the URL as the
+secret and give the credential an id. Use scope **System** for a generic
+webhook's signing secret too. Any job can bind and read a credential with scope
+Global, so anyone who may configure a job could post a fake "awaiting your
+decision" message into the approvers' channel or, with the signing secret, sign
+forged deliveries. The channel form warns when the chosen credential has scope
+Global. Only the Secret text credentials of the system store are offered;
+credentials kept in folders are not. The form lists a credential by its
+description, or by its id when it has none; the read-only table and the change
+record name the id.
 
 To rotate a URL, change the credential's secret. The next delivery uses the new
 value; the channel itself needs no change.
@@ -600,6 +611,8 @@ delivered.") or why nothing was sent: `credential not found`, `not a Secret
 text credential`, `empty credential`, `unsupported URL`, `connection failed` or
 `timed out`. It never shows the platform's response.
 
+![A Slack channel in the Chat and webhook notifications list as an administrator sees it: Name r31-slack; Webhook URL credential, a list showing the credential by its description, e2e-31 r31-slack-url; User group to mention S0614TZR7; Folder r31-pay; the nine Events checkboxes, all checked except Change window ends soon; and Include the request's reason and details, unchecked. One frame surrounds the chosen credential; another surrounds the result shown next to the Send test message button: HTTP 200: the test message was delivered.](images/chat-channel.png)
+
 For Teams, success reads "accepted by Teams": Workflows answers `202` before it
 posts the card, so if nothing appears in the channel, look at the flow's run
 history in Workflows
@@ -633,8 +646,20 @@ notificationChannels:`, one entry per channel with the symbol `slack`, `teams`,
 `folder`, `events` (the JCasC names above; leave it out for the default),
 `includeReason`, `mentionGroupId` (Slack) and `signingCredentialsId` (generic
 webhook). An import with a channel without a name, or with two channels of the
-same name, fails and leaves the list unchanged. The credentials can come from
-the same file, with scope `SYSTEM`:
+same name, fails and leaves the list unchanged.
+
+The example below is a fragment to add to your existing JCasC file, not a file
+to apply on its own. JCasC applies the whole configuration every time, on an
+apply or a reload, together with the instance's own JCasC file, so every
+setting the configuration declares returns to its declared value, undoing any
+change made to it in the UI since.
+
+The credentials can come from the same configuration, with scope `SYSTEM`, but
+`credentials: system: domainCredentials:` replaces all the credentials of the
+system store when JCasC applies it: any system credential it does not list is
+deleted. Merge these entries into the credentials list your JCasC file already
+has, or create the credentials in the UI (step 2) and leave the `credentials:`
+part out.
 
 ```yaml
 credentials:
@@ -685,7 +710,9 @@ unclassified:
 ```
 
 JCasC reads the `${…}` values from environment variables or another secret
-source, so the URLs and the signing secret stay out of the file.
+source, so the URLs and the signing secret stay out of the file. If your file
+already has a `credentials:` or `unclassified:` key, add these entries under it
+rather than repeating the key.
 
 ### Receiving the generic webhook
 
@@ -802,6 +829,8 @@ send it again.
   `io.jenkins.plugins.batchcontrol.ops.WebhookPoster.connectTimeoutSeconds`
   (default 5), `.requestTimeoutSeconds` (10), `.retryDelaysMillis`
   (`2000,10000`) and `.retryAfterCapSeconds` (30).
+
+![The warning on Manage Jenkins: Batch Control: these chat and webhook channels failed their last deliveries, so approvers may not hear about requests through them. Each stays listed until a message to it is delivered again. A frame surrounds the channel's line: Channel r31-fail: not delivered since 2026-12-17 19:49:43 UTC (3 deliveries in a row). Last failure: HTTP 500. Below it: Check that the channel's credential still exists, is Secret text and holds the current webhook URL, then use Send test message on the channel. A Review channels button and a close button (×) are on the right.](images/chat-channel-warning.png)
 
 The failure warning and the messages still waiting in a channel's queue (at
 most 1,000) are kept in memory and do not survive a restart
