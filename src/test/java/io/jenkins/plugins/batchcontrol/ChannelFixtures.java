@@ -44,6 +44,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import java.util.logging.LogRecord;
 import java.util.logging.SimpleFormatter;
@@ -303,6 +304,8 @@ final class ChannelFixtures {
     static final class Answer {
         final int status;
         final Map<String, String> headers = new LinkedHashMap<>();
+        /** Headers whose value is computed when the answer is served (for example an HTTP-date relative to that moment). */
+        final Map<String, Supplier<String>> servedHeaders = new LinkedHashMap<>();
         String body = "";
         CountDownLatch stall;
         boolean drop;
@@ -331,6 +334,12 @@ final class ChannelFixtures {
 
         Answer header(String name, String value) {
             headers.put(name, value);
+            return this;
+        }
+
+        /** A header whose value is computed at the moment the answer is served. */
+        Answer headerWhenServed(String name, Supplier<String> value) {
+            servedHeaders.put(name, value);
             return this;
         }
 
@@ -415,6 +424,9 @@ final class ChannelFixtures {
                 }
                 for (Map.Entry<String, String> h : a.headers.entrySet()) {
                     exchange.getResponseHeaders().add(h.getKey(), h.getValue());
+                }
+                for (Map.Entry<String, Supplier<String>> h : a.servedHeaders.entrySet()) {
+                    exchange.getResponseHeaders().add(h.getKey(), h.getValue().get());
                 }
                 byte[] out = a.body.getBytes(StandardCharsets.UTF_8);
                 exchange.sendResponseHeaders(a.status, out.length == 0 ? -1 : out.length);

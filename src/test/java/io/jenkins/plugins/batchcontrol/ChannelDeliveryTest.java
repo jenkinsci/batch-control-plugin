@@ -269,8 +269,12 @@ public class ChannelDeliveryTest {
 
     /**
      * T-13-67: a 429 is retried after its {@code Retry-After}, not after the (50 ms) retry delay:
-     * {@code Retry-After: 1} gives a gap of at least 0.9 s; an HTTP-date three seconds ahead gives
-     * a gap of at least 1 s; {@code Retry-After: 120} with the cap set to 1 s is retried within 10 s.
+     * {@code Retry-After: 1} gives a gap of at least 0.9 s; an HTTP-date four seconds ahead of
+     * the moment the 429 is served (whole seconds, so at least 3 s ahead, and at least 2 s even if
+     * the delay is rounded down to whole seconds) gives a gap of at least 1.5 s;
+     * {@code Retry-After: 120} with the cap set to 1 s is retried within 10 s. The date is computed
+     * when the answer is served, not when it is scripted, so the time the first delivery takes to
+     * arrive cannot shorten it (note 385).
      */
     @Test
     public void t_13_67_retryAfterIsHonouredAndCapped() throws Exception {
@@ -281,15 +285,16 @@ public class ChannelDeliveryTest {
 
         // default cap (30 s): the seconds form and the date form are honoured
         receiver.script(mSeconds, Answer.status(429).header("Retry-After", "1"));
-        receiver.script(mDate, Answer.status(429).header("Retry-After",
-                DateTimeFormatter.RFC_1123_DATE_TIME.format(ZonedDateTime.now(ZoneOffset.UTC).plusSeconds(3))));
+        receiver.script(mDate, Answer.status(429).headerWhenServed("Retry-After",
+                () -> DateTimeFormatter.RFC_1123_DATE_TIME.format(ZonedDateTime.now(ZoneOffset.UTC).plusSeconds(4))));
         String id = submit();
         List<Hit> seconds = receiver.awaitWhere(mSeconds, h -> h.body().contains(id), 2);
         long secondsGap = seconds.get(1).atMillis - seconds.get(0).atMillis;
         assertTrue(secondsGap >= 900, "Retry-After: 1 must be honoured (the retry delay is 50 ms here), gap " + secondsGap + " ms");
         List<Hit> date = receiver.awaitWhere(mDate, h -> h.body().contains(id), 2);
         long dateGap = date.get(1).atMillis - date.get(0).atMillis;
-        assertTrue(dateGap >= 1000, "an HTTP-date Retry-After three seconds ahead must be honoured, gap " + dateGap + " ms");
+        assertTrue(dateGap >= 1500, "an HTTP-date Retry-After at least three seconds ahead when served must be honoured, gap "
+                + dateGap + " ms");
 
         // cap set to 1 s (read at use time): Retry-After: 120 is cut to the cap
         tunables.set("retryAfterCapSeconds", "1");
