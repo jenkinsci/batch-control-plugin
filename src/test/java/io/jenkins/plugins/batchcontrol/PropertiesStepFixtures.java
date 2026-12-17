@@ -43,7 +43,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Fixtures and outcomes shared by the issue #205 rows (matrix note 385): {@link NewJobPropertiesStepTest}
+ * Fixtures and outcomes shared by the issue #205 rows (matrix note 386): {@link NewJobPropertiesStepTest}
  * and {@link NewJobPropertiesStepRestartTest}. The settings of the issue's reproduction are
  * approvalRequired=true, blockTimer=false, blockUpstream=true, jobApprovers [a2] and
  * allowedUpstreamJobs [up]; the upstream job {@code up} is on that list and {@code other-up} is not.

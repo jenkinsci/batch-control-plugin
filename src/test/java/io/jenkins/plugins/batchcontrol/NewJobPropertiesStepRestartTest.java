@@ -48,7 +48,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Issue #205, note 385 (c): a job that holds two Batch Control properties when Jenkins starts, as
+ * Issue #205, note 386 (c): a job that holds two Batch Control properties when Jenkins starts, as
  * a Pipeline {@code properties([batchControl(...)])} step left it before the fix (the step appended
  * its copy and left the one the job had). The maintainer's rule: the newest Batch Control property
  * wins, the last one in config.xml, which is the one the configure page showed. After the start the
@@ -56,10 +56,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * CONFIGURE record by SYSTEM records the change (SPEC 9). A job that holds one copy at startup is
  * not rewritten and gets no record.
  *
- * <p>Matrix rows T-06-121 and T-06-122 (note 385). The two copies are written into the job's
+ * <p>Matrix rows T-06-125 and T-06-126 (note 386). The two copies are written into the job's
  * config.xml while the first Jenkins runs, after its last save, so the second start loads them:
  * the earlier copy is the property the job already carried (approvalRequired, blockTimer and
- * blockUpstream false, no lists, as in T-06-115), the newest is the issue's step values
+ * blockUpstream false, no lists, as in T-06-119), the newest is the issue's step values
  * (approvalRequired, blockUpstream, jobApprovers [a2], allowedUpstreamJobs [up]). The newest copy
  * is serialized by XStream and inserted after the earlier copy's element, and the file is read back
  * as a premise, so the rows assume no element names.
@@ -71,7 +71,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 9).
  *
  * <p>Written from docs/SPEC.md, docs/DECISIONS.md, docs/TEST-MATRIX.md, issue #205 and the
- * maintainer's ruling in note 385 only (no src/main knowledge).
+ * maintainer's ruling in note 386 only (no src/main knowledge).
  */
 public class NewJobPropertiesStepRestartTest {
 
@@ -81,7 +81,7 @@ public class NewJobPropertiesStepRestartTest {
     final JenkinsSessionExtension sessions = new JenkinsSessionExtension();
 
     /**
-     * T-06-121 (#205, note 385 (c); SPEC 5, 6, 9, 4): before the second start the config.xml of
+     * T-06-125 (#205, note 386 (c); SPEC 5, 6, 9, 4): before the second start the config.xml of
      * the activated job {@code target} holds two Batch Control properties, the open one first and
      * the step's values last (premise, read back). After the start the job holds exactly one, the
      * newest, in memory and in config.xml; exactly one CONFIGURE record was written for it, by
@@ -91,7 +91,7 @@ public class NewJobPropertiesStepRestartTest {
      * u1's request designating a2 and it runs once, and up triggers a run.
      */
     @Test
-    public void t_06_121_jobHoldingTwoCopiesAtStartupKeepsOnlyTheNewestInForce() throws Throwable {
+    public void t_06_125_jobHoldingTwoCopiesAtStartupKeepsOnlyTheNewestInForce() throws Throwable {
         AtomicReference<Set<String>> recordsBefore = new AtomicReference<>();
         AtomicReference<List<String>> earlierFields = new AtomicReference<>();
         AtomicReference<List<String>> newestFields = new AtomicReference<>();
@@ -131,14 +131,14 @@ public class NewJobPropertiesStepRestartTest {
     }
 
     /**
-     * T-06-122 (#205, note 385 (c), guard of T-06-121): the activated job {@code single} holds one
+     * T-06-126 (#205, note 386 (c), guard of T-06-125): the activated job {@code single} holds one
      * Batch Control property (the open one) when Jenkins starts again. Its config.xml is not
      * rewritten (the same text and the same modification time as before the start), no CONFIGURE
      * record is written for it, it still holds that one copy, and its settings are in force: u1's
      * plain Build is admitted (approvalRequired false; #1, UserIdCause u1, SUCCESS).
      */
     @Test
-    public void t_06_122_jobHoldingOneCopyAtStartupIsNotRewrittenAndGetsNoRecord() throws Throwable {
+    public void t_06_126_jobHoldingOneCopyAtStartupIsNotRewrittenAndGetsNoRecord() throws Throwable {
         AtomicReference<Set<String>> recordsBefore = new AtomicReference<>();
         AtomicReference<String> text = new AtomicReference<>();
         AtomicReference<FileTime> modified = new AtomicReference<>();

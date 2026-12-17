@@ -79,13 +79,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * property, its settings are in force from the job's next start after the step's build, and the
  * rules of a configure-page save apply to it as well (SPEC 5, 6 and 6a; D-31, D-34, D-46).
  *
- * <p>Matrix rows T-06-115 .. T-06-120, T-06a-116 .. T-06a-118 (note 385). Each step row has a
+ * <p>Matrix rows T-06-119 .. T-06-124, T-06a-116 .. T-06a-118 (note 386). Each step row has a
  * configure-page twin that performs the same steps with a configure-page save instead of the step
- * and asserts the same outcome (T-06-117 for T-06-115/116, T-06a-117 for T-06a-116); T-06-118 is
+ * and asserts the same outcome (T-06-121 for T-06-119/120, T-06a-117 for T-06a-116); T-06-122 is
  * the step on a job without the property, the path that has to keep working. Two cases the issue
  * left open were settled by the maintainer afterwards with the rule "the newest Batch Control
- * property wins" (note 385): the step's save is recorded like a configure-page save, as one
- * CONFIGURE record by the build's identity (T-06-119, with its guard T-06-120 under a queue item
+ * property wins" (note 386): the step's save is recorded like a configure-page save, as one
+ * CONFIGURE record by the build's identity (T-06-123, with its guard T-06-124 under a queue item
  * authenticator), and a later run of the step without {@code batchControl} leaves the job without
  * the property and its activation unchanged (T-06a-118). The third, a job that holds two copies at
  * startup, needs a restart and is in {@link NewJobPropertiesStepRestartTest}.
@@ -105,7 +105,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * {@code a2} (Overall/Read, Job/Read, BatchControl/Approve). Upstream jobs {@code up},
  * {@code other-up} and {@code feeder} and the job {@code fresh} are created while run control is
  * off, so they are activated at creation (D-45) and carry no property. Change control is on only
- * in T-06-119 and T-06-120, the rows about the change record, as in the CONFIGURE recording rows
+ * in T-06-123 and T-06-124, the rows about the change record, as in the CONFIGURE recording rows
  * of SPEC 9.
  *
  * <p>Written from docs/SPEC.md, docs/DECISIONS.md, docs/TEST-MATRIX.md and issue #205 only (no
@@ -126,7 +126,7 @@ public class NewJobPropertiesStepTest {
 
     private static final String NO_STEP = "echo 'no properties step'\n";
 
-    /** A later run of the step that no longer sets {@code batchControl} (note 385 (b)). */
+    /** A later run of the step that no longer sets {@code batchControl} (note 386 (b)). */
     private static final String DROPPING_STEP = "properties([])\n"
             + "echo 'properties step without batchControl'\n";
 
@@ -158,7 +158,7 @@ public class NewJobPropertiesStepTest {
     }
 
     /**
-     * T-06-115 (#205): run control on; the Pipeline job {@code target} was created under run
+     * T-06-119 (#205): run control on; the Pipeline job {@code target} was created under run
      * control and its property set to approvalRequired=false, blockTimer=false,
      * blockUpstream=false and empty lists (one property, premise); it is activated. Its script runs
      * the tightening {@code properties} step and the administrator builds it once. The job then
@@ -166,7 +166,7 @@ public class NewJobPropertiesStepTest {
      * the step's (the instance the plugin reads carries the step's values).
      */
     @Test
-    public void t_06_115_propertiesStepLeavesOneBatchControlPropertyWithTheStepsValues() throws Exception {
+    public void t_06_119_propertiesStepLeavesOneBatchControlPropertyWithTheStepsValues() throws Exception {
         WorkflowJob job = openActivatedJob(j, "target", TIGHTENING_STEP);
         adminBuildsOnce(job);
 
@@ -175,7 +175,7 @@ public class NewJobPropertiesStepTest {
     }
 
     /**
-     * T-06-116 (#205, the issue's reproduction): as T-06-115, plus a pending request by u1
+     * T-06-120 (#205, the issue's reproduction): as T-06-119, plus a pending request by u1
      * designating [a1, a2] submitted before the step's build. From the next start the step's
      * settings are in force: u1's plain Build is refused with the approval guidance (blocking
      * triple); a1, who is not on the job's list, cannot approve the pending request (4xx, PENDING,
@@ -186,7 +186,7 @@ public class NewJobPropertiesStepTest {
      */
     @Test
     @Tag("core")
-    public void t_06_116_propertiesStepSettingsAreInForceFromTheNextStart() throws Exception {
+    public void t_06_120_propertiesStepSettingsAreInForceFromTheNextStart() throws Exception {
         WorkflowJob job = openActivatedJob(j, "target", TIGHTENING_STEP);
         String pending = submitRunOk(j, "u1", job, "month-end batch, two approvers", "a1", "a2");
         adminBuildsOnce(job);
@@ -197,13 +197,13 @@ public class NewJobPropertiesStepTest {
     }
 
     /**
-     * T-06-117 (#205, guard of T-06-115/116): the same fixture with a script that runs no
+     * T-06-121 (#205, guard of T-06-119/120): the same fixture with a script that runs no
      * {@code properties} step; the administrator builds it once, then saves the same values on the
      * job's configure page. The job holds one Batch Control property with those values, and every
-     * outcome of T-06-116 holds.
+     * outcome of T-06-120 holds.
      */
     @Test
-    public void t_06_117_configurePageSaveOfTheSameValuesIsInForceFromTheNextStart() throws Exception {
+    public void t_06_121_configurePageSaveOfTheSameValuesIsInForceFromTheNextStart() throws Exception {
         WorkflowJob job = openActivatedJob(j, "target", NO_STEP);
         String pending = submitRunOk(j, "u1", job, "month-end batch, two approvers", "a1", "a2");
         adminBuildsOnce(job);
@@ -216,14 +216,14 @@ public class NewJobPropertiesStepTest {
     }
 
     /**
-     * T-06-118 (#205, guard): the job {@code fresh}, created while run control was off, carries no
+     * T-06-122 (#205, guard): the job {@code fresh}, created while run control was off, carries no
      * Batch Control property (premise) and is activated (D-45). Its script runs the tightening
      * step and the administrator builds it once. It then holds exactly one Batch Control property,
-     * the step's, and the step's settings are in force as in T-06-116 (without the pending
+     * the step's, and the step's settings are in force as in T-06-120 (without the pending
      * request: a1 is refused at submission, and a2's request is approved and runs).
      */
     @Test
-    public void t_06_118_propertiesStepOnAJobWithoutThePropertyInstallsOnlyItsOwn() throws Exception {
+    public void t_06_122_propertiesStepOnAJobWithoutThePropertyInstallsOnlyItsOwn() throws Exception {
         assertTrue(batchControlProperties(fresh).isEmpty(), "premise: fresh carries no Batch Control property");
         assertTrue(isActivated(fresh), "premise (D-45): fresh was created while run control was off");
         fresh.setDefinition(new CpsFlowDefinition(TIGHTENING_STEP, true));
@@ -270,8 +270,8 @@ public class NewJobPropertiesStepTest {
     }
 
     /**
-     * T-06-119 (#205, note 385 (a); SPEC 9): run control and change control on, no queue item
-     * authenticator (premise); the job of T-06-115 (open property, activated) whose script runs
+     * T-06-123 (#205, note 386 (a); SPEC 9): run control and change control on, no queue item
+     * authenticator (premise); the job of T-06-119 (open property, activated) whose script runs
      * the tightening step; the administrator's plain Build. The step's build writes exactly one
      * CONFIGURE record for the job: it names the build's identity, SYSTEM (not the administrator
      * who started the build), carries no grant id, and its diff goes from the previous values to
@@ -279,7 +279,7 @@ public class NewJobPropertiesStepTest {
      * added, none of the step's removed). The job then holds the step's copy only.
      */
     @Test
-    public void t_06_119_propertiesStepSaveIsOneConfigureRecordByTheBuildIdentity() throws Exception {
+    public void t_06_123_propertiesStepSaveIsOneConfigureRecordByTheBuildIdentity() throws Exception {
         changeControlOn();
         assertTrue(QueueItemAuthenticatorConfiguration.get().getAuthenticators().isEmpty(),
                 "premise: no queue item authenticator is configured, so the job's builds run as SYSTEM");
@@ -306,14 +306,14 @@ public class NewJobPropertiesStepTest {
     }
 
     /**
-     * T-06-120 (#205, note 385 (a), guard of T-06-119): as T-06-119, plus a queue item
+     * T-06-124 (#205, note 386 (a), guard of T-06-123): as T-06-123, plus a queue item
      * authenticator that runs target's builds as {@code admin}; u1 starts the build with a plain
      * Build (admitted: approvalRequired is false and the job is activated). The step's build
      * writes exactly one CONFIGURE record for the job, and it names {@code admin}, the identity
      * the authenticator gave the build, not u1 who started it and not SYSTEM.
      */
     @Test
-    public void t_06_120_propertiesStepRecordNamesTheIdentityTheAuthenticatorGivesTheBuild() throws Exception {
+    public void t_06_124_propertiesStepRecordNamesTheIdentityTheAuthenticatorGivesTheBuild() throws Exception {
         changeControlOn();
         WorkflowJob job = openActivatedJob(j, "target", TIGHTENING_STEP);
         QueueItemAuthenticatorConfiguration.get().getAuthenticators()
@@ -333,7 +333,7 @@ public class NewJobPropertiesStepTest {
     }
 
     /**
-     * T-06a-118 (#205, note 385 (b); SPEC 6a, D-46 (a)): the job {@code locked} of T-06a-116 after
+     * T-06a-118 (#205, note 386 (b); SPEC 6a, D-46 (a)): the job {@code locked} of T-06a-116 after
      * its clearing step's build (premises: one property with the three switches off; not
      * activated). Its script then runs {@code properties([])}, a later run of the step without
      * {@code batchControl}, started by u1's plain Build (#2). The step removes the property it set:
