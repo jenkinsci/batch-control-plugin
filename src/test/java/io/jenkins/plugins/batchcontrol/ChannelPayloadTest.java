@@ -4,14 +4,18 @@ import com.cloudbees.hudson.plugins.folder.Folder;
 import hudson.model.FreeStyleProject;
 import hudson.model.Item;
 import hudson.model.User;
+import hudson.security.ACL;
+import hudson.security.ACLContext;
 import io.jenkins.plugins.batchcontrol.ChannelFixtures.Hit;
 import io.jenkins.plugins.batchcontrol.config.BatchControlGlobalConfiguration;
 import io.jenkins.plugins.batchcontrol.config.BatchControlJobProperty;
+import io.jenkins.plugins.batchcontrol.model.RequestStatus;
 import io.jenkins.plugins.batchcontrol.ops.GenericWebhookChannel;
 import io.jenkins.plugins.batchcontrol.ops.GoogleChatChannel;
 import io.jenkins.plugins.batchcontrol.ops.NotificationChannel;
 import io.jenkins.plugins.batchcontrol.ops.SlackChannel;
 import io.jenkins.plugins.batchcontrol.ops.TeamsChannel;
+import io.jenkins.plugins.batchcontrol.policy.RunRequestService;
 import io.jenkins.plugins.batchcontrol.security.BatchControlPermissions;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -26,6 +30,7 @@ import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import jenkins.model.Jenkins;
 import jenkins.model.JenkinsLocationConfiguration;
+import org.htmlunit.WebResponse;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -48,11 +53,14 @@ import static io.jenkins.plugins.batchcontrol.ChannelFixtures.install;
 import static io.jenkins.plugins.batchcontrol.ChannelFixtures.marker;
 import static io.jenkins.plugins.batchcontrol.ChannelFixtures.secretText;
 import static io.jenkins.plugins.batchcontrol.ChannelFixtures.strings;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.CHAT_PLATFORMS;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.GENERIC_KEYS;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.chatCard;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.chatFixedLabels;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.chatOnlyInDecoratedText;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.chatOpenLinks;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.inUserText;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.occurrences;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.slackFallbackEscaped;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.slackLinks;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.slackMrkdwnClean;
@@ -111,8 +119,10 @@ public class ChannelPayloadTest {
                 .grant(Jenkins.READ, Item.READ, Item.BUILD, BatchControlPermissions.REQUEST,
                         BatchControlPermissions.REQUEST_GRANT).everywhere().to("u1")
                 .grant(Jenkins.READ, Item.READ, BatchControlPermissions.REQUEST).everywhere().to("nb")
-                .grant(Jenkins.READ, Item.READ, BatchControlPermissions.APPROVE).everywhere().to("a1", "a2"));
+                .grant(Jenkins.READ, Item.READ, BatchControlPermissions.APPROVE).everywhere().to("a1", "a2")
+                .grant(Jenkins.READ, Item.READ, BatchControlPermissions.MANAGE).everywhere().to("m1"));
         User.getById("u1", true).setFullName("Una Requester");
+        User.getById("m1", true).setFullName("Mira Manager");
         User.getById("a1", true).setFullName("Alma Approver");
         User.getById("a2", true).setFullName("Abel Approver");
         User.getById("nb", true).setFullName("Nora NoBuild");
@@ -449,7 +459,178 @@ public class ChannelPayloadTest {
         assertTrue(details.stream().anyMatch(d -> String.valueOf(d).contains("zqdetail-7")), "generic: details name the restriction: " + details);
     }
 
+    // ================================================================== review regressions (note 384)
+
+    /**
+     * T-13-78 (spec-review-d88 M-2): on Slack, Teams and Google Chat the APPROVED message names the
+     * decider. Only a designated approver may decide (SPEC item 3), so the decider a2 is also listed
+     * among the approvers; the decider field shows as a2's name occurring more often than a1's in
+     * the APPROVED message. Guard: in the REQUEST_CREATED message, which has no actor, both names
+     * occur equally often.
+     */
+    @Test
+    public void t_13_78_chatPlatformsNameTheDecider() throws Exception {
+        installChatPlatforms();
+        String id = submitRunOk(j, "u1", job, "decided batch", "a1", "a2");
+        assertSuccess(decideRun(j, "a2", id, "approve", "ok"), "fixture: a2 approves");
+        j.waitUntilNoActivity();
+        assertDeciderNamed(id, "Abel Approver", "Alma Approver", "APPROVED");
+    }
+
+    /** T-13-79 (M-2): the same for REJECTED, decided by a1. */
+    @Test
+    public void t_13_79_chatPlatformsNameTheRejecter() throws Exception {
+        installChatPlatforms();
+        String id = submitRunOk(j, "u1", job, "rejected batch", "a1", "a2");
+        assertSuccess(decideRun(j, "a1", id, "reject", "no"), "fixture: a1 rejects");
+        assertDeciderNamed(id, "Alma Approver", "Abel Approver", "REJECTED");
+    }
+
+    /**
+     * T-13-80 (M-2): a BatchControl/Manage holder {@code m1} ("Mira Manager"), who is neither the
+     * requester nor a designated approver, cancels u1's request: the CANCELLED message of each chat
+     * platform names m1 in its user-text slot. Guard: the REQUEST_CREATED message of the same
+     * request, which has no actor, does not name m1.
+     */
+    @Test
+    public void t_13_80_chatPlatformsNameTheCanceller() throws Exception {
+        installChatPlatforms();
+        String id = submitRunOk(j, "u1", job, "cancelled batch", "a1");
+        try (ACLContext ignored = ACL.as2(User.getById("m1", true).impersonate2())) {
+            RunRequestService.get().cancel(id);
+        }
+        assertEquals(RequestStatus.CANCELLED, RunRequestService.get().load(id).getStatus(), "premise: m1 cancelled the request");
+        String[] markers = {mSlack, mTeams, mChat};
+        for (int k = 0; k < markers.length; k++) {
+            String platform = CHAT_PLATFORMS.get(k);
+            List<Hit> hits = receiver.awaitWhere(markers[k], h -> h.body().contains(id), 2);
+            Map<String, Object> created = hits.get(0).json();
+            Map<String, Object> cancelled = hits.get(1).json();
+            inUserText(platform, cancelled, "Mira Manager", platform + " CANCELLED: the canceller is named");
+            assertEquals(0, occurrences(created, "Mira Manager"), platform + " REQUEST_CREATED: guard: nobody cancelled yet, m1 is not named");
+            assertTrue(strings(created).stream().noneMatch(s -> s.value.contains("Mira Manager")),
+                    platform + " REQUEST_CREATED: guard: m1 is named nowhere, the fallback included");
+        }
+    }
+
+    /**
+     * T-13-81 (spec-review-d88 M-3, D-38a): nb's request (nb lacks Item/Build) carries the notice
+     * in a Teams TextRun. Negative twin: u1's request carries no notice.
+     */
+    @Test
+    public void t_13_81_teamsCarriesTheNotices() throws Exception {
+        install(new TeamsChannel("ops-teams", "teams-hook"));
+        String withNotice = submitRunOk(j, "nb", job, "nb's batch", "a1");
+        String without = submitRunOk(j, "u1", job, "u1's batch", "a1");
+        teamsOnlyInTextRuns(receiver.await(mTeams, withNotice).json(), BUILD_NOTICE, "Teams");
+        assertFalse(receiver.await(mTeams, without).body().contains("does not have Build permission"), "twin: Teams carries no notice");
+    }
+
+    /** T-13-82 (M-3): the same on Google Chat, in decoratedText; negative twin for u1. */
+    @Test
+    public void t_13_82_googleChatCarriesTheNotices() throws Exception {
+        install(new GoogleChatChannel("ops-chat", "chat-hook"));
+        String withNotice = submitRunOk(j, "nb", job, "nb's batch", "a1");
+        String without = submitRunOk(j, "u1", job, "u1's batch", "a1");
+        chatOnlyInDecoratedText(receiver.await(mChat, withNotice).json(), BUILD_NOTICE, "Google Chat");
+        assertFalse(receiver.await(mChat, without).body().contains("does not have Build permission"), "twin: Google Chat carries no notice");
+    }
+
+    /**
+     * T-13-96 (contract amendment A7, security-41 S-41-07): a Slack delivery and the Slack test
+     * button's sample both carry {@code "unfurl_links": false} and {@code "unfurl_media": false}.
+     * Premise: each is a Slack payload (text and blocks).
+     */
+    @Test
+    public void t_13_96_slackTurnsUnfurlingOff() throws Exception {
+        install(new SlackChannel("ops-slack", "slack-hook"));
+        String id = submitRunOk(j, "u1", job, "month-end close", "a1");
+        Map<String, Object> delivery = receiver.await(mSlack, id).json();
+
+        int before = receiver.hits(mSlack).size();
+        WebResponse test = ChannelFixtures.postQuery(j, "admin", "descriptorByName/" + ChannelFixtures.SLACK_TYPE + "/testChannel",
+                "credentialsId=slack-hook");
+        assertEquals(200, test.getStatusCode(), "premise: the administrator's test runs");
+        List<Hit> after = receiver.await(mSlack, before + 1);
+        Map<String, Object> sample = after.get(before).json();
+
+        for (Map.Entry<String, Map<String, Object>> e : Map.of("delivery", delivery, "test sample", sample).entrySet()) {
+            slackStructure(e.getValue(), "Slack " + e.getKey());
+            assertEquals(Boolean.FALSE, e.getValue().get("unfurl_links"), "Slack " + e.getKey() + ": unfurl_links must be false");
+            assertEquals(Boolean.FALSE, e.getValue().get("unfurl_media"), "Slack " + e.getKey() + ": unfurl_media must be false");
+        }
+    }
+
+    /**
+     * T-13-97 (contract amendment A8, security-41 S-41-09, P2): reasons of just under the SPEC 4
+     * limit of 4,000 characters, made of {@code a&} with six different offsets, are capped on
+     * Google Chat before they are escaped: no decoratedText holding the reason has an {@code &}
+     * that does not start a complete entity (so none ends in a partial one). Guard: each was capped
+     * (it carries the visible ellipsis, and unescaped it is shorter than the reason).
+     */
+    @Test
+    public void t_13_97_googleChatCapsBeforeEscaping() throws Exception {
+        GoogleChatChannel chat = new GoogleChatChannel("ops-chat", "chat-hook");
+        chat.setIncludeReason(true);
+        install(chat);
+        java.util.regex.Pattern broken = java.util.regex.Pattern.compile("&(?!amp;|lt;|gt;|quot;|#[0-9]+;|#x[0-9a-fA-F]+;)");
+        for (int offset = 0; offset < 6; offset++) {
+            String reason = "RSNCAP" + offset + " " + "x".repeat(offset) + "a&".repeat(1990);
+            assertTrue(reason.length() <= 4000, "premise: SPEC 4 accepts reasons of at most 4,000 characters");
+            String id;
+            try (ACLContext ignored = ACL.as2(User.getById("u1", true).impersonate2())) {
+                id = RunRequestService.get().create(job, new java.util.LinkedHashMap<>(), reason, "a1").getId();
+            }
+            Map<String, Object> p = receiver.await(mChat, id).json();
+            List<ChannelFixtures.Str> carrying = containing(strings(p), "RSNCAP" + offset);
+            assertFalse(carrying.isEmpty(), "premise: the reason is sent (includeReason): " + strings(p).size() + " strings");
+            for (ChannelFixtures.Str s : carrying) {
+                java.util.regex.Matcher m = broken.matcher(s.value);
+                boolean cut = m.find();
+                assertFalse(cut, "offset " + offset + ": a capped field must not cut an entity, at " + s.path + " index "
+                        + (cut ? m.start() : -1) + ", ending: ..." + s.value.substring(Math.max(0, s.value.length() - 40)));
+                assertTrue(s.value.contains("\u2026"), "offset " + offset + ": guard: the reason was capped with a visible ellipsis");
+                String unescaped = s.value.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&amp;", "&");
+                assertTrue(unescaped.length() < reason.length(), "offset " + offset + ": guard: the field was capped, unescaped length "
+                        + unescaped.length() + " of " + reason.length());
+            }
+        }
+    }
+
     // ---------------------------------------------------------------- helpers
+
+    /** Slack, Teams and Google Chat channels on their own receivers. */
+    private void installChatPlatforms() throws Exception {
+        install(new SlackChannel("ops-slack", "slack-hook"), new TeamsChannel("ops-teams", "teams-hook"),
+                new GoogleChatChannel("ops-chat", "chat-hook"));
+    }
+
+    /**
+     * On each chat platform the second message for {@code id} ({@code event}) names {@code decider}
+     * more often than {@code other} (the decider field adds one), while the REQUEST_CREATED message
+     * names both equally often (guard: no actor yet).
+     */
+    private void assertDeciderNamed(String id, String decider, String other, String event) throws Exception {
+        String[] markers = {mSlack, mTeams, mChat};
+        for (int k = 0; k < markers.length; k++) {
+            String platform = CHAT_PLATFORMS.get(k);
+            List<Hit> hits = receiver.awaitWhere(markers[k], h -> h.body().contains(id), 2);
+            Map<String, Object> created = hits.get(0).json();
+            Map<String, Object> decided = hits.get(1).json();
+            inUserText(platform, decided, decider, platform + " " + event);
+            int deciderCreated = occurrences(created, decider);
+            int otherCreated = occurrences(created, other);
+            assertTrue(otherCreated > 0, platform + " REQUEST_CREATED: premise: both designated approvers are named");
+            assertEquals(otherCreated, deciderCreated, platform + " REQUEST_CREATED: guard: without an actor the two approvers are"
+                    + " named equally often");
+            int deciderDecided = occurrences(decided, decider);
+            int otherDecided = occurrences(decided, other);
+            assertTrue(deciderDecided > otherDecided, platform + " " + event + ": the message must name the decider " + decider
+                    + " as such (" + deciderDecided + " occurrences against " + otherDecided + " for the other approver); strings: "
+                    + strings(decided));
+        }
+    }
+
 
     private void assertActor(String event, String id, String actor, Set<String> approvers) throws Exception {
         Hit hit = receiver.awaitWhere(mGeneric, h -> event.equals(h.header("X-Batch-Control-Event")) && id.equals(h.json().get("requestId")), 1).get(0);

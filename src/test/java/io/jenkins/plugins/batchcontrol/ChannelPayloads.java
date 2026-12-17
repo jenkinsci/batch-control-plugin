@@ -236,4 +236,83 @@ final class ChannelPayloads {
     static List<String> textValues(Map<String, Object> p) {
         return strings(p).stream().filter(s -> !"$schema".equals(s.key)).map(s -> s.value).collect(Collectors.toList());
     }
+
+    // ------------------------------------------------------------------ shared by the review regressions (note 384)
+
+    /** The three chat formats, by the label their rows use. */
+    static final List<String> CHAT_PLATFORMS = List.of("Slack", "Teams", "Google Chat");
+
+    /** {@code value} appears, and only in the platform's user-text slot (Slack plain_text, Teams TextRun, Google Chat decoratedText). */
+    static void inUserText(String platform, Map<String, Object> p, String value, String what) {
+        switch (platform) {
+            case "Slack":
+                slackOnlyInPlainText(p, value, what);
+                break;
+            case "Teams":
+                teamsOnlyInTextRuns(p, value, what);
+                break;
+            case "Google Chat":
+                chatOnlyInDecoratedText(p, value, what);
+                break;
+            default:
+                throw new IllegalArgumentException(platform);
+        }
+    }
+
+    /**
+     * How often {@code value} occurs in the payload's strings, the Slack top-level fallback
+     * excepted (it repeats the blocks for notifications).
+     */
+    static int occurrences(Map<String, Object> p, String value) {
+        int n = 0;
+        for (Str s : strings(p)) {
+            if (s.ancestors.size() == 1 && "text".equals(s.key)) {
+                continue;
+            }
+            for (int k = s.value.indexOf(value); k >= 0; k = s.value.indexOf(value, k + value.length())) {
+                n++;
+            }
+        }
+        return n;
+    }
+
+    /** The Jenkins link (the configured URL up to a space, a pipe, a bracket or a quote). */
+    private static final Pattern JENKINS_LINK = Pattern.compile(Pattern.quote(CONFIGURED_URL) + "[^\\s|<>\"]*");
+    private static final Pattern DOT_LINK = Pattern.compile("[\\p{L}\\p{N}]\\.\\p{L}");
+    private static final Pattern AT_LINK = Pattern.compile("[\\p{L}\\p{N}]@[\\p{L}\\p{N}]");
+
+    /**
+     * Contract amendment A2: apart from the Jenkins link (and the Teams {@code $schema}), no string
+     * holds {@code ://}; no string carrying one of {@code userTokens} holds a letter or digit, a
+     * {@code .} and a letter, or a letter or digit, an {@code @} and a letter or digit, without
+     * U+2060 between them.
+     */
+    static void noAutoLink(Map<String, Object> p, List<String> userTokens, String what) {
+        for (Str s : strings(p)) {
+            if ("$schema".equals(s.key)) {
+                continue;
+            }
+            String rest = JENKINS_LINK.matcher(s.value).replaceAll("");
+            assertFalse(rest.contains("://"), what + ": the only :// may be the Jenkins link, found at " + s.path + ": " + s.value);
+            if (userTokens.stream().noneMatch(s.value::contains)) {
+                continue;
+            }
+            assertFalse(DOT_LINK.matcher(rest).find(), what + ": user text must carry U+2060 after a '.' between a letter or digit and a"
+                    + " letter (A2), at " + s.path + ": " + s.value);
+            assertFalse(AT_LINK.matcher(rest).find(), what + ": user text must carry U+2060 after an '@' between letters or digits (A2),"
+                    + " at " + s.path + ": " + s.value);
+        }
+    }
+
+    /** Contract amendment A3: the bidirectional controls removed from chat payloads. */
+    static final String BIDI = "\u200E\u200F\u061C\u202A\u202B\u202C\u202D\u202E\u2066\u2067\u2068\u2069";
+
+    static boolean hasBidi(String s) {
+        for (int k = 0; k < s.length(); k++) {
+            if (BIDI.indexOf(s.charAt(k)) >= 0) {
+                return true;
+            }
+        }
+        return false;
+    }
 }

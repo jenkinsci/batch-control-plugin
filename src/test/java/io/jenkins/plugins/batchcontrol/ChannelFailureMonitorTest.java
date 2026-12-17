@@ -120,8 +120,10 @@ public class ChannelFailureMonitorTest {
     /**
      * T-13-74: a channel whose credential no longer exists and a channel whose credential is a
      * username/password (not Secret text) count as failing: after three deliveries both are named
-     * on the monitor with a credential failure, and nothing is ever sent to the URL held in the
-     * wrong-type credential's password. Guard: a healthy channel received the three events.
+     * on the monitor with their failure kinds, "credential not found" and "not a Secret text
+     * credential" (note 384: tightened from the word "credential", which the monitor's advice
+     * sentence alone satisfied), and nothing is ever sent to the URL held in the wrong-type
+     * credential's password. Guard: a healthy channel received the three events.
      */
     @Test
     public void t_13_74_missingOrWrongTypeCredentialFeedsTheMonitor() throws Exception {
@@ -144,8 +146,10 @@ public class ChannelFailureMonitorTest {
         });
         assertTrue(monitor().isActivated(), "a credential failure activates the monitor");
         String text = manageText();
-        assertTrue(text.toLowerCase(Locale.ROOT).contains("credential"), "manage/ must name the failure kind (a credential failure): "
-                + ApproverFormFixtures.excerpt(text));
+        for (String kind : new String[] {"credential not found", "not a secret text credential"}) {
+            assertTrue(text.toLowerCase(Locale.ROOT).contains(kind), "manage/ must name the failure kind '" + kind + "': "
+                    + ApproverFormFixtures.excerpt(text));
+        }
         assertFalse(text.contains("healthy-ch"), "manage/ must not name a channel that delivers");
         assertTrue(receiver.hits(mWrong).isEmpty(), "a username/password credential is never used as a webhook URL: " + receiver.hits(mWrong));
         assertNoUrl(manage().getWebResponse().getContentAsString(), mWrong);
@@ -153,8 +157,9 @@ public class ChannelFailureMonitorTest {
 
     /**
      * T-13-75: a credential whose URL is not http or https ({@code ftp:}, {@code file:}) counts as a
-     * failed delivery: after three deliveries both channels are named on the monitor, and nothing
-     * reaches the receiver behind the ftp URL's host and port.
+     * failed delivery: after three deliveries both channels are named on the monitor with the
+     * failure kind "unsupported URL" (note 384), and nothing reaches the receiver behind the ftp
+     * URL's host and port.
      */
     @Test
     public void t_13_75_unsupportedSchemeFeedsTheMonitor() throws Exception {
@@ -177,10 +182,68 @@ public class ChannelFailureMonitorTest {
             return t.contains("ftp-ch") && t.contains("file-ch");
         });
         assertTrue(monitor().isActivated(), "an unsupported URL activates the monitor");
+        String text = manageText();
+        assertTrue(text.toLowerCase(Locale.ROOT).contains("unsupported url"), "manage/ must name the failure kind 'unsupported URL': "
+                + ApproverFormFixtures.excerpt(text));
         assertTrue(receiver.hits(mFtp).isEmpty(), "an ftp URL is never requested: " + receiver.hits(mFtp));
         String html = manage().getWebResponse().getContentAsString();
         assertNoUrl(html, mFtp);
         assertNoUrl(html, mFile);
+    }
+
+    /**
+     * T-13-94 (contract amendment A5, P2): a channel on the monitor (404 three times) stays there
+     * through an administrator's unchanged save of the Batch Control page (guard) and leaves it
+     * when a save removes the channel: the monitor is no longer activated and {@code manage/} no
+     * longer names it.
+     */
+    @Test
+    public void t_13_94_removingAChannelClearsItsMonitorEntry() throws Exception {
+        String mFlaky = marker("flaky");
+        receiver.answerByDefault(mFlaky, Answer.status(404));
+        secretText("flaky-hook", receiver.url(mFlaky));
+        secretText("healthy-hook", receiver.url(marker("healthy")));
+        install(new GenericWebhookChannel("flaky-ch", "flaky-hook"), new GenericWebhookChannel("healthy-ch", "healthy-hook"));
+        for (int k = 0; k < 3; k++) {
+            submit();
+        }
+        eventually("three failed deliveries put the channel on the monitor", () -> monitor().isActivated());
+
+        assertTrue(ChannelFixtures.adminSaveWithChannels(j, items -> items).getWebResponse().getStatusCode() < 400,
+                "premise: the unchanged save goes through");
+        assertTrue(monitor().isActivated(), "guard: an unchanged save keeps the failing channel on the monitor");
+        assertTrue(manageText().contains("flaky-ch"), "guard: manage/ still names the failing channel");
+
+        assertTrue(ChannelFixtures.adminSaveWithChannels(j, items -> items.stream()
+                .filter(i -> !"flaky-ch".equals(i.optString("name"))).collect(java.util.stream.Collectors.toList()))
+                .getWebResponse().getStatusCode() < 400, "premise: the save without the channel goes through");
+        assertEquals(1, ChannelFixtures.storedChannels().size(), "premise: only healthy-ch is left");
+        eventually("removing the channel clears its monitor entry", () -> !monitor().isActivated());
+        assertFalse(manageText().contains("flaky-ch"), "manage/ must no longer name the removed channel");
+    }
+
+    /**
+     * T-13-99 (contract amendment A9): a channel whose Secret text is empty counts as failing:
+     * after three deliveries {@code manage/} names it with the failure kind "empty credential".
+     * Guard: a healthy channel received the three events.
+     */
+    @Test
+    public void t_13_99_emptyCredentialFeedsTheMonitor() throws Exception {
+        String mHealthy = marker("healthy");
+        secretText("empty-hook", "");
+        secretText("healthy-hook", receiver.url(mHealthy));
+        install(new GenericWebhookChannel("empty-ch", "empty-hook"), new GenericWebhookChannel("healthy-ch", "healthy-hook"));
+        String last = null;
+        for (int k = 0; k < 3; k++) {
+            last = submit();
+        }
+        receiver.await(mHealthy, last);
+        assertEquals(3, receiver.hits(mHealthy).size(), "guard: the healthy channel received the three events");
+        eventually("the empty credential is shown on manage/", () -> manageTextUnchecked().contains("empty-ch"));
+        String text = manageText();
+        assertTrue(text.toLowerCase(Locale.ROOT).contains("empty credential"), "manage/ must name the failure kind 'empty credential': "
+                + ApproverFormFixtures.excerpt(text));
+        assertFalse(text.contains("healthy-ch"), "manage/ must not name a channel that delivers");
     }
 
     // ---------------------------------------------------------------- helpers

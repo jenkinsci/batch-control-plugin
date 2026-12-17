@@ -45,6 +45,7 @@ import static io.jenkins.plugins.batchcontrol.ChannelPayloads.chatFixedLabels;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.chatOnlyInDecoratedText;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.chatOpenLinks;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.slackFallbackEscaped;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.slackLinks;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.slackMrkdwnClean;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.slackNoBroadcast;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.slackOnlyInPlainText;
@@ -242,6 +243,123 @@ public class ChannelInjectionTest {
             }
         }
         assertEquals("a2", hits.get(1).json().get("actor"), "generic: the APPROVED actor is the decider's id");
+    }
+
+    // ================================================================== review regressions (note 384)
+
+    /** Link-like user text (contract amendment A2, security-41 S-41-01). */
+    static final String LINKS = "https://evil.example/x www.evil.example evil.example a@b.example";
+    /** The same after A2: U+2060 inside {@code ://}, after a {@code .} between a letter or digit and a letter, after a word {@code @}. */
+    static final String LINKS_NEUTRALISED =
+            "https:\u2060//evil.\u2060example/x www.\u2060evil.\u2060example evil.\u2060example a@\u2060b.\u2060example";
+    static final List<String> LINK_TOKENS = List.of("DNLTOKEN", "RSNLTOKEN", "DNATOKEN", "DNBTOKEN", "INJJOB");
+
+    /**
+     * T-13-86 (A2, Slack): with the requester's display name and the reason ending in
+     * {@value #LINKS}, no Slack string carries {@code ://} except the Jenkins link, and no string
+     * of user text carries a {@code .} or {@code @} link sequence without U+2060. Guards: the
+     * requester's name and the reason arrive in plain_text with exactly the A2 insertions; the
+     * Open request link still points at the configured Jenkins URL.
+     */
+    @Test
+    public void t_13_86_slackNeutralisesLinksInUserText() throws Exception {
+        Map<String, Object> p = linkPayload(new SlackChannel("slack", "link-hook"), "Slack");
+        slackStructure(p, "Slack");
+        assertTrue(slackLinks(p).stream().anyMatch(l -> l.contains("<" + CONFIGURED_URL)), "Slack: guard: the Jenkins link is intact");
+    }
+
+    /** T-13-87 (A2, Teams): the same for Teams; the Action.OpenUrl still points at the configured URL. */
+    @Test
+    public void t_13_87_teamsNeutralisesLinksInUserText() throws Exception {
+        Map<String, Object> p = linkPayload(new TeamsChannel("teams", "link-hook"), "Teams");
+        teamsCard(p, "Teams");
+        assertTrue(teamsOpenUrls(p).stream().anyMatch(a -> String.valueOf(a.get("url")).startsWith(CONFIGURED_URL)
+                && !String.valueOf(a.get("url")).contains("\u2060")), "Teams: guard: the Jenkins link is intact");
+    }
+
+    /** T-13-88 (A2, Google Chat): the same for Google Chat; the openLink still points at the configured URL. */
+    @Test
+    public void t_13_88_googleChatNeutralisesLinksInUserText() throws Exception {
+        Map<String, Object> p = linkPayload(new GoogleChatChannel("chat", "link-hook"), "Google Chat");
+        chatCard(p, "Google Chat");
+        assertTrue(chatOpenLinks(p).stream().anyMatch(u -> u.startsWith(CONFIGURED_URL) && !u.contains("\u2060")),
+                "Google Chat: guard: the Jenkins link is intact");
+    }
+
+    /**
+     * T-13-89 (A2 guard row): the generic webhook keeps the raw values: the reason is exactly the
+     * text typed, links included, and no string of the document holds U+2060.
+     */
+    @Test
+    public void t_13_89_genericKeepsLinkTextRaw() throws Exception {
+        User.getById("u1", true).setFullName("DNLTOKEN " + LINKS);
+        String m = marker("generic");
+        secretText("link-hook", receiver.url(m));
+        install(reasoned(new GenericWebhookChannel("generic", "link-hook")));
+        String reason = "RSNLTOKEN " + LINKS;
+        String id = submitRunOk(j, "u1", job, reason, "a1", "a2");
+        Map<String, Object> p = receiver.await(m, id).json();
+        assertEquals(reason, p.get("reason"), "generic: the reason is the raw text, links included");
+        assertTrue(strings(p).stream().noneMatch(s -> s.value.contains("\u2060")), "generic: no U+2060 is inserted anywhere");
+    }
+
+    /**
+     * T-13-90 (contract amendment A3, security-41 S-41-02): bidirectional controls in the
+     * requester's display name and in the reason are removed from the Slack, Teams and Google Chat
+     * payloads: no string holds U+200E, U+200F, U+061C, U+202A..U+202E or U+2066..U+2069, and the
+     * text arrives with the controls taken out ({@code DNBIDI XYZ}, {@code RSNBIDI pqrs}). Guard:
+     * the generic webhook's reason keeps them (U+202E present).
+     */
+    @Test
+    public void t_13_90_bidiControlsAreRemovedFromChatPayloads() throws Exception {
+        User.getById("u1", true).setFullName("DNBIDI X\u202EY\u2066Z\u200F");
+        String reason = "RSNBIDI p\u202Eq\u2067r\u061Cs\u202A";
+        String mSlack = marker("slack");
+        String mTeams = marker("teams");
+        String mChat = marker("chat");
+        String mGeneric = marker("generic");
+        secretText("slack-bidi", receiver.url(mSlack));
+        secretText("teams-bidi", receiver.url(mTeams));
+        secretText("chat-bidi", receiver.url(mChat));
+        secretText("generic-bidi", receiver.url(mGeneric));
+        install(reasoned(new SlackChannel("slack", "slack-bidi")), reasoned(new TeamsChannel("teams", "teams-bidi")),
+                reasoned(new GoogleChatChannel("chat", "chat-bidi")), reasoned(new GenericWebhookChannel("generic", "generic-bidi")));
+        String id = submitRunOk(j, "u1", job, reason, "a1", "a2");
+
+        String[] markers = {mSlack, mTeams, mChat};
+        for (int k = 0; k < markers.length; k++) {
+            String platform = ChannelPayloads.CHAT_PLATFORMS.get(k);
+            Map<String, Object> p = receiver.await(markers[k], id).json();
+            for (Str s : strings(p)) {
+                assertFalse(ChannelPayloads.hasBidi(s.value), platform + ": no bidirectional control may reach the payload, at " + s.path);
+            }
+            ChannelPayloads.inUserText(platform, p, "DNBIDI XYZ", platform + ": guard: the name arrives without its controls");
+            ChannelPayloads.inUserText(platform, p, "RSNBIDI pqrs", platform + ": guard: the reason arrives without its controls");
+        }
+        assertEquals(reason, receiver.await(mGeneric, id).json().get("reason"), "generic: guard: the raw reason keeps its controls");
+        assertTrue(ChannelPayloads.hasBidi(reason), "premise: the reason carries bidirectional controls");
+    }
+
+    /**
+     * Sets u1's display name to {@code DNLTOKEN} + {@value #LINKS}, installs {@code channel} with the
+     * reason on {@code link-hook}, files a request with the reason {@code RSNLTOKEN} + the same
+     * text, and checks the payload against A2; returns it.
+     */
+    private Map<String, Object> linkPayload(NotificationChannel channel, String platform) throws Exception {
+        User.getById("u1", true).setFullName("DNLTOKEN " + LINKS);
+        String m = marker("links");
+        secretText("link-hook", receiver.url(m));
+        install(reasoned(channel));
+        String id = submitRunOk(j, "u1", job, "RSNLTOKEN " + LINKS, "a1", "a2");
+        Hit hit = receiver.await(m, id);
+        assertJsonPost(hit, platform);
+        Map<String, Object> p = hit.json();
+        ChannelPayloads.noAutoLink(p, LINK_TOKENS, platform);
+        ChannelPayloads.inUserText(platform, p, "DNLTOKEN " + LINKS_NEUTRALISED,
+                platform + ": guard: the requester's name arrives, with exactly the A2 insertions");
+        ChannelPayloads.inUserText(platform, p, "RSNLTOKEN " + LINKS_NEUTRALISED,
+                platform + ": guard: the reason arrives, with exactly the A2 insertions");
+        return p;
     }
 
     // ---------------------------------------------------------------- helpers

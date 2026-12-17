@@ -152,11 +152,36 @@ final class ChannelFixtures {
 
     // ------------------------------------------------------------------ credentials and channels
 
-    /** Adds a Secret text credential to the system store. */
+    /** Adds a Secret text credential with scope GLOBAL to the system store. */
     static void secretText(String id, String secret) throws IOException {
+        secretText(id, secret, CredentialsScope.GLOBAL);
+    }
+
+    /** Adds a Secret text credential with the given scope to the system store (contract amendment A4). */
+    static void secretText(String id, String secret, CredentialsScope scope) throws IOException {
         SystemCredentialsProvider store = SystemCredentialsProvider.getInstance();
-        store.getCredentials().add(new StringCredentialsImpl(CredentialsScope.GLOBAL, id, "D-88 test " + id, Secret.fromString(secret)));
+        store.getCredentials().add(new StringCredentialsImpl(scope, id, "D-88 test " + id, Secret.fromString(secret)));
         store.save();
+    }
+
+    /** The channel-type class names, as used in {@code descriptorByName/<name>/...}. */
+    static final String SLACK_TYPE = "io.jenkins.plugins.batchcontrol.ops.SlackChannel";
+    static final String TEAMS_TYPE = "io.jenkins.plugins.batchcontrol.ops.TeamsChannel";
+    static final String CHAT_TYPE = "io.jenkins.plugins.batchcontrol.ops.GoogleChatChannel";
+    static final String GENERIC_TYPE = "io.jenkins.plugins.batchcontrol.ops.GenericWebhookChannel";
+
+    /**
+     * An administrator's save of the Batch Control page in which the channel list is replaced by
+     * {@code keep} applied to the rendered list (every other field of the rendered form is kept).
+     * Returns the answer.
+     */
+    static Page adminSaveWithChannels(JenkinsRule j, UnaryOperator<List<JSONObject>> keep) throws Exception {
+        JenkinsRule.WebClient wc = formClient(j, "admin");
+        FormJsonTap tap = new FormJsonTap(wc);
+        tap.rewrite = form -> withChannels(form, keep.apply(channelItems(form)));
+        Page answer = j.submit(settingsForm(j, wc, CONFIG_PAGE));
+        assertTrue(!tap.sent.isEmpty(), "fixture: the page submitted a form document");
+        return answer;
     }
 
     /** Adds a username/password credential (not Secret text) to the system store. */

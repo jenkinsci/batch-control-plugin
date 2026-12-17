@@ -1,5 +1,6 @@
 package io.jenkins.plugins.batchcontrol;
 
+import com.cloudbees.plugins.credentials.CredentialsScope;
 import hudson.model.FreeStyleProject;
 import hudson.model.Item;
 import hudson.util.FormValidation;
@@ -490,6 +491,109 @@ public class ChannelConfigurationSecurityTest {
         assertTrue(ok.getWebResponse().getStatusCode() < 400, "guard: a valid id is saved");
         assertTrue(storedChannels().get(0).contains("mentionGroupId=S0614TZR8"), "guard: the field is bound by the page: "
                 + storedChannels());
+    }
+
+    // ================================================================== review regressions (note 384)
+
+    /**
+     * T-13-91 (contract amendment A4, security-41 S-41-04): POST {@code checkCredentialsId} on each
+     * type warns an administrator, with "System" in the text, about a GLOBAL-scoped credential
+     * ({@code hook-a}) and is ok for a SYSTEM-scoped one; a Manage holder and a reader get ok for
+     * the GLOBAL one; a GET is refused.
+     */
+    @Test
+    public void t_13_91_credentialScopeCheck() throws Exception {
+        secretText("sys-hook", receiver.url(markerA), CredentialsScope.SYSTEM);
+        for (String type : TYPES) {
+            assertScopeCheck("descriptorByName/" + type + "/checkCredentialsId", "hook-a", "sys-hook", type);
+        }
+    }
+
+    /** T-13-92 (A4): the same for the generic type's {@code checkSigningCredentialsId} ({@code sig-a} is GLOBAL). */
+    @Test
+    public void t_13_92_signingCredentialScopeCheck() throws Exception {
+        secretText("sys-sig", sigSecret, CredentialsScope.SYSTEM);
+        assertScopeCheck("descriptorByName/" + GENERIC + "/checkSigningCredentialsId", "sig-a", "sys-sig", "generic signing");
+    }
+
+    /**
+     * T-13-95 (contract amendment A6, security-41 S-41-06): with Jenkins users
+     * {@code sample-requester} and {@code sample-approver} that have distinctive full names, the
+     * test button's sample on each type never carries those full names. Guard: the sample names
+     * the fixed ids literally.
+     */
+    @Test
+    public void t_13_95_testSampleDoesNotResolveUsers() throws Exception {
+        hudson.model.User.getById("sample-requester", true).setFullName("SAMPLEFULLREQ Rita Real");
+        hudson.model.User.getById("sample-approver", true).setFullName("SAMPLEFULLAPP Arno Real");
+        for (String type : TYPES) {
+            int before = receiver.hits(markerA).size();
+            WebResponse r = postQuery(j, "admin", testPath(type), "credentialsId=hook-a");
+            assertEquals("ok", validationKind(r), type + ": premise: the test succeeds: " + excerpt(r.getContentAsString()));
+            List<Hit> hits = receiver.await(markerA, before + 1);
+            String body = hits.get(before).body();
+            assertFalse(body.contains("SAMPLEFULL"), type + ": the sample must not resolve its ids to Jenkins users' names: " + body);
+            assertTrue(body.contains("sample-requester") && body.contains("sample-approver"),
+                    type + ": guard: the sample shows its fixed ids literally: " + body);
+        }
+    }
+
+    /**
+     * T-13-98 (contract amendment A9): a Secret text credential holding an empty string is the
+     * failure kind "empty credential" on the test button: as the webhook URL on each type, and as
+     * the generic type's signing secret (then nothing is posted). Guard: the same generic test
+     * with a non-empty signing secret answers ok and posts once.
+     */
+    @Test
+    public void t_13_98_emptyCredentialIsNamedByTheTestButton() throws Exception {
+        secretText("empty-hook", "");
+        secretText("empty-sig", "");
+        for (String type : TYPES) {
+            WebResponse r = postQuery(j, "admin", testPath(type), "credentialsId=empty-hook");
+            assertEquals("error", validationKind(r), type + ": an empty webhook URL is an error: " + excerpt(r.getContentAsString()));
+            assertTrue(lower(visible(r.getContentAsString())).contains("empty credential"),
+                    type + ": the result names the failure kind 'empty credential': " + excerpt(visible(r.getContentAsString())));
+        }
+        int before = receiver.hits(markerA).size();
+        WebResponse unsigned = postQuery(j, "admin", testPath(GENERIC), "credentialsId=hook-a&signingCredentialsId=empty-sig");
+        assertEquals("error", validationKind(unsigned), "an empty signing secret is an error: " + excerpt(unsigned.getContentAsString()));
+        assertTrue(lower(visible(unsigned.getContentAsString())).contains("empty credential"),
+                "the result names 'empty credential' for the signing secret: " + excerpt(visible(unsigned.getContentAsString())));
+        assertEquals(before, receiver.hits(markerA).size(), "nothing is posted with an empty signing secret");
+
+        WebResponse signed = postQuery(j, "admin", testPath(GENERIC), "credentialsId=hook-a&signingCredentialsId=sig-a");
+        assertEquals("ok", validationKind(signed), "guard: a non-empty signing secret tests ok: " + excerpt(signed.getContentAsString()));
+        assertEquals(before + 1, receiver.hits(markerA).size(), "guard: the signed test posts once");
+    }
+
+    /** Admin: GLOBAL warns (with "System"), SYSTEM is ok; manager and reader: ok; GET refused. */
+    private void assertScopeCheck(String path, String globalId, String systemId, String what) throws Exception {
+        WebResponse global = postQuery(j, "admin", path, "value=" + q(globalId));
+        assertEquals(200, global.getStatusCode(), what + ": the check answers");
+        assertEquals("warning", validationKind(global), what + ": a GLOBAL-scoped credential warns the administrator: "
+                + excerpt(global.getContentAsString()));
+        assertTrue(visible(global.getContentAsString()).contains("System"), what + ": the warning points at the System scope: "
+                + excerpt(visible(global.getContentAsString())));
+
+        WebResponse system = postQuery(j, "admin", path, "value=" + q(systemId));
+        assertEquals(200, system.getStatusCode(), what + ": the check answers (SYSTEM)");
+        assertOk(system, what + ": a SYSTEM-scoped credential");
+
+        for (String user : new String[] {"manager", "reader"}) {
+            WebResponse other = postQuery(j, user, path, "value=" + q(globalId));
+            assertEquals(200, other.getStatusCode(), what + ": " + user + " gets an answer");
+            assertOk(other, what + ": without Administer the check says nothing (" + user + ")");
+        }
+        WebResponse get = getQuery(j, "admin", path, "value=" + q(globalId));
+        assertTrue(get.getStatusCode() >= 400, what + ": the check is @POST; a GET must be refused, got " + get.getStatusCode());
+    }
+
+    /** An ok answer: no warning or error, and no word about the scope. */
+    private static void assertOk(WebResponse r, String what) {
+        String kind = validationKind(r);
+        assertTrue(kind.isEmpty() || "ok".equals(kind), what + " must be ok, was " + kind + ": " + excerpt(r.getContentAsString()));
+        assertFalse(visible(r.getContentAsString()).contains("System"), what + " must not warn about the scope: "
+                + excerpt(visible(r.getContentAsString())));
     }
 
     // ---------------------------------------------------------------- helpers

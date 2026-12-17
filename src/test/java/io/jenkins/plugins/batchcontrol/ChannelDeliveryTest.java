@@ -30,9 +30,11 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
+import java.util.stream.Collectors;
 import jenkins.UserAgentURLConnectionDecorator;
 import jenkins.model.Jenkins;
 import jenkins.model.JenkinsLocationConfiguration;
+import org.htmlunit.Page;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -114,11 +116,14 @@ public class ChannelDeliveryTest {
     }
 
     /**
-     * T-13-61: one channel's receiver stalls past the request timeout (5 s, three attempts). Two
-     * requests submitted one after the other each return in under 4 s, and for each the other
+     * T-13-61: one channel's receiver stalls past the request timeout (10 s here, three attempts).
+     * Two requests submitted one after the other each return in under 4 s, and for each the other
      * channel's delivery and the approver's e-mail arrive within 4 s of the submission, while
-     * the stalled channel still holds the first request. A shared delivery thread would hold the
-     * second request's deliveries behind the stalled one for 15 s.
+     * the stalled channel still holds the first request. A request that waited for the stalled
+     * channel would take at least 10 s; a shared delivery thread would hold the second request's
+     * deliveries behind the stalled one for 30 s. A first submission before any channel exists
+     * takes the web client's and the mail's start-up cost out of the measured rounds (note 384:
+     * the first full run measured 4.8 s for round 1 under four parallel forks).
      */
     @Test
     public void t_13_61_stalledChannelDelaysNeitherOtherChannelsNorMailNorTheRequest() throws Exception {
@@ -127,6 +132,9 @@ public class ChannelDeliveryTest {
         BatchControlGlobalConfiguration cfg = BatchControlGlobalConfiguration.get();
         cfg.setEmailNotifications(true);
         cfg.save();
+        tunables.set("requestTimeoutSeconds", "10");
+        String warmUp = submit();
+        awaitMail(A1_MAIL, warmUp); // fixture: the client, the form and the mail path are warm
         String mStall = marker("stall");
         String mFast = marker("fast");
         receiver.stallForever(mStall);
@@ -410,6 +418,48 @@ public class ChannelDeliveryTest {
         int delivered = receiver.hits(m).size();
         assertTrue(delivered >= 1000 && delivered <= 1001, "the channel delivers the one in flight and at most 1000 queued, got "
                 + delivered + " (" + before + " before the quiet period) of " + ids.size() + " events");
+    }
+
+    /**
+     * T-13-93 (contract amendment A5, security-41 S-41-05, P2): a channel whose receiver holds its
+     * first delivery has three more queued when an administrator saves the Batch Control page
+     * without it; once released, the channel's receiver gets only the delivery that was in flight.
+     * Guards: the kept channel received all four events before the save and the next one after it.
+     */
+    @Test
+    public void t_13_93_removingAChannelDropsItsQueuedDeliveries() throws Exception {
+        tunables.set("requestTimeoutSeconds", "120");
+        String mRemoved = marker("removed");
+        String mKept = marker("kept");
+        CountDownLatch release = new CountDownLatch(1);
+        receiver.script(mRemoved, Answer.stalled(release, 200));
+        install(channel("removed-ch", mRemoved), channel("kept-ch", mKept));
+        List<String> ids = new ArrayList<>();
+        try {
+            ids.add(submit());
+            receiver.await(mRemoved, ids.get(0)); // in flight and held
+            for (int k = 0; k < 3; k++) {
+                ids.add(submit());
+            }
+            receiver.await(mKept, ids.get(3)); // every event was handed to both channels
+            Page answer = ChannelFixtures.adminSaveWithChannels(j,
+                    items -> items.stream().filter(i -> !"removed-ch".equals(i.optString("name"))).collect(Collectors.toList()));
+            assertTrue(answer.getWebResponse().getStatusCode() < 400, "premise: the administrator's save goes through");
+            assertEquals(1, ChannelFixtures.storedChannels().size(), "premise: only kept-ch is left: " + ChannelFixtures.storedChannels());
+        } finally {
+            release.countDown();
+        }
+        String after = submit();
+        receiver.await(mKept, after);
+        Thread.sleep(NotificationCapture.QUIET_PERIOD_MS); // bounded wait: a surviving queue would post the next delivery at once
+        List<String> received = new ArrayList<>();
+        for (Hit h : receiver.hits(mRemoved)) {
+            received.add(String.valueOf(h.json().get("requestId")));
+        }
+        assertEquals(List.of(ids.get(0)), received, "the removed channel delivers only what was in flight; queued: " + ids.subList(1, 4));
+        for (String id : ids) {
+            assertEquals(1, receiver.hits(mKept, id).size(), "guard: the kept channel received " + id);
+        }
     }
 
     // ---------------------------------------------------------------- helpers
