@@ -163,8 +163,11 @@ those needs its own review. Stage 1 is useful without it.
 
 ## 5. Configuration
 
-A new section **Chat and webhook notifications** on the Batch Control
-configuration page, holding a list of channels. Each channel type is a
+An entry **Chat and webhook notifications** in the "Notifications and
+strategy" group of the Batch Control configuration page (the page keeps its
+five group headings, T-UI-288), holding a list of channels. Channel names are
+unique and not blank, because delivery threads and the failure monitor are
+keyed by name. Each channel type is a
 `Describable` with its own descriptor, so the list is a standard hetero list
 and JCasC works without extra code.
 
@@ -286,6 +289,15 @@ platform does not parse, and escapes where it must.
 | Microsoft Teams | Adaptive Card 1.4 in a `message` attachment, for the Workflows "post to a channel when a webhook request is received" trigger | `RichTextBlock` → `TextRun` | `TextRun` is not parsed as Markdown; no mention entities are sent, and every `<` in user text is followed by U+2060 WORD JOINER, because Workflows turns a plain `<at>…</at>` into a mention; the link is `Action.OpenUrl` |
 | Google Chat | `cardsV2` with a header and `decoratedText` widgets | widget `text` | Card text accepts an HTML subset, so `&`, `<`, `>`, `"` are HTML-escaped; header title, subtitle and labels are fixed plugin strings (their formatting is undocumented); no top-level `text` (where `<users/all>` would ping); the link is an `openLink` button |
 | Generic webhook | Fixed JSON document, schema version `1` | JSON string values | The receiver gets data, not markup; JSON encoding by the library, never by string concatenation |
+
+Fields that are not parsed for markup can still be auto-linked by a client: a
+bare `https://…`, `www.…`, `name.example` or `a@b.example` in a display name
+or reason would become clickable. For the three chat formats every
+user-controlled string therefore gets U+2060 WORD JOINER inside `://`, after a
+`.` between a letter or digit and a letter, and after an `@` between word
+characters, and bidirectional control characters are removed (they could make
+one name read as another). The cost: such text does not paste back exactly. The
+generic webhook keeps the raw values (security review 41, S-41-01/02).
 
 Lengths are capped to each platform's limits (Slack header 150 characters,
 fields 2,000, section 3,000), with a visible `…` so a truncated reason is never
