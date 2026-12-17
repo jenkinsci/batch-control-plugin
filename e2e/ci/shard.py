@@ -477,13 +477,14 @@ UNITS = [
              "nothing of the revert on Manage Jenkins > System and the Batch Control page, no Advanced control, the "
              "administrator-only sentence where the section is shown, 403 on the endpoint; a save of System by an "
              "Overall/Manage holder changes neither the strategy nor the Batch Control settings"),
-    # e2e-25 #41 (Wave C-UI). r25/breadcrumb_menu.py arranges its own folder, job and accounts (r25-team, r25-folder-*)
-    # and cancels the folder requester's pending request at its end.
-    Unit("r25-breadcrumb-menu", 0.6, [("r25-breadcrumb-menu", py("r25/breadcrumb_menu.py"))],
+    # e2e-25 #41 (Wave C-UI), #120. r25/breadcrumb_menu.py arranges its own folder, job and accounts (r25-team,
+    # r25-folder-*) and cancels the folder requesters' pending requests at its end.
+    Unit("r25-breadcrumb-menu", 0.9, [("r25-breadcrumb-menu", py("r25/breadcrumb_menu.py"))],
          group="crawls and multibranch",
          doc="e2e-25 #41: the Batch Control context menu lists exactly the tab bar's sections for a requester with "
              "Request on one folder only (JSON and the breadcrumb dropdown); guards: admin, approver-1, and no menu for "
-             "nobc and a folder requester without requests of their own"),
+             "nobc and a folder requester without requests of their own. #120 (D-38b): a folder-only requester files "
+             "Request Run through the job page dialog and lands on their own request page with 200"),
     # e2e-22 R3-04 (bug-hunt batch B). r22/grant_monitor.py arranges its own item (r22-monitor) and holds the GrantService
     # monitor for 10 s from the script console while the requester's REST requests run; REST only, no screenshot.
     Unit("r22-grant-monitor", 0.3, [("r22-grant-monitor", py("r22/grant_monitor.py"))],

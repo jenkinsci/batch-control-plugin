@@ -13,6 +13,16 @@
 
 ---
 
+## 2026-12-15 — #200: a recovered approval runs once, whatever order the queue restore takes
+- Found as a Windows flake of T-05-131 on #199's ci.jenkins.io build: one recovered approval, two builds. Core's `Queue.init` and the startup recovery share an initializer band; when recovery submitted first and the run started, core's restore entered it again from `queue.xml`.
+- Delegated:
+  - test-author ← the red test (T-RT-21, note 382): a test `hudson.init.InitReactorListener` holds core's queue restore until a build starts; red 3 of 3 on main, green 2 of 2 with the hold off.
+  - core-dev ← the fix: the initializer only checks for work and hands the submissions to `jenkins.util.Timer`, which submits once Jenkins reaches `COMPLETED`, with the dedup unchanged and no manual `queue.load()`/`queue.save()`.
+  - release-manager ← the LIMITATIONS paragraph for the ten-minute edge (no submission when the initialization does not complete).
+- Results: T-RT-21 green 7 of 7 locally (JDK 25); 43 restart, expiry and queue-gate classes (137 tests) green, and two stress passes of 14 restart-heavy classes. JDK 21 and Windows are left to CI.
+- Waiting: the human's decision on core-dev's proposal to run the recovery pass from `ItemListener#onLoaded()` instead of the timer (an ARCHITECTURE §2 change). It would remove the about 100 ms window in which restart tests expect the recovered run to be queued.
+- Open requests: none.
+
 ## 2026-11-27 — Core window and run e2e checks (#183), #182 and #184 fixed, matrix rows (#188)
 - The entries between 2026-11-06 and this one were not written here. The pull requests merged in that period are their record.
 - Delegated:

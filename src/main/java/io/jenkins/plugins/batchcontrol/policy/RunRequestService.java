@@ -1366,40 +1366,68 @@ public final class RunRequestService {
     // ---------------------------------------------------------------- startup recovery (SPEC 4, 7)
 
     /**
+     * Whether any request is APPROVED, has not run and has no cancelled queue item: the requests
+     * {@link #recoverApprovedRequests()} looks at. Startup recovery asks this first, so a startup
+     * with nothing to recover finishes at once.
+     */
+    public boolean hasApprovedRequestsToRecover() {
+        for (RunRequest snapshot : store.listOpenRunRequests()) {
+            if (recoverable(snapshot)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * Re-submits APPROVED, never-executed requests exactly once after a restart (SPEC item 4).
-     * Idempotency (T-RT-17): a request whose marker is already sitting in the restored queue,
-     * or whose build already exists, is skipped; otherwise its consumption ticket is re-issued
-     * and the request is submitted again. D-72b (7), security-35 S-35-07: a request whose queue
-     * item was cancelled ({@link RunRequest#getQueueCancelledAt()}) is never submitted again; the
-     * approved-run timeout ends it and its files are disposed of then. The approved-run timeout
-     * is judged from the recovery moment (SPEC item 7 exception), implemented by moving the
-     * request's expiry base forward.
+     * Idempotency (T-RT-17): a request whose marker is sitting on a queue item (waiting, blocked,
+     * buildable or pending), or whose build already exists, is not submitted; otherwise its
+     * consumption ticket is re-issued and the request is submitted again. D-72b (7), security-35
+     * S-35-07: a request whose queue item was cancelled ({@link RunRequest#getQueueCancelledAt()})
+     * is never submitted again; the approved-run timeout ends it and its files are disposed of
+     * then. The approved-run timeout is judged from the recovery moment (SPEC item 7 exception),
+     * implemented by moving the request's expiry base forward.
      *
-     * <p>Ordering with the core queue restore: {@code Queue.init} (which restores
-     * {@code queue.xml}) runs in the same {@code JOB_CONFIG_ADAPTED} initializer band as
-     * {@link io.jenkins.plugins.batchcontrol.ops.StartupRecovery}, in undefined order, and
-     * {@code Queue.load()} clears the live queue before reading. The whole recovery therefore
-     * runs under the queue lock: if {@code queue.xml} is still present the persisted queue is
-     * loaded here first (core's later {@code load()} re-reads the state re-saved below), so
-     * the recovery dedup always sees the restored queue items.
+     * <p>Callable only once core has restored its queue ({@code Queue.init}, issue #200):
+     * {@code Queue.load()} clears the live queue and enters every item of {@code queue.xml} again
+     * without consulting any queue decision handler, so a run submitted before it could be
+     * dropped, or started and then entered once more from the file. Startup recovery calls this
+     * when Jenkins has completed its initialization
+     * ({@link io.jenkins.plugins.batchcontrol.ops.StartupRecovery}). The whole pass runs under the
+     * queue lock, under which an executor turns a pending item into its build (core's
+     * {@code Executor.run}), so every approved run is either on a queue item the dedup sees or a
+     * build it finds.
      */
     public void recoverApprovedRequests() {
+        recover(true);
+    }
+
+    /**
+     * Startup recovery's pass when Jenkins never completed its initialization: as
+     * {@link #recoverApprovedRequests()}, but nothing is submitted, since core may not have
+     * restored its queue yet. Requests whose build exists are marked EXECUTED; the others stay
+     * APPROVED with their expiry base moved to now (SPEC item 7 exception), so the approved-run
+     * timeout ends them.
+     */
+    public void rebaseApprovedRequestsWithoutSubmitting() {
+        recover(false);
+    }
+
+    private void recover(boolean submit) {
         Jenkins jenkins = Jenkins.getInstanceOrNull();
         if (jenkins == null) {
             return;
         }
-        Queue.withLock(() -> recoverUnderQueueLock(jenkins));
+        Queue.withLock(() -> recoverUnderQueueLock(jenkins, submit));
     }
 
-    private void recoverUnderQueueLock(Jenkins jenkins) {
-        Queue queue = jenkins.getQueue();
-        // Queue.load() renames queue.xml away after a successful restore, so an existing file
-        // means the core restore has not happened yet in this session.
-        java.io.File queueFile = new java.io.File(jenkins.getRootDir(), "queue.xml");
-        boolean loadedHere = queueFile.exists();
-        if (loadedHere) {
-            queue.load();
-        }
+    private static boolean recoverable(RunRequest request) {
+        return request.getStatus() == RequestStatus.APPROVED && request.getExecutedRunId() == null
+                && request.getQueueCancelledAt() == null;
+    }
+
+    private void recoverUnderQueueLock(Jenkins jenkins, boolean submit) {
         Set<String> queuedIds = queuedMarkerRequestIds(jenkins);
         Instant now = BatchClock.now();
         for (RunRequest snapshot : store.listOpenRunRequests()) {
@@ -1425,20 +1453,20 @@ public final class RunRequestService {
                 markExecuted(snapshot.getId(), job.getFullName() + "#" + existing.getNumber());
                 continue;
             }
-            boolean submit = false;
+            boolean resubmit = false;
             RunRequest request = null;
             List<ParameterValue> values = null;
             lock.lock();
             try {
                 request = loadCurrent(snapshot.getId());
-                if (request == null || request.getStatus() != RequestStatus.APPROVED
-                        || request.getExecutedRunId() != null || request.getQueueCancelledAt() != null) {
+                if (request == null || !recoverable(request)) {
                     continue;
                 }
                 // SPEC 7 exception: downtime does not count against approvedRunTimeoutMinutes.
                 request.setExpiryBase(now);
-                if (queuedIds.contains(request.getId())) {
-                    // The restored queue item will run it; just persist the new expiry base.
+                if (!submit || queuedIds.contains(request.getId())) {
+                    // A queue item carrying its marker will run it, or nothing may be submitted
+                    // now: just persist the new expiry base.
                     persist(request);
                 } else {
                     // Re-issue the consumption ticket for exactly one recovery submission.
@@ -1446,7 +1474,7 @@ public final class RunRequestService {
                     persist(request);
                     // The values the build receives (D-72), read for this submission only.
                     values = requireValues(request.getId());
-                    submit = true;
+                    resubmit = true;
                 }
             } catch (RuntimeException e) {
                 // One unreadable request must not stop the recovery of the others; it stays
@@ -1457,16 +1485,11 @@ public final class RunRequestService {
             } finally {
                 lock.unlock();
             }
-            if (submit) {
+            if (resubmit) {
                 LOGGER.info("Recovering approved run request " + request.getId()
                         + " for job " + request.getJobFullName());
                 submitApproved(request, values);
             }
-        }
-        if (loadedHere) {
-            // Re-save so the core Queue.init load() (running later in the same initializer
-            // band) restores exactly the state recovery left behind.
-            queue.save();
         }
     }
 
