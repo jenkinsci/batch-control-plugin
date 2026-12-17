@@ -1,0 +1,407 @@
+# Design: chat and webhook notifications for approvers
+
+Status: **proposal, awaiting the owner's decision.** Nothing here is implemented.
+It exists to be argued with before code is written.
+
+## 1. What was asked
+
+> When someone submits a request for review, the administrators should get a
+> message through Slack and the like. Not only Slack: other channels too.
+
+"Administrators" here means the people who decide requests: the global approver
+list and, for each request, the approvers the requester designated (D-04, D-37).
+
+## 2. What already exists, and the gap
+
+Most of the work is done. SPEC item 13 and D-36 already give us:
+
+- the extension point `ops.BatchControlNotifier`, which receives every request
+  event (`REQUEST_CREATED`, `APPROVERS_CHANGED`, `APPROVED`, `REJECTED`,
+  `EXPIRING`, `GRANT_EXPIRING`, and the D-54 end events `CANCELLED`, `EXPIRED`,
+  `INVALIDATED`) for run, change and activation requests;
+- `ops.Notification`, an immutable plain-text description of the request with
+  the intended recipients and a link built from the configured Jenkins URL only;
+- `ops.NotificationDispatcher`, which calls every notifier on one background
+  thread with a bounded queue, after the state change is persisted, so a
+  notifier can never fail or delay a request;
+- `ops.MailNotifier`, the shipped e-mail channel (Mailer, optional, off by
+  default).
+
+D-36 said "other channels can be contributed by other plugins". Nobody will
+write a Slack bridge for a new plugin, so that sentence leaves the feature
+unused. What is missing is not the event plumbing but two things:
+
+1. **Channels.** A way to deliver the existing events to Slack, Microsoft Teams,
+   Google Chat and arbitrary HTTP receivers.
+2. **Identity.** Mail resolves a Jenkins user to an address through Mailer. A chat
+   platform has its own user ids, and Jenkins has no standard mapping to them.
+
+The second problem is what splits this design into two stages.
+
+## 3. The decisions that shape it
+
+| # | Decision | Recommendation |
+|---|---|---|
+| 1 | Post to a shared channel, or message each approver personally? | **Stage 1: a shared channel per incoming webhook.** Stage 2: personal delivery (Slack bot DM, mentions). |
+| 2 | Which platforms in stage 1? | **Slack, Microsoft Teams, Google Chat, and a generic signed JSON webhook.** The generic one covers everything else through a relay. |
+| 3 | Build the HTTP delivery ourselves, or depend on the Slack plugin and its relatives? | **Ourselves**, one small HTTP poster through Jenkins' proxy configuration. |
+| 4 | Where does the webhook URL live? | **A Jenkins credential (Secret text)** referenced by id. The URL is the secret. |
+| 5 | Who may configure channels? | **`Overall/Administer` only**, although the rest of the Batch Control page needs only `BatchControl/Manage`. |
+| 6 | What does a channel message contain? | Job or scope, requester, designated approvers, the decider, a link. **The reason only when the channel opts in.** |
+| 7 | Approve and reject buttons in the chat? | **No.** The message links to the Jenkins decision page. |
+
+The reasons follow.
+
+## 4. Delivery model
+
+### Stage 1 — channel webhooks
+
+Every platform in scope offers an *incoming webhook*: a secret URL that posts
+into one channel. Setting one up takes the administrator a minute, needs no
+bot, no OAuth app and no user lookup, and works the same on all four targets.
+The approvers of a team usually share a channel already, so "a message in the
+approvers' channel" is what most installations want first.
+
+A channel receives each subscribed event **once**, whoever the event's
+recipients are. The message names the designated approvers in plain text
+(`Approvers: alice, bob`) rather than mentioning them, because a webhook
+cannot resolve a Jenkins user to a chat user (section 2, point 2).
+
+Several channels may be configured, each with an optional **folder filter**,
+so the payments team's requests go to the payments channel and nothing else
+does. The filter matches the request's subject (job full name, or the change
+request's scope) when it equals the folder or starts with `folder/`.
+
+### Stage 2 — personal delivery (later, separate decision)
+
+- **Slack app mode**: a bot token (Secret text credential) instead of a
+  webhook. The approver's Mailer e-mail address is resolved with
+  `users.lookupByEmail`, the message goes to them as a DM or mentions them in
+  the channel, and the bot can update its own message when the request is
+  decided (`chat.update`: "Approved by bob"), which a webhook cannot.
+- **Teams mentions**: an Adaptive Card can mention a user by UPN, which is the
+  e-mail address in most tenants; no lookup needed.
+- More formatters on demand: Mattermost, Discord, and the Korean workplace
+  messengers with incoming webhooks (JANDI, Dooray!).
+
+Stage 2 is kept out of the first slice because it adds an outbound API with
+scopes, rate limits and an identity mapping that can be wrong, and each of
+those needs its own review. Stage 1 is useful without it.
+
+## 5. Configuration
+
+A new section **Chat and webhook notifications** on the Batch Control
+configuration page, holding a list of channels. Each channel type is a
+`Describable` with its own descriptor, so the list is a standard hetero list
+and JCasC works without extra code.
+
+| Field | Meaning | Default |
+|---|---|---|
+| `name` | Label used in logs, the test result and the failure monitor | required |
+| `credentialsId` | Secret text credential holding the webhook URL | required |
+| `folder` | Only requests under this folder (full name); empty = all | empty |
+| `events` | Subscribed `NotificationEvent`s | all except `GRANT_EXPIRING` |
+| `includeReason` | Put the request's reason text in the message | `false` |
+| `signingCredentialsId` | Generic webhook only: Secret text for the HMAC signature | empty (unsigned) |
+
+JCasC:
+
+```yaml
+unclassified:
+  batchControl:
+    notificationChannels:
+      - slack:
+          name: "ops-approvals"
+          credentialsId: "slack-ops-approvals-webhook"
+          folder: "payments"
+      - genericWebhook:
+          name: "approval-system"
+          credentialsId: "approval-system-url"
+          signingCredentialsId: "approval-system-hmac"
+          includeReason: true
+```
+
+**Upgrade changes nothing (D-12):** the list is empty by default, and an empty
+list sends nothing and opens no connection. There is no separate on/off switch;
+deleting the last channel is turning it off.
+
+**Why a credential and not a `Secret` field.** The webhook URL *is* the
+credential: anyone who has it can post into the channel as Jenkins. Keeping it
+in the credentials store puts it where administrators already rotate and audit
+secrets, keeps it out of Batch Control's own `config.xml`, and keeps it out of
+the D-52 `CONFIG_CHANGE` record by construction (the record names the
+credential id, never the value). It adds `credentials` and `plain-credentials`
+as dependencies; both arrive with Jenkins' suggested plugins (Credentials
+Binding depends on them), so most installations already have them.
+
+**Why `Overall/Administer` and not `BatchControl/Manage`.** The configuration
+page needs only `BatchControl/Manage` (SPEC item 1, D-52), which an organisation may give to
+someone who is not a Jenkins administrator. Letting that person pick a system
+credential and choose where it is sent would let them use any Secret text on
+the instance as a delivery target. So:
+
+- the channel list is shown read-only to a Manage holder without Administer, and
+  a save by them keeps the stored list unchanged;
+- `doFillCredentialsIdItems` checks `Overall/Administer` and lists only
+  Secret text credentials of the system (global) store;
+- the **Send test message** button is `@RequirePOST`, checks
+  `Overall/Administer` first, sends a fixed sample message (no real request
+  data), and reports only the HTTP status, never the response body, so the
+  button cannot be used to read internal HTTP endpoints.
+
+## 6. Events and content
+
+A channel subscribes to events, not to recipients. The default subscription is
+every event except `GRANT_EXPIRING`, which is a personal reminder to one window
+holder and says nothing an approvers' channel needs.
+
+`APPROVED`, `REJECTED` and the end events go to the requester by mail, but in a
+shared channel they do a second job: under D-37 any one designated approver
+decides and the first decision wins, so "approved by bob" in the channel stops
+the other approvers from opening a request that is already decided.
+
+Message content:
+
+| Always | Only when `includeReason` |
+|---|---|
+| Event title, request kind and id (and `ACTIVATE`/`HOLD`) | The reason text |
+| Job full name, or change request scope | The detail lines (change request actions, duration, name restriction; "Why it ended") |
+| Requester, designated approvers, decider/canceller when there is one | |
+| The D-38a notices (requester lacks Build, item moved) | |
+| A link to the request page, when a Jenkins URL is configured | |
+
+**Why the reason is opt-in.** A Jenkins page and a Jenkins mail reach only
+people the plugin chose. A channel's membership is not governed by Jenkins
+permissions at all: anyone in the channel reads the message. The reason is
+free text written for the approver, and it may carry ticket numbers, customer
+names or data that was never meant for a wider audience. The job name is
+shown regardless, because a message without it cannot be triaged; this is
+stated in `docs/LIMITATIONS.md` together with the advice to use a private
+channel and the folder filter.
+
+The `GRANT_EXPIRING` naming rule of D-75 (a moved item is named only if its
+holder may read it) is unaffected: a channel receives the same `Notification`
+the dispatcher already built, with the name already chosen.
+
+### Additions to `Notification`
+
+Two read-only getters, added in a source- and binary-compatible way:
+
+- `getApprovers()`: the designated approver set, for every event (today only
+  `REQUEST_CREATED`/`APPROVERS_CHANGED` carry it, as the recipients);
+- `getActor()`: the user who caused the event (decider, canceller), or `null`
+  for events nobody caused (expiry, invalidation).
+
+User ids are rendered as the user's display name when the user exists. A
+display name is user-controlled text, like the reason, and goes through the
+same neutralisation (section 7).
+
+## 7. Formats, and neutralising markup in user text
+
+Every value in a `Notification` is plain text, and much of it is written by
+users: the reason, the job name, the requester's display name. Every chat
+platform interprets some markup in message text, including channel-wide pings
+(`<!channel>` in Slack, `@everyone` in Discord) and links that can pose as the
+Jenkins link. Each format therefore puts user text only into fields the
+platform does not parse, and escapes where it must.
+
+| Channel | Payload | Where user text goes | What stops injection |
+|---|---|---|---|
+| Slack | Block Kit (`header`, `section` with `fields`, a context line) plus a top-level `text` fallback for notifications | `plain_text` objects only | `plain_text` is never parsed for mentions or links; the fallback `text` escapes `&`, `<`, `>`; the link is a `mrkdwn` `<url\|Open request>` built from the configured Jenkins URL and a fixed label |
+| Microsoft Teams | Adaptive Card 1.4 in a `message` attachment, for the Workflows "post to a channel when a webhook request is received" trigger | `RichTextBlock` → `TextRun` | `TextRun` is not parsed as Markdown; no `<at>` entities are sent, so no mention can form; the link is `Action.OpenUrl` |
+| Google Chat | `cardsV2` with a header and `decoratedText` widgets | widget `text` | Card text accepts an HTML subset, so `&`, `<`, `>`, `"` are HTML-escaped; no top-level `text` (where `<users/all>` would ping); the link is an `openLink` button |
+| Generic webhook | Fixed JSON document, schema version `1` | JSON string values | The receiver gets data, not markup; JSON encoding by the library, never by string concatenation |
+
+Lengths are capped to each platform's limits (Slack header 150 characters,
+fields 2,000, section 3,000), with a visible `…` so a truncated reason is never
+mistaken for the whole. Line breaks inside one-line fields are folded, as the
+mail does.
+
+Generic webhook document:
+
+```json
+{
+  "schema": 1,
+  "deliveryId": "6f0c…",
+  "event": "REQUEST_CREATED",
+  "title": "New request awaiting your decision",
+  "kind": "RUN",
+  "action": null,
+  "requestId": "20261217-101500-a1b2c3",
+  "subject": "payments/nightly-settlement",
+  "requester": "alice",
+  "approvers": ["bob", "carol"],
+  "actor": null,
+  "notices": [],
+  "url": "https://jenkins.example.com/batch-control/requests/20261217-101500-a1b2c3/",
+  "sentAt": "2026-12-17T01:15:00Z",
+  "reason": "…",
+  "details": ["…"]
+}
+```
+
+`reason` and `details` are present only with `includeReason`. Headers:
+`X-Batch-Control-Event`, `X-Batch-Control-Delivery` (the `deliveryId`, the
+same on a retry so the receiver can drop duplicates), and, when a signing
+credential is set, `X-Batch-Control-Timestamp` and
+`X-Batch-Control-Signature: sha256=<hex HMAC-SHA256 of "<timestamp>.<body>">`.
+Signing the timestamp lets a receiver refuse a replayed delivery.
+
+The fixed schema is deliberate: no user-defined templates (section 10).
+
+## 8. Delivery mechanics
+
+- **Its own thread.** One `ChannelNotifier` extension registers with the
+  existing dispatcher and only enqueues; the posts run on a second
+  single-thread executor with a bounded queue (1,000, overflow dropped and
+  logged, as D-36 does). A dead webhook endpoint therefore never delays the
+  e-mail, and one thread keeps each channel's messages in order. Shut down by a
+  `@Terminator`, like the dispatcher.
+- **HTTP.** Java's `HttpClient` from `ProxyConfiguration.newHttpClientBuilder()`,
+  so the Jenkins proxy and its no-proxy hosts apply. Connect timeout 5 s,
+  request timeout 10 s. Redirects are **not** followed (a 3xx is a failure).
+  The response body is discarded unread.
+- **Scheme.** Slack, Teams and Google Chat channels require `https://`. The
+  generic webhook also accepts `http://`, for receivers on an internal network.
+- **Retries.** Up to two retries, after 2 s and 10 s, on a connection failure,
+  a timeout, HTTP 429 (honouring `Retry-After`, capped at 30 s) or 5xx. No
+  retry on any other 4xx: the webhook is gone or the payload is wrong, and
+  repeating it helps nobody.
+- **The URL is never logged.** It is the credential. Log lines name the
+  channel, the event, the request id and the HTTP status; an exception is
+  logged by class and a message from which the URL is removed (some
+  `java.net` exceptions put the URI in their message).
+- **Failures are visible.** An `AdministrativeMonitor` shows "Batch Control
+  could not deliver to channel *name* since *time* (HTTP 404)" after three
+  consecutive failed deliveries to a channel, and clears on the next success.
+  The state is in memory only; a restart clears it. Without this, a revoked
+  webhook silently stops approvers from hearing about requests, which is the
+  failure this feature exists to prevent.
+- **A credential that no longer exists** or has the wrong type counts as a
+  failed delivery and feeds the same monitor.
+- **Not an audit record.** Deliveries are not written to the change log, as
+  mails are not.
+
+## 9. Points for the security review
+
+1. Configuration and test button: `Overall/Administer`, `@RequirePOST` on the
+   test, permission check first (CLAUDE.md, HOSTING-CHECKLIST B).
+2. Credential listing restricted to Administer and to Secret text in the system
+   store; resolution at delivery time by id in the system context, with the
+   reason for `ACL.SYSTEM2` in a comment (the delivery thread has no user).
+3. No URL, token or HMAC secret in logs, in `CONFIG_CHANGE` records, in the
+   test result or in exceptions shown to the user.
+4. Every user-controlled value placed only in non-parsed fields, or escaped for
+   that platform; one injection test per platform with the reason
+   `<!channel> @everyone <users/all> <at>x</at> [link](https://evil) *bold*`
+   and a display name containing the same.
+5. No response body reflected anywhere (SSRF read).
+6. No redirects followed.
+7. A Manage-only save cannot change, add or remove a channel.
+
+## 10. Rejected alternatives
+
+- **Optional dependency on the Slack plugin (and Office 365 Connector for
+  Teams).** Reuses a configuration the administrator may already have. Rejected:
+  the Slack plugin's Java classes are not a stable public API (its contract is
+  the `slackSend` step), it covers one platform, and the Teams counterpart is
+  built around the Office 365 connectors Microsoft is retiring in favour of
+  Workflows webhooks. Two optional integrations would also double the class
+  loading paths to guard. A thin bridge can still be added later if users ask.
+- **Approve and reject buttons in the chat message.** Tempting, and the most
+  common follow-up request. Rejected for now: it needs an inbound endpoint that
+  verifies each platform's request signatures, maps a chat user to a Jenkins
+  user, and then makes a decision as that user without a Jenkins session,
+  crumb or login. D-04's guarantee (the approver is checked against the list
+  and holds `Approve` *at decision time*, under their own Jenkins identity)
+  would rest on the mapping instead. The link to the decision page costs the
+  approver one click and keeps every check where it is.
+- **User-defined message templates** (Groovy, Token Macro, or `${…}`
+  placeholders). Rejected: a template is code or markup written by a
+  configuring user, and every template language reopens the escaping problem
+  of section 7 per installation. The fixed formats are reviewed once.
+- **Delivering on the dispatcher thread.** Simpler, but one hung endpoint
+  would hold up every e-mail for up to the timeout times the retries, per
+  event. A second thread costs a few lines.
+- **A `Secret` field for the URL.** Works and needs no dependency, but puts a
+  secret into Batch Control's own configuration and its change record path,
+  outside the store administrators rotate. Kept as the fallback if the owner
+  does not want the dependency.
+- **Reason included by default.** Rejected for the reason in section 6.
+
+## 11. Draft decision and SPEC text (for the owner to adopt or edit)
+
+**D-88 | Approvers are notified in chat through channel webhooks (owner
+decision, YYYY-MM-DD; extends D-36)** | The design in
+`docs/DESIGN-CHAT-NOTIFICATIONS.md` (stage 1) is adopted. The plugin ships
+channel notifiers for Slack, Microsoft Teams, Google Chat and a signed generic
+JSON webhook, configured by an administrator as a list of channels, each with a
+Secret text credential holding the webhook URL, an optional folder filter, an
+event subscription and an opt-in for the reason text. Personal delivery (bot
+DMs, mentions) is stage 2 and a separate decision. | Depend on the Slack and
+Office 365 Connector plugins: rejected, no stable API and one platform each.
+Approve/reject from chat: rejected, the decision must stay under the
+approver's Jenkins identity (D-04). User templates: rejected, per-installation
+escaping.
+
+SPEC item 13, new acceptance criteria:
+
+- Acceptance: the shipped channel notifiers post request events to incoming
+  webhooks of Slack, Microsoft Teams (Workflows) and Google Chat, and to a
+  generic JSON webhook with schema version 1. Channels are configured on the
+  Batch Control page as a list; each has a name, a Secret text credential
+  holding the URL, an optional folder filter, the subscribed events (default
+  all but `GRANT_EXPIRING`) and `includeReason` (default false). The list is
+  empty by default and an empty list opens no connection, so an upgrade
+  changes nothing. (D-88)
+- Acceptance: only `Overall/Administer` can add, change or remove a channel or
+  list credentials for it; a save by a `BatchControl/Manage` holder without
+  Administer leaves the list unchanged. The test button requires POST and
+  Administer, sends a fixed sample, and shows only the HTTP status. (D-88)
+- Acceptance: a channel receives each subscribed event once, whatever its
+  recipients, when the request's job or scope is the filter folder or below it.
+  The message names the job or scope, the requester, the designated approvers,
+  the decider or canceller, the D-38a notices and the link; the reason and
+  details only with `includeReason`. (D-88)
+- Acceptance: user-controlled text (reason, item names, display names) cannot
+  produce a mention, a link or formatting in any channel's rendering. (D-88)
+- Acceptance: delivery runs on its own bounded background thread, never delays
+  the request or the e-mail, follows no redirect, uses the Jenkins proxy,
+  retries at most twice on connection failure, 429 or 5xx, and never logs or
+  records the webhook URL or signing secret. After three consecutive failures
+  a channel is shown on an administrative monitor until it succeeds. (D-88)
+
+## 12. Work plan, once adopted
+
+Following `slice-workflow`; one slice, owners per CLAUDE.md.
+
+1. **Owner**: D-88 into `docs/DECISIONS.md`, the criteria into SPEC item 13,
+   the package additions into `docs/ARCHITECTURE.md` (all in `ops/` and
+   `config/`, no new package).
+2. **test-author**: TEST-MATRIX rows and failing tests. The receiver is a JDK
+   `com.sun.net.httpserver.HttpServer` in the test, capturing method, headers
+   and body. Guards: empty list → zero connections; Manage-only save keeps the
+   list; injection strings per platform; URL absent from the log and the change
+   record; a receiver that sleeps past the timeout does not delay a mail; the
+   HMAC verifies; 404 three times → monitor shown, success → cleared.
+3. **core-dev**: `ops.ChannelNotifier`, `ops.NotificationChannel` and the four
+   channel types with their descriptors, `ops.WebhookPoster`,
+   `ops.ChannelFailureMonitor`, the two `Notification` getters, and the field
+   in `BatchControlGlobalConfiguration` including the D-52 description.
+4. **ui-dev**: the configuration section (hetero list, read-only for Manage),
+   the test button, help files.
+5. **release-manager**: `credentials` and `plain-credentials` in `pom.xml`;
+   README, USER-GUIDE (a setup page per platform), LIMITATIONS (channel
+   audience and job names).
+6. **security-reviewer**: the section 9 list.
+7. **e2e-tester**: a mock receiver in the e2e stack for the automated pass;
+   one manual pass against real Slack, Teams and Google Chat workspaces with
+   screenshots into `docs/images/`, since CI cannot hold those webhooks.
+
+## 13. Left for later
+
+- Stage 2 (section 4).
+- An `INCIDENT_OPENED` event: SPEC item 13 also lists "an error occurred", and
+  an operations channel is where that belongs. It is a new event with its own
+  recipients rule, so it is a separate decision.
+- A per-channel "mute until" for maintenance windows.
