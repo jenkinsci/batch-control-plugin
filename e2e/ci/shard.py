@@ -544,6 +544,50 @@ UNITS = [
     Unit("r29-restart", 2.0, [("r29-restart", py("r29/restart.py"))], last=True, group="core windows and runs",
          doc="e2e-29: a window that expired while Jenkins was stopped is refused at the first check after the start and "
              "listed as expired; a window still running keeps conferring; stops and starts Jenkins (last)"),
+    # e2e-30 (coverage-gap audit of main a05f81ef, docs/reports/e2e-21.md): the behaviour a user can reach that the JaCoCo
+    # record of CI run 49552613172 showed no scenario executing. Every group already had its `last` unit and was at 19.4
+    # to 22.0 minutes, so the units form a ninth group, with r30-restart (a graceful restart, then two SIGKILLs) as its
+    # `last` unit; the workflow builds its matrix from `shard.py matrix`, so the new job needs no workflow change. Each
+    # driver arranges its own items (r30-*) and accounts and puts back what it changes globally. Weights: the step times
+    # of one local run of the group on a fresh stack (2026-12-18, MacBook, Docker Desktop: 35, 43, 33, 83, 6, 42 + 158 s)
+    # doubled for the runner, crash.py's 75 s of downtime not doubled, until a CI run calibrates them.
+    Unit("r30-retention", 1.2, [("r30-retention", py("r30/retention.py"))], group="recovery and gap checks",
+         doc="e2e-30 SPEC 12/4: retentionMonths saved on the configuration page; the daily retention work deletes exactly "
+             "the month buckets (runs, changes, incidents, diff patches) and the closed requests, ended windows and closed "
+             "activation requests older than the kept months, and keeps the kept months, a window whose item is still "
+             "changed under it (D-58a (5)) and its request; one RETENTION record per deleted month and one for the "
+             "entities; the screens and CSV of the deleted month are empty, the kept ones unchanged; a second pass deletes "
+             "nothing; requests keep working"),
+    Unit("r30-guard", 1.5, [("r30-guard", py("r30/guard.py"))], group="recovery and gap checks",
+         doc="e2e-30 SPEC 2 D-58a (2), D-58: on an item guarded by a permission window, a widening of its authorization by "
+             "someone else (a native Configure holder over HTTP, a Pipeline build's properties step) is undone and "
+             "recorded as GRANT_VIOLATION, the HTTP saver gets the D-48 403 and the build's log the notice; a widening of "
+             "a property the item already has is narrowed back to it; an administrator's HTTP save stands; guarding "
+             "follows a folder rename (T-GAP-320)"),
+    Unit("r30-moves", 1.1, [("r30-moves", py("r30/moves.py"))], group="recovery and gap checks",
+         doc="e2e-30 SPEC 8 D-59, D-40, D-40a: a move resting on a DELETE window and a CREATE window is allowed only "
+             "for a name the CREATE window's restriction admits (refusals name what is missing and are recorded); "
+             "create-job and copy-job through the CLI under a restricted CREATE window; a restriction regex that would "
+             "backtrack for long is cut off and refuses"),
+    Unit("r30-surfaces", 2.8, [("r30-surfaces", py("r30/surfaces.py"))], group="recovery and gap checks",
+         doc="e2e-30: PUT/DELETE/PATCH on the record pages answer 405 and change nothing (SPEC 4 append-only); the old "
+             "grants prefill link leads to the prefilled form (D-66); a run with 20 parameters is listed with all of "
+             "them (security-11 fast reader); two jobs whose long names share the stored file-name prefix keep their own "
+             "activation and configuration history (D-43); a Pipeline properties step sets the job's approvers and "
+             "upstream allow list; a person's naginator Retry of an approval-required run is refused and recorded (D-51)"),
+    Unit("r30-role-form", 0.3, [("r30-role-form", py("r30/role_form.py"))], group="recovery and gap checks",
+         doc="e2e-30 SPEC 2 D-35a: Batch Control: Role-Based Strategy chosen and saved on Configure Global Security "
+             "installs the Batch Control variant (an admin role for the saver), a second save keeps it and its roles; "
+             "the strategy before is put back at the end"),
+    Unit("r30-restart", 5.4, [("r30-restart", py("r30/restart.py")), ("r30-crash", py("r30/crash.py"))], last=True,
+         group="recovery and gap checks",
+         doc="e2e-30: graceful restart: a person's refused re-runs beyond 20 in 10 minutes get one summary record and a "
+             "closing count at shutdown, a repeat within a minute is merged (D-51a); runs replayed under a window are "
+             "listed under the renamed job before and after the restart, merged with a replay made before any page read "
+             "the index, and stay refused to the requester (D-58c, S-31-03). SIGKILL right after an approval (SPEC 4, 7): the approved run is queued once by the recovery, "
+             "its timeout counted from the recovery, and runs once; an approved run whose queue item was cancelled "
+             "before the kill is not submitted again and expires (D-72b (7)); a kill around a build's start never runs "
+             "it twice. Stops and kills Jenkins (last)"),
 ]
 BY_NAME = {u.name: u for u in UNITS}
 ORDER = {u.name: i for i, u in enumerate(UNITS)}
@@ -583,6 +627,8 @@ GROUPS = [
         "r19-gate", "r22-scripted-build", "r19-plugins", "r19-triggers", "r19-lifecycle", "r18-final"]),
     # e2e-29 (2026-11-26): the core-flow gap checks; their units name this group (group=), r29-restart is its `last`
     ("core windows and runs", []),
+    # e2e-30 (2026-12-17): the coverage-gap units; their units name this group (group=), r30-restart is its `last`
+    ("recovery and gap checks", []),
 ]
 # A unit may name its group in UNITS (Unit(..., group=<label>)) instead of being listed above: it joins the end of that
 # group's list here, before anything reads GROUPS (a label that is no group's leaves the unit in no group, which `check`
