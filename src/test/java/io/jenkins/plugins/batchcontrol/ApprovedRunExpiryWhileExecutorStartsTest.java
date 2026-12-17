@@ -76,7 +76,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * not submitted to the queue) and item 4 / the 4절 state machine ({@code APPROVED -> EXECUTED}: a
  * run that starts is recorded as EXECUTED and linked to its request) under one timing: the expiry
  * work runs while an executor is starting the run of a request whose timeout passed while it waited
- * in the queue. Matrix row T-07-19, note 384 (issue #204).
+ * in the queue. Matrix row T-07-19, note 385 (issue #204).
  *
  * <p>Core 2.568.3 starts a queue item in two steps ({@code hudson.model.Executor#run}). Under the
  * queue lock the item leaves the queue and the build is created; after the lock the executor asks

@@ -62,7 +62,7 @@ DiscoverOnlyRequestScreenTest ExpiryAndCancelTest MissedInvalidationGapTest
 QueuedApprovedRunExpiryTest
 DecidedRequest*Test
 MultiApproverTest PendingCountTest QueueBlockTest RunControlUsabilityTest
-DeprecatedUserCauseTest
+DeprecatedUserCauseTest UpstreamEntryPointTest
 DecisionAreaTest
 RejectConfirmationTest
 OwnerScenario*Test

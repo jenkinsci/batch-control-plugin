@@ -19,7 +19,7 @@ import org.jvnet.hudson.reactor.Milestone;
  * Holds the executor that starts one restored queue item inside core's start of a build, after
  * the build exists and before the item's actions are copied onto it, while Jenkins completes its
  * startup (matrix note 383, issue #203), or, armed by {@link #armUntilReleased}, holds the executor
- * that starts one queue item there until the test releases it (matrix note 384, issue #204).
+ * that starts one queue item there until the test releases it (matrix note 385, issue #204).
  *
  * <p>Core 2.568.3's {@code hudson.model.Executor#run} starts a queue item in two steps. Under the
  * queue lock ({@code Queue.callWithLock}) it removes the item from the pending list

@@ -32,6 +32,16 @@
 - Waiting on the human:
   - the decision on #206;
   - the decision on that proposal (an ARCHITECTURE §2 change).
+
+## 2026-12-17 — Upstream jobs are entry points: tests and docs (community question)
+- Asked on community.jenkins.io (topic 37730, post #2): is a person's run of an unprotected upstream Pipeline that calls a protected job told apart from the same upstream's timer run, including multi-hop chains? Measured: no. The gate judges the submission's own cause (D-47) and only the job directly above (D-16), plus activation (D-46); `getUpstreamCauses()` is not read. Existing behaviour, now pinned and documented; no code change.
+- Delegated:
+  - test-author ← an 8-scenario experiment, then T-06-115..118 (note 384): one and two hops started by a person or a timer, the allow list judging only the job directly above, an approval-required entry point. Each test first proves the gate refuses the person's own submission of the protected job. No red run: the rows pin existing behaviour.
+  - release-manager ← USER-GUIDE "Upstream jobs are entry points", LIMITATIONS item 58 (with the audit gap), `UpstreamEntryPointTest` in the `run approval and mail` shard.
+  - ui-dev ← one sentence each in the `blockUpstream` and `allowedUpstreamJobs` help.
+- Results: `UpstreamEntryPointTest` 4 of 4 green locally (86 s); shard check OK (374 classes). The full suite is left to CI.
+- Waiting: none. Possible follow-up, not started: record the upstream build and the person at the root of the chain on the run record (today an upstream run has cause `UPSTREAM` and no user); that changes the history format and needs a SPEC decision.
+- Found, not changed: LIMITATIONS has two items numbered 51 (the stored-values item and the CSV BOM item).
 - Open requests: none.
 
 ## 2026-12-15 — #200: a recovered approval runs once, whatever order the queue restore takes
