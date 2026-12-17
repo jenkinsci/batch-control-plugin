@@ -520,6 +520,32 @@ from scripts.
     Their runs are still recorded. They are *not* exempt from activation: it is
     carried by their computed folder (item 39).
 
+<!-- Item 59 was added after 58 and sits here by topic. The comment ends the list so that it renders as 59, not 15. -->
+
+59. **On the first start after upgrading, a job that holds more than one
+    Batch Control property keeps only the newest.** Before issue #205 was
+    fixed, a Pipeline `properties([batchControl(...)])` step added a second
+    copy to a job that already had the property (every job created while run
+    control is on has one). The configure page showed the step's copy, while
+    the older copy stayed in force until the job's next build. The step now
+    replaces the property as a configure-page save does
+    ([user guide](USER-GUIDE.md#4-configure-jobs)), and on the first start
+    after upgrading each job that still holds more than one copy keeps only
+    the newest: the one its configure page showed, and the one its next build
+    would have applied anyway. Each such job gets one INFO line in the
+    controller log from
+    `io.jenkins.plugins.batchcontrol.listener.NewestJobPropertyListener`
+    naming the job and, while either control is on, one `CONFIGURE` record by
+    SYSTEM whose diff shows the settings that were dropped. A job with one
+    copy is not touched.
+
+    This can relax a job whose older, enforced copy was stricter than the
+    shown one: for example, a job still locked as created (item 13) whose
+    step had cleared `approvalRequired` no longer needs a run request for a
+    person's Build. If you used the `properties` step to set Batch Control,
+    look at those `CONFIGURE` records by SYSTEM on **Change Records** after
+    upgrading.
+
 ## Secrets
 
 15. **Console-log masking has a detection limit.** When an incident's log tail is
