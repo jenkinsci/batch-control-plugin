@@ -1094,7 +1094,7 @@ A chat channel's membership is not governed by Jenkins permissions. Every
 message names the job or scope, the requester and the approvers, and the reason
 too when the channel includes it. Post to a private channel, and use the folder
 filter so that a team's channel receives only that team's jobs
-([Limitations](LIMITATIONS.md#chat-and-webhook-notifications) item 58).
+([Limitations](LIMITATIONS.md#chat-and-webhook-notifications) item 59).
 
 ### Out of scope by design
 
