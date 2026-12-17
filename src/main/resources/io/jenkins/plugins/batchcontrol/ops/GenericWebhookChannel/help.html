@@ -8,7 +8,8 @@
     <code>subject</code> (the job or scope), <code>requester</code>, <code>approvers</code>,
     <code>actor</code>, <code>notices</code>, <code>url</code> and <code>sentAt</code>. The fields
     <code>reason</code> and <code>details</code> are added only when the reason is included. User
-    names are user ids.
+    names are user ids. Values are sent as they are, without the invisible characters that the chat
+    channels insert to stop links.
   </p>
   <p>
     Every request carries the headers <code>X-Batch-Control-Event</code> and
@@ -21,7 +22,9 @@
   </p>
   <p>
     <b>Send test message</b> posts a fixed sample (event <code>TEST</code>, request id
-    <code>TEST</code>, title "Test message from Batch Control") and shows only the HTTP status the
-    receiver answered, never its response.
+    <code>TEST</code>, title "Test message from Batch Control", requester
+    <code>sample-requester</code>, approvers <code>["sample-approver"]</code>), signed when a
+    signing credential is chosen. It shows the HTTP status the receiver answered, or why the
+    message could not be sent; never the URL or the response.
   </p>
 </div>

@@ -9,8 +9,8 @@
     <b>Manage Jenkins &gt; System</b>.
   </p>
   <p>
-    Each channel's webhook URL is kept in a Secret text credential. Anyone who has the URL can post
-    into the channel, so treat it like a password.
+    Each channel's webhook URL is kept in a Secret text credential with scope <b>System</b>. Anyone
+    who has the URL can post into the channel, so treat it like a password.
   </p>
   <p>
     Everyone in the chat channel reads the messages, whatever their Jenkins permissions. Messages
@@ -19,9 +19,23 @@
     channel's <b>Include the request's reason and details</b> is on.
   </p>
   <p>
+    In Slack, Teams and Google Chat, text that users write (job names, display names, the reason)
+    gets an invisible character inserted into anything that looks like a web address, a domain or
+    an e-mail address (for example <code>https://example.com/x</code>, <code>example.com</code> or
+    <code>name@example.com</code>), so that it cannot turn into a link. As a result, such text does
+    not paste back exactly from the message. The Jenkins link of the message is not changed. The
+    generic webhook sends the raw values.
+  </p>
+  <p>
     <b>Send test message</b> on a channel posts a fixed sample ("Test message from Batch Control",
-    request id TEST, no real request data) through the chosen credential and shows only the HTTP
-    status it got back.
+    request id TEST, no real request data) through the chosen credential. The sample shows the
+    requester <code>sample-requester</code> and the approver <code>sample-approver</code> literally;
+    they are not looked up as Jenkins users. The result is the HTTP status the receiver answered or,
+    when the message could not be sent, a fixed failure kind: <code>connection failed</code>,
+    <code>timed out</code>, <code>credential not found</code>,
+    <code>not a Secret text credential</code>, <code>unsupported URL</code> or
+    <code>empty credential</code>, with the chosen credential id for a credential problem. It never
+    shows the URL or the response.
   </p>
   <p>
     Messages are sent in the background and never delay a request or the e-mail. When the last
