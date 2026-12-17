@@ -1,0 +1,23 @@
+<div>
+  Posts request events to a Microsoft Teams channel through a Workflows webhook, as an Adaptive
+  Card.
+  <p>
+    To get the webhook URL, open the channel's <b>Workflows</b> in Teams and create a flow from the
+    template <b>Post to a channel when a webhook request is received</b>, choosing the team and
+    channel. Store the URL the flow shows at the end as a Secret text credential. The old Office 365
+    connector webhooks are not supported.
+  </p>
+  <p>
+    Teams answers HTTP 202 as soon as it accepts a message, before the card is posted. If the card
+    is then rejected, the error appears only in the flow's run history in Workflows, not in Jenkins.
+    Check the run history when a test reports 202 but nothing appears in the channel.
+  </p>
+  <p>
+    Text that users write (job names, display names, the reason) is posted as plain text and cannot
+    mention anyone. Approving and rejecting happen in Jenkins; the card only links there.
+  </p>
+  <p>
+    <b>Send test message</b> posts a fixed sample ("Test message from Batch Control", request id
+    TEST) and shows only the HTTP status Teams answered.
+  </p>
+</div>

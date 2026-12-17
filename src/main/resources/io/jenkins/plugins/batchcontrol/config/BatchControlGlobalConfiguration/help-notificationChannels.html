@@ -1,0 +1,36 @@
+<div>
+  Post request events (a new request, approved, rejected, expiring and so on) to chat channels and
+  webhooks: Slack, Microsoft Teams (Workflows), Google Chat, or a generic JSON webhook for your own
+  receiver. The list is empty by default; with no channel nothing is sent and no connection is
+  opened.
+  <p>
+    A message only announces the request and links to it. Approving and rejecting always happen in
+    Jenkins, on the request's page. The link is included only when a Jenkins URL is set under
+    <b>Manage Jenkins &gt; System</b>.
+  </p>
+  <p>
+    Each channel's webhook URL is kept in a Secret text credential. Anyone who has the URL can post
+    into the channel, so treat it like a password.
+  </p>
+  <p>
+    Everyone in the chat channel reads the messages, whatever their Jenkins permissions. Messages
+    name the job or scope, the requester and the approvers. Use a private channel, and a folder
+    filter to keep other teams' jobs out of it. The reason a requester typed is left out unless the
+    channel's <b>Include the request's reason and details</b> is on.
+  </p>
+  <p>
+    <b>Send test message</b> on a channel posts a fixed sample ("Test message from Batch Control",
+    request id TEST, no real request data) through the chosen credential and shows only the HTTP
+    status it got back.
+  </p>
+  <p>
+    Messages are sent in the background and never delay a request or the e-mail. When the last
+    three deliveries to a channel failed, the channel is listed on <b>Manage Jenkins</b> until a
+    message to it is delivered again.
+  </p>
+  <p>
+    Only a Jenkins administrator (Overall/Administer) can add, change or remove channels. A user who
+    may open this page with Batch Control/Manage alone sees the list read-only, and saving the page
+    leaves the channels unchanged.
+  </p>
+</div>

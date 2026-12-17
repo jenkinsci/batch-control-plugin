@@ -1,0 +1,27 @@
+<div>
+  Posts each request event as a JSON document to a URL of your choice, for example a relay to
+  another chat tool or a ticket system.
+  <p>
+    The document has a fixed layout, <code>"schema": 1</code>, with the fields
+    <code>deliveryId</code>, <code>event</code> (such as <code>REQUEST_CREATED</code>),
+    <code>title</code>, <code>kind</code>, <code>action</code>, <code>requestId</code>,
+    <code>subject</code> (the job or scope), <code>requester</code>, <code>approvers</code>,
+    <code>actor</code>, <code>notices</code>, <code>url</code> and <code>sentAt</code>. The fields
+    <code>reason</code> and <code>details</code> are added only when the reason is included. User
+    names are user ids.
+  </p>
+  <p>
+    Every request carries the headers <code>X-Batch-Control-Event</code> and
+    <code>X-Batch-Control-Delivery</code> (the <code>deliveryId</code>, the same on a retry, so the
+    receiver can drop duplicates). Any 2xx answer counts as delivered. A connection failure, HTTP 429
+    or 5xx is retried at most twice; other answers are not retried.
+  </p>
+  <p>
+    Approving and rejecting happen in Jenkins; the document only links there.
+  </p>
+  <p>
+    <b>Send test message</b> posts a fixed sample (event <code>TEST</code>, request id
+    <code>TEST</code>, title "Test message from Batch Control") and shows only the HTTP status the
+    receiver answered, never its response.
+  </p>
+</div>

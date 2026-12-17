@@ -70,62 +70,149 @@
                   value="${bcTyped != null and bcTyped.has('retentionMonths') ? bcTyped.getString('retentionMonths') : null}"/>
       </f:entry>
     </f:section>
-    <!-- Rendered only when it holds something: without the Mailer plugin and without an
-         installed Batch Control strategy the fifth group would be an empty heading. -->
+    <!-- Always rendered since D-88: the chat and webhook channel entry below is always shown (the
+         list for an administrator, its read-only summary for anyone else), so the fifth group is
+         never an empty heading, with or without Mailer and an installed strategy. -->
     <j:set var="strategyMonitor" value="${app.getAdministrativeMonitor('batch-control-strategy')}"/>
     <j:set var="bcStrategyShown" value="${strategyMonitor != null and strategyMonitor.revertable}"/>
-    <j:if test="${instance.mailerAvailable or bcStrategyShown}">
-      <f:section title="Notifications and strategy">
-        <!-- D-36: notifications. The e-mail option exists only while the Mailer plugin is active, so
-             an instance without Mailer never sees a switch that could do nothing. -->
-        <j:if test="${instance.mailerAvailable}">
-          <f:entry field="emailNotifications">
-            <f:checkbox title="Send e-mail notifications"/>
-          </f:entry>
-        </j:if>
-        <!-- Not a form field: a Batch Control strategy is installed/reverted through the
-             batch-control-strategy administrative monitor, never through this form's own submit
-             (D-35a). Shown only while that strategy is actually installed.
-             #18.7 (Wave D, D1): the last entry of the section. For an administrator it sits inside
-             core's Advanced control, so the destructive revert is not among the routine settings.
-             Keep it last: nothing may follow it in this section.
-             e2e-04 FD-01: the revert endpoint needs Overall/Administer, so only its holders get the
-             control. A BatchControl/Manage holder who may open this page gets no Advanced control
-             (there would be nothing behind it for that user) and is told whom to ask in a plain
-             entry, readable as the page loads; nothing of the revert is rendered for that user.
-             D3 (owner decision 2026-10-14): what reverting does is said to administrators only,
-             next to the revert; the BatchControl/Manage holder reads that the strategy is installed
-             and whom to ask. -->
-        <j:if test="${bcStrategyShown}">
-          <j:choose>
-            <j:when test="${app.hasPermission(app.ADMINISTER)}">
-              <f:advanced>
-                <f:entry title="Batch Control strategy">
-                  <div>
-                    A Batch Control authorization strategy is installed. Reverting stops active grants
-                    from conferring any permission immediately.
-                  </div>
-                  <l:confirmationLink class="jenkins-button jenkins-!-destructive-color" destructive="true" href="${rootURL}/manage/administrativeMonitor/batch-control-strategy/revert"
-                                       post="true" title="Revert to the plain strategy?" okText="Revert to plain strategy"
-                                       message="Active grants stop conferring any permission immediately. This cannot be undone from here.">
-                    Revert to the plain strategy
-                  </l:confirmationLink>
-                </f:entry>
-              </f:advanced>
-            </j:when>
-            <j:otherwise>
+    <f:section title="Notifications and strategy">
+      <!-- D-36: notifications. The e-mail option exists only while the Mailer plugin is active, so
+           an instance without Mailer never sees a switch that could do nothing. -->
+      <j:if test="${instance.mailerAvailable}">
+        <f:entry field="emailNotifications">
+          <f:checkbox title="Send e-mail notifications"/>
+        </f:entry>
+      </j:if>
+      <!-- D-88 (SPEC item 13): chat and webhook channels. An entry, not a nested f:section: the
+           group headings of this section are fixed at five (#18, owner decision 2026-10-15).
+           Only Overall/Administer may change the list (instance.notificationChannelsEditable).
+           For them it is core's hetero list, directly in this configuration's JSON object (no
+           named container), so "notificationChannels" sits next to "pendingTimeoutHours": an
+           administrator's save without the key would empty the list, so every page rendering
+           this view for an administrator (this page and Manage Jenkins > System) renders the
+           list. Everyone else (a BatchControl/Manage holder) reads a summary with no inputs;
+           BatchControlGlobalConfiguration#configure keeps the stored list on their save.
+           Channel names, credential ids and folders are administrator-entered text: escaped by
+           default, and never put into an f:entry title or description (core may print those
+           unescaped). -->
+      <f:entry title="Chat and webhook notifications" field="notificationChannels">
+        <j:choose>
+          <j:when test="${instance.notificationChannelsEditable}">
+            <f:repeatableHeteroProperty field="notificationChannels" hasHeader="true" addCaption="Add channel"/>
+          </j:when>
+          <j:otherwise>
+            <j:set var="bcChannels" value="${instance.notificationChannels}"/>
+            <j:choose>
+              <j:when test="${empty(bcChannels)}">
+                <div>No chat or webhook channels are configured.</div>
+              </j:when>
+              <j:otherwise>
+                <table class="jenkins-table jenkins-table--small" data-batch-control-channels="read-only">
+                  <thead>
+                    <tr>
+                      <th scope="col">Name</th>
+                      <th scope="col">Type</th>
+                      <th scope="col">Webhook URL credential</th>
+                      <th scope="col">Folder</th>
+                      <th scope="col">Events</th>
+                      <th scope="col">Reason in messages</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <j:forEach var="c" items="${bcChannels}">
+                      <j:set var="bcType" value="${c.class.name}"/>
+                      <tr>
+                        <td>${c.name}</td>
+                        <td>
+                          ${c.descriptor.displayName}
+                          <j:if test="${bcType == 'io.jenkins.plugins.batchcontrol.ops.SlackChannel'}">
+                            <div class="jenkins-description">
+                              <j:choose>
+                                <j:when test="${c.mentionGroupId != null}">Mentions user group <code>${c.mentionGroupId}</code></j:when>
+                                <j:otherwise>Mentions no user group</j:otherwise>
+                              </j:choose>
+                            </div>
+                          </j:if>
+                          <j:if test="${bcType == 'io.jenkins.plugins.batchcontrol.ops.GenericWebhookChannel'}">
+                            <div class="jenkins-description">
+                              <j:choose>
+                                <j:when test="${c.signingCredentialsId != null}">Signed with credential <code>${c.signingCredentialsId}</code></j:when>
+                                <j:otherwise>Unsigned</j:otherwise>
+                              </j:choose>
+                            </div>
+                          </j:if>
+                        </td>
+                        <td><code>${c.credentialsId}</code></td>
+                        <td>
+                          <j:choose>
+                            <j:when test="${empty(c.folder)}">All requests</j:when>
+                            <j:otherwise><code>${c.folder}</code></j:otherwise>
+                          </j:choose>
+                        </td>
+                        <td>
+                          <j:set var="bcEvents" value="${c.events}"/>
+                          <j:choose>
+                            <j:when test="${empty(bcEvents)}">None</j:when>
+                            <j:otherwise>
+                              <j:forEach var="e" items="${bcEvents}" varStatus="st">${e.title}<j:if test="${!st.last}">, </j:if></j:forEach>
+                            </j:otherwise>
+                          </j:choose>
+                        </td>
+                        <td>${c.includeReason ? 'Included' : 'Not included'}</td>
+                      </tr>
+                    </j:forEach>
+                  </tbody>
+                </table>
+              </j:otherwise>
+            </j:choose>
+            <div class="jenkins-description">
+              Only a Jenkins administrator (Overall/Administer) can add, change or remove channels.
+            </div>
+          </j:otherwise>
+        </j:choose>
+      </f:entry>
+      <!-- Not a form field: a Batch Control strategy is installed/reverted through the
+           batch-control-strategy administrative monitor, never through this form's own submit
+           (D-35a). Shown only while that strategy is actually installed.
+           #18.7 (Wave D, D1): the last entry of the section. For an administrator it sits inside
+           core's Advanced control, so the destructive revert is not among the routine settings.
+           Keep it last: nothing may follow it in this section.
+           e2e-04 FD-01: the revert endpoint needs Overall/Administer, so only its holders get the
+           control. A BatchControl/Manage holder who may open this page gets no Advanced control
+           (there would be nothing behind it for that user) and is told whom to ask in a plain
+           entry, readable as the page loads; nothing of the revert is rendered for that user.
+           D3 (owner decision 2026-10-14): what reverting does is said to administrators only,
+           next to the revert; the BatchControl/Manage holder reads that the strategy is installed
+           and whom to ask. -->
+      <j:if test="${bcStrategyShown}">
+        <j:choose>
+          <j:when test="${app.hasPermission(app.ADMINISTER)}">
+            <f:advanced>
               <f:entry title="Batch Control strategy">
                 <div>
-                  A Batch Control authorization strategy is installed.
+                  A Batch Control authorization strategy is installed. Reverting stops active grants
+                  from conferring any permission immediately.
                 </div>
-                <div class="jenkins-description">
-                  Only a Jenkins administrator can change the authorization strategy.
-                </div>
+                <l:confirmationLink class="jenkins-button jenkins-!-destructive-color" destructive="true" href="${rootURL}/manage/administrativeMonitor/batch-control-strategy/revert"
+                                     post="true" title="Revert to the plain strategy?" okText="Revert to plain strategy"
+                                     message="Active grants stop conferring any permission immediately. This cannot be undone from here.">
+                  Revert to the plain strategy
+                </l:confirmationLink>
               </f:entry>
-            </j:otherwise>
-          </j:choose>
-        </j:if>
-      </f:section>
-    </j:if>
+            </f:advanced>
+          </j:when>
+          <j:otherwise>
+            <f:entry title="Batch Control strategy">
+              <div>
+                A Batch Control authorization strategy is installed.
+              </div>
+              <div class="jenkins-description">
+                Only a Jenkins administrator can change the authorization strategy.
+              </div>
+            </f:entry>
+          </j:otherwise>
+        </j:choose>
+      </j:if>
+    </f:section>
   </f:section>
 </j:jelly>

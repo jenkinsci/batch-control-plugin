@@ -1,0 +1,42 @@
+<?jelly escape-by-default='true'?>
+<!-- D-88 (SPEC item 13): one Slack channel in the "Chat and webhook notifications" list of the
+     Batch Control configuration. Rendered only for Overall/Administer: everyone else reads the
+     list's summary (BatchControlGlobalConfiguration/config.jelly). Slack adds the user group to
+     mention, checked as it is typed (doCheckMentionGroupId) and again on save.
+     The help files of the fields every channel type shares (name, credentialsId, folder, events,
+     includeReason) are in NotificationChannel/; core finds them through the class hierarchy.
+     Events: one hidden empty "events" value says the boxes were shown, so unchecking every box
+     stores an explicit empty subscription; each checked box adds its event name
+     (NotificationChannelDescriptor#newInstance). A new channel starts with the default
+     subscription (every event but "Change window ends soon"). -->
+<j:jelly xmlns:j="jelly:core" xmlns:f="/lib/form">
+  <f:entry title="Name" field="name">
+    <f:textbox/>
+  </f:entry>
+  <f:entry title="Webhook URL credential" field="credentialsId">
+    <f:select/>
+  </f:entry>
+  <f:entry title="User group to mention" field="mentionGroupId">
+    <f:textbox/>
+  </f:entry>
+  <f:entry title="Folder" field="folder">
+    <f:textbox/>
+  </f:entry>
+  <f:entry title="Events" help="${descriptor.getHelpFile('events')}">
+    <input type="hidden" name="events" value=""/>
+    <j:forEach var="e" items="${descriptor.allEvents}">
+      <div>
+        <f:checkbox name="events" json="${e.name()}" title="${e.title}"
+                    checked="${instance == null ? descriptor.defaultEvents.contains(e) : instance.events.contains(e)}"/>
+      </div>
+    </j:forEach>
+  </f:entry>
+  <f:entry field="includeReason">
+    <f:checkbox title="Include the request's reason and details"/>
+  </f:entry>
+  <!-- POST with the crumb (core's validateButton script); doTestChannel checks Overall/Administer
+       and answers only the HTTP status or a fixed failure kind. It uses the credential chosen
+       here, saved or not. -->
+  <f:validateButton title="Send test message" progress="Sending the test message..." method="testChannel"
+                    with="credentialsId,mentionGroupId"/>
+</j:jelly>
