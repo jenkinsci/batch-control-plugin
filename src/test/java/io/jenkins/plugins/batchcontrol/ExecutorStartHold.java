@@ -18,7 +18,8 @@ import org.jvnet.hudson.reactor.Milestone;
 /**
  * Holds the executor that starts one restored queue item inside core's start of a build, after
  * the build exists and before the item's actions are copied onto it, while Jenkins completes its
- * startup (matrix note 383, issue #203).
+ * startup (matrix note 383, issue #203), or, armed by {@link #armUntilReleased}, holds the executor
+ * that starts one queue item there until the test releases it (matrix note 384, issue #204).
  *
  * <p>Core 2.568.3's {@code hudson.model.Executor#run} starts a queue item in two steps. Under the
  * queue lock ({@code Queue.callWithLock}) it removes the item from the pending list
@@ -52,8 +53,15 @@ import org.jvnet.hudson.reactor.Milestone;
  * {@link #completedWhileHeld()} is true: otherwise the hold never sat in the gap while startup
  * completed, and the test measured nothing.
  *
- * <p>Written from docs/ARCHITECTURE.md section 2, docs/SPEC.md item 4, issue #203 and core
- * 2.568.3's {@code hudson.model.Executor#run}, {@code hudson.model.Run#getEstimatedDuration},
+ * <p>The second mode, {@link #armUntilReleased}, is for a running Jenkins (no restart). The hold
+ * catches the executor of the armed queue item in the same place, and holds it until the test
+ * calls {@link #release}, at most {@link #HOLD_LIMIT_SECONDS} from the catch; the gate stays inert.
+ * The test waits for the catch with {@link #awaitCatch}, acts while {@link #holding} is true, then
+ * releases; it must assert {@link #restoredCatches()} is 1 and {@link #releasedByTest()} is true,
+ * otherwise the executor was not held while the test acted.
+ *
+ * <p>Written from docs/ARCHITECTURE.md section 2, docs/SPEC.md items 4 and 7, issues #203 and #204
+ * and core 2.568.3's {@code hudson.model.Executor#run}, {@code hudson.model.Run#getEstimatedDuration},
  * {@code hudson.model.Queue#init} and {@code jenkins.InitReactorRunner} (no src/main knowledge).
  */
 public final class ExecutorStartHold implements InitReactorListener {
@@ -76,6 +84,8 @@ public final class ExecutorStartHold implements InitReactorListener {
         final String job;
         final long restoredItemId;
         final Predicate<Queue.Item> marked;
+        /** Ends a hold armed by {@link #armUntilReleased}; {@code null} for the startup hold of {@link #arm}. */
+        final CountDownLatch release;
         final CountDownLatch caught = new CountDownLatch(1);
         final AtomicInteger restoredCatches = new AtomicInteger();
         final AtomicInteger otherExecutorCalls = new AtomicInteger();
@@ -89,11 +99,14 @@ public final class ExecutorStartHold implements InitReactorListener {
         volatile Long completedAfterMillis;
         volatile int markedItemsSeen;
         volatile Long markedItemFirstSeenMillis;
+        volatile boolean holding;
+        volatile Boolean releasedByTest;
 
-        Armed(String job, long restoredItemId, Predicate<Queue.Item> marked) {
+        Armed(String job, long restoredItemId, Predicate<Queue.Item> marked, CountDownLatch release) {
             this.job = job;
             this.restoredItemId = restoredItemId;
             this.marked = marked;
+            this.release = release;
         }
     }
 
@@ -103,7 +116,45 @@ public final class ExecutorStartHold implements InitReactorListener {
      * hold counts them while it holds.
      */
     static void arm(String jobFullName, long restoredItemId, Predicate<Queue.Item> marked) {
-        armed = new Armed(jobFullName, restoredItemId, marked);
+        armed = new Armed(jobFullName, restoredItemId, marked, null);
+    }
+
+    /**
+     * Arms the hold for the executor that starts queue item {@code itemId} of {@code jobFullName}
+     * in a running Jenkins: it holds until {@link #release} is called, at most
+     * {@link #HOLD_LIMIT_SECONDS} from the catch. The startup gate stays inert.
+     */
+    static void armUntilReleased(String jobFullName, long itemId) {
+        armed = new Armed(jobFullName, itemId, item -> false, new CountDownLatch(1));
+    }
+
+    /** Waits until the hold has caught the armed item's executor; false if it did not within the time given. */
+    static boolean awaitCatch(long timeout, TimeUnit unit) throws InterruptedException {
+        Armed a = armed;
+        return a != null && a.caught.await(timeout, unit);
+    }
+
+    /** Whether the armed item's executor is held at this moment. */
+    static boolean holding() {
+        Armed a = armed;
+        return a != null && a.holding;
+    }
+
+    /** Ends a hold armed by {@link #armUntilReleased} (also before the catch: the hold then does not wait). */
+    static void release() {
+        Armed a = armed;
+        if (a != null && a.release != null) {
+            a.release.countDown();
+        }
+    }
+
+    /**
+     * Whether a hold armed by {@link #armUntilReleased} ended by {@link #release} rather than by its
+     * limit, or {@code null} if it has not ended.
+     */
+    static Boolean releasedByTest() {
+        Armed a = armed;
+        return a == null ? null : a.releasedByTest;
     }
 
     /** Makes the hold and the gate inert again. */
@@ -123,16 +174,24 @@ public final class ExecutorStartHold implements InitReactorListener {
             return;
         }
         if (a.restoredCatches.incrementAndGet() == 1) {
-            hold(a, executor, job);
+            if (a.release == null) {
+                hold(a, executor, job);
+            } else {
+                holdUntilReleased(a, executor, job);
+            }
         }
+    }
+
+    private static void recordCatch(Armed a, Executor executor, Job<?, ?> job) {
+        a.levelAtCatch = Jenkins.get().getInitLevel();
+        a.buildListedAtCatch = executor.getCurrentExecutable() instanceof Run<?, ?> run && job.getBuildByNumber(run.getNumber()) == run;
+        a.itemQueuedAtCatch = Arrays.stream(Jenkins.get().getQueue().getItems()).anyMatch(i -> i.getId() == a.restoredItemId);
     }
 
     private static void hold(Armed a, Executor executor, Job<?, ?> job) {
         long caughtAt = System.nanoTime();
         long deadline = caughtAt + TimeUnit.SECONDS.toNanos(HOLD_LIMIT_SECONDS);
-        a.levelAtCatch = Jenkins.get().getInitLevel();
-        a.buildListedAtCatch = executor.getCurrentExecutable() instanceof Run<?, ?> run && job.getBuildByNumber(run.getNumber()) == run;
-        a.itemQueuedAtCatch = Arrays.stream(Jenkins.get().getQueue().getItems()).anyMatch(i -> i.getId() == a.restoredItemId);
+        recordCatch(a, executor, job);
         a.caught.countDown();
         Long completedAt = null;
         try {
@@ -159,10 +218,28 @@ public final class ExecutorStartHold implements InitReactorListener {
         a.heldMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - caughtAt);
     }
 
+    private static void holdUntilReleased(Armed a, Executor executor, Job<?, ?> job) {
+        long caughtAt = System.nanoTime();
+        recordCatch(a, executor, job);
+        a.holding = true;
+        a.caught.countDown();
+        boolean released = false;
+        try {
+            released = a.release.await(HOLD_LIMIT_SECONDS, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } finally {
+            a.heldMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - caughtAt);
+            a.levelAtRelease = Jenkins.get().getInitLevel();
+            a.releasedByTest = released;
+            a.holding = false;
+        }
+    }
+
     @Override
     public void onAttained(Milestone milestone) {
         Armed a = armed;
-        if (a == null || milestone != InitMilestone.COMPLETED) {
+        if (a == null || a.release != null || milestone != InitMilestone.COMPLETED) {
             return;
         }
         a.gatesSeen.incrementAndGet();
@@ -218,6 +295,12 @@ public final class ExecutorStartHold implements InitReactorListener {
         Armed a = armed;
         if (a == null) {
             return "not armed";
+        }
+        if (a.release != null) {
+            return "armed item's executor caught " + a.restoredCatches.get() + " time(s), other executors' calls "
+                    + a.otherExecutorCalls.get() + "; held now: " + a.holding + "; held " + a.heldMillis
+                    + " ms, released by the test: " + a.releasedByTest + "; at the catch the build was listed: "
+                    + a.buildListedAtCatch + ", the item was queued: " + a.itemQueuedAtCatch;
         }
         return "gate seen " + a.gatesSeen.get() + " time(s), released by the catch: " + a.gateReleasedByCatch
                 + "; restored item's executor caught " + a.restoredCatches.get() + " time(s), other executors' calls "
