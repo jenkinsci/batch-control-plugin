@@ -13,6 +13,20 @@
 
 ---
 
+## 2026-12-18 — D-88: chat and webhook notifications for approvers (#207)
+- Owner request: notify approvers in Slack and other channels when a request is created. Design `docs/DESIGN-CHAT-NOTIFICATIONS.md` (prior art: Slack, Office 365 Connector, Interactive CI, Telegram, Mattermost and Google Chat notifier plugins, borrowed as patterns, no dependency on them); D-88, five SPEC 13 criteria and the ARCHITECTURE §2 row approved by the owner as drafted. Stage 2 (Slack app, per-person delivery) and folder-level approvers are deferred.
+- Delegated:
+  - release-manager ← `credentials` and `plain-credentials` as required dependencies; README, README.ko, USER-GUIDE "Chat and webhook notifications", LIMITATIONS 59–70; the `chat and webhook channels` test shard.
+  - test-author ← T-13-24..77 (red first), then T-13-78..100 for the review findings, T-E2E-82..88; notes 387–390.
+  - core-dev ← `ops.NotificationChannel` with Slack (Block Kit), Teams (Workflows, Adaptive Card 1.4), Google Chat (cardsV2) and a signed generic JSON webhook; per-channel bounded executors, no redirects, Jenkins proxy, retries with `Retry-After`, `ChannelFailureMonitor`; webhook URLs as Secret text credentials, configurable by Overall/Administer only.
+  - ui-dev ← the channel list in "Notifications and strategy", a read-only view for Manage-only users, the test button, the failure warning, help.
+  - spec-guardian (spec-review-d88: BLOCKED on duplicate names and a stale dependency fixture) and security-reviewer (security-41: 0 high, 1 medium, 3 low) → fixed: duplicate and blank names refused; user text in chat payloads has U+2060 in addresses, domains and e-mail addresses so it cannot become a link (SPEC criterion 4 kept as written); bidi controls removed; a warning for Global-scoped credentials; removed channels retired; literal test sample ids; Slack unfurl off; caps applied before escaping; `empty credential` failure kind.
+  - e2e-tester ← unit `r31-channels` (e2e-22), a ninth e2e group.
+- Results: local `mvn clean verify` on the channel, configuration, notification, mail and dependency classes green (206 tests before the main merge, 109 after it; SpotBugs 0). e2e `r31-channels` 66/0 on the branch, 11/37 on main a05f81ef. The full suite on JDK 21/25 and Windows and the e2e groups are left to the fork's CI.
+- Not covered: rendering and link behaviour on real Slack, Teams and Google Chat (security-41 S-41-10); the platforms' current menu labels in the USER-GUIDE.
+- Waiting: owner's view on the UX notes (event labels written for e-mail, `c:select` with an "Add" button, UTC time in the warning, the stored default subscription when a new event is added) and on ARCHITECTURE §2 still saying one executor (spec-review m-8).
+- Open requests: none.
+
 ## 2026-12-17 — Upstream jobs are entry points: tests and docs (community question)
 - Asked on community.jenkins.io (topic 37730, post #2): is a person's run of an unprotected upstream Pipeline that calls a protected job told apart from the same upstream's timer run, including multi-hop chains? Measured: no. The gate judges the submission's own cause (D-47) and only the job directly above (D-16), plus activation (D-46); `getUpstreamCauses()` is not read. Existing behaviour, now pinned and documented; no code change.
 - Delegated:
