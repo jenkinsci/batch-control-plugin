@@ -307,8 +307,11 @@ The fixed schema is deliberate: no user-defined templates (section 10).
   so the Jenkins proxy and its no-proxy hosts apply. Connect timeout 5 s,
   request timeout 10 s. Redirects are **not** followed (a 3xx is a failure).
   The response body is discarded unread.
-- **Scheme.** Slack, Teams and Google Chat channels require `https://`. The
-  generic webhook also accepts `http://`, for receivers on an internal network.
+- **Scheme.** `http://` and `https://` are accepted for every channel type, as
+  Interactive CI does; any other scheme is refused. The real Slack, Teams and
+  Google Chat URLs are HTTPS anyway, so an HTTPS-only rule for them would
+  protect little, and `http://` keeps self-hosted relays and the tests' local
+  receiver possible. (Changed at implementation start, 2026-12-18.)
 - **Retries.** Up to two retries, after 2 s and 10 s, on a connection failure,
   a timeout, HTTP 429 (honouring `Retry-After`, capped at 30 s) or 5xx. No
   retry on any other 4xx: the webhook is gone or the payload is wrong, and
