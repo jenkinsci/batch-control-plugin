@@ -172,6 +172,21 @@
       <groupId>io.jenkins.plugins</groupId>
       <artifactId>caffeine-api</artifactId>
     </dependency>
+    <dependency>
+      <!-- BOM-managed. D-88: chat and webhook channels keep their webhook URL and signing
+           secret as Secret text credentials (CredentialsProvider, CredentialsMatchers,
+           StandardListBoxModel). Required plugin dependency, not optional: it arrives with
+           Jenkins' suggested plugins (Credentials Binding depends on it), so most
+           installations already have it (docs/DESIGN-CHAT-NOTIFICATIONS.md, section 5). -->
+      <groupId>org.jenkins-ci.plugins</groupId>
+      <artifactId>credentials</artifactId>
+    </dependency>
+    <dependency>
+      <!-- BOM-managed. D-88: the StringCredentials (Secret text) type of those credentials.
+           Required plugin dependency, for the same reason as credentials above. -->
+      <groupId>org.jenkins-ci.plugins</groupId>
+      <artifactId>plain-credentials</artifactId>
+    </dependency>
 
     <!-- Test-only dependencies for plugin interaction tests. -->
     <!-- BOM-managed (versions supplied by io.jenkins.tools.bom:bom-2.568.x via bom-weekly). -->
