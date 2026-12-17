@@ -38,13 +38,42 @@ unused. What is missing is not the event plumbing but two things:
 
 The second problem is what splits this design into two stages.
 
+### Prior art
+
+Two plugins solve parts of this, and both reached the conclusions this design
+reaches. We borrow their patterns, not their code, and take no dependency on
+either (section 10).
+
+- **Interactive CI** (`interactive-ci`, first released 2026-09): notifies
+  pending pipeline input prompts through Slack, Teams and e-mail. One
+  `NotificationChannel` `Describable` per platform with a `@Symbol`; webhook
+  URLs as Secret text credentials; a credentials list box that checks
+  permission first and otherwise returns only the stored value
+  (`includeCurrentValue`), which is exactly what a Manage-only viewer of our
+  page needs (section 5); `@POST` fill methods; a `WebhookPoster` on
+  `ProxyConfiguration` that checks the scheme, discards the response body and
+  never logs the URL; delivery off the calling thread; and Slack deliberately
+  notify-only, with no app, buttons or inbound answers. Where this design goes
+  further: Slack text in `plain_text` blocks (it sends unescaped `text`),
+  Adaptive Cards for Teams Workflows webhooks (it sends the legacy
+  MessageCard), retries, and the failure monitor.
+- **Slack Notification** (`slack`): the de facto mapping from Jenkins users to
+  Slack users. A `SlackUserIdResolver` extension point; `EmailSlackUserIdResolver`,
+  which takes the address from `MailAddressResolver` and calls
+  `users.lookupByEmail` with a bot token; and `SlackUserProperty`, which caches
+  the resolved id on the user, lets the user override it, and lets the user opt
+  out. Stage 2 follows this shape (section 4). Its advisory SECURITY-976
+  (2019: a connection test without POST or a permission check let Overall/Read
+  users send stored credentials to a URL of their choice) is why the test
+  button rules in section 5 exist.
+
 ## 3. The decisions that shape it
 
 | # | Decision | Recommendation |
 |---|---|---|
-| 1 | Post to a shared channel, or message each approver personally? | **Stage 1: a shared channel per incoming webhook.** Stage 2: personal delivery (Slack bot DM, mentions). |
+| 1 | Post to a shared channel, or message each approver personally? | **Stage 1: a shared channel per incoming webhook, optionally mentioning a Slack user group.** Stage 2: personal delivery (Slack bot DM, per-user mentions). |
 | 2 | Which platforms in stage 1? | **Slack, Microsoft Teams, Google Chat, and a generic signed JSON webhook.** The generic one covers everything else through a relay. |
-| 3 | Build the HTTP delivery ourselves, or depend on the Slack plugin and its relatives? | **Ourselves**, one small HTTP poster through Jenkins' proxy configuration. |
+| 3 | Build the HTTP delivery ourselves, or depend on the Slack plugin and its relatives? | **Ourselves**, one small HTTP poster through Jenkins' proxy configuration, borrowing the patterns of Interactive CI and the Slack plugin (section 2). |
 | 4 | Where does the webhook URL live? | **A Jenkins credential (Secret text)** referenced by id. The URL is the secret. |
 | 5 | Who may configure channels? | **`Overall/Administer` only**, although the rest of the Batch Control page needs only `BatchControl/Manage`. |
 | 6 | What does a channel message contain? | Job or scope, requester, designated approvers, the decider, a link. **The reason only when the channel opts in.** |
@@ -67,6 +96,14 @@ recipients are. The message names the designated approvers in plain text
 (`Approvers: alice, bob`) rather than mentioning them, because a webhook
 cannot resolve a Jenkins user to a chat user (section 2, point 2).
 
+To still ping someone, a Slack channel may name one **Slack user group**
+(`mentionGroupId`, for example the group behind `@batch-approvers`), which the
+message mentions as `<!subteam^ID>`. The group is maintained in Slack, so
+Jenkins holds no per-user mapping at all. It pings every member rather than
+only the designated approvers; that is acceptable because any one designated
+approver decides (D-37) and their names are in the message. User groups need a
+paid Slack plan; without one the field stays empty and nothing is mentioned.
+
 Several channels may be configured, each with an optional **folder filter**,
 so the payments team's requests go to the payments channel and nothing else
 does. The filter matches the request's subject (job full name, or the change
@@ -75,10 +112,17 @@ request's scope) when it equals the folder or starts with `folder/`.
 ### Stage 2 — personal delivery (later, separate decision)
 
 - **Slack app mode**: a bot token (Secret text credential) instead of a
-  webhook. The approver's Mailer e-mail address is resolved with
-  `users.lookupByEmail`, the message goes to them as a DM or mentions them in
-  the channel, and the bot can update its own message when the request is
-  decided (`chat.update`: "Approved by bob"), which a webhook cannot.
+  webhook. Users are mapped the way the Slack plugin maps them (section 2,
+  prior art): the address from `MailAddressResolver.resolve(user)`, so LDAP
+  and Active Directory resolvers apply, is looked up with
+  `users.lookupByEmail`; the result is cached in a user property that the user
+  may override or use to opt out. Two differences from the Slack plugin: the
+  cached id expires and is resolved again (a Slack account can change), and the
+  address is sent URL-encoded. The message goes to the approver as a DM or
+  mentions them in the channel, and the bot can update its own message when
+  the request is decided (`chat.update`: "Approved by bob"), which a webhook
+  cannot. A wrong mapping misdirects a notification; it never grants a
+  decision, which stays on the Jenkins page under the approver's own identity.
 - **Teams mentions**: an Adaptive Card can mention a user by UPN, which is the
   e-mail address in most tenants; no lookup needed.
 - More formatters on demand: Mattermost, Discord, and the Korean workplace
@@ -102,6 +146,7 @@ and JCasC works without extra code.
 | `folder` | Only requests under this folder (full name); empty = all | empty |
 | `events` | Subscribed `NotificationEvent`s | all except `GRANT_EXPIRING` |
 | `includeReason` | Put the request's reason text in the message | `false` |
+| `mentionGroupId` | Slack only: a user group id (`S…`) mentioned in every message | empty |
 | `signingCredentialsId` | Generic webhook only: Secret text for the HMAC signature | empty (unsigned) |
 
 JCasC:
@@ -114,6 +159,7 @@ unclassified:
           name: "ops-approvals"
           credentialsId: "slack-ops-approvals-webhook"
           folder: "payments"
+          mentionGroupId: "S0614TZR7"
       - genericWebhook:
           name: "approval-system"
           credentialsId: "approval-system-url"
@@ -298,16 +344,32 @@ The fixed schema is deliberate: no user-defined templates (section 10).
 5. No response body reflected anywhere (SSRF read).
 6. No redirects followed.
 7. A Manage-only save cannot change, add or remove a channel.
+8. `mentionGroupId` is accepted only as `S` followed by uppercase letters and
+   digits (at most 20 characters), so the one value placed into Slack markup
+   unescaped cannot carry markup of its own.
 
 ## 10. Rejected alternatives
 
-- **Optional dependency on the Slack plugin (and Office 365 Connector for
-  Teams).** Reuses a configuration the administrator may already have. Rejected:
-  the Slack plugin's Java classes are not a stable public API (its contract is
-  the `slackSend` step), it covers one platform, and the Teams counterpart is
-  built around the Office 365 connectors Microsoft is retiring in favour of
-  Workflows webhooks. Two optional integrations would also double the class
-  loading paths to guard. A thin bridge can still be added later if users ask.
+- **A dependency on the Slack plugin (or on the Office 365 Connector plugin
+  for Teams).** The Slack plugin is well maintained (release 2026-12-10, about
+  33,000 installations), so the objection is not its health. Rejected because:
+  it brings 13 required plugin dependencies (among them `junit`,
+  `token-macro`, `script-security` and `jackson2-api`) into every installation,
+  including those that only use Teams; its Java classes are not a declared API
+  (its contract is the `slackSend` step), so a refactoring there breaks us; and
+  the properties this design rests on (no URL in logs, neutralised user text,
+  permission checks) would depend on another plugin's code and advisories. What
+  we need from it is one HTTP call and a mapping of a few dozen lines, which we
+  write ourselves after its pattern (section 2). The same reasoning applies to
+  the Office 365 Connector plugin. Reading the Slack plugin's
+  `SlackUserProperty` through an optional dependency, so installations that
+  already mapped their users reuse the mapping, is left to stage 2 and only if
+  asked: the e-mail lookup gives the same result without it.
+- **Linking accounts through Slack OAuth (a "Connect Slack" button).** Verified
+  and spoof-proof, but no Jenkins plugin does it, it needs an OAuth callback
+  (a GET, which our `@RequirePOST` rule would split into a confirmation page and
+  a POST), and it protects something that is not a security boundary: a wrong
+  mapping misdirects a notification and never grants a decision.
 - **Approve and reject buttons in the chat message.** Tempting, and the most
   common follow-up request. Rejected for now: it needs an inbound endpoint that
   verifies each platform's request signatures, maps a chat user to a Jenkins
@@ -337,9 +399,11 @@ decision, YYYY-MM-DD; extends D-36)** | The design in
 channel notifiers for Slack, Microsoft Teams, Google Chat and a signed generic
 JSON webhook, configured by an administrator as a list of channels, each with a
 Secret text credential holding the webhook URL, an optional folder filter, an
-event subscription and an opt-in for the reason text. Personal delivery (bot
-DMs, mentions) is stage 2 and a separate decision. | Depend on the Slack and
-Office 365 Connector plugins: rejected, no stable API and one platform each.
+event subscription, an opt-in for the reason text and, for Slack, an optional
+user group to mention. Personal delivery (bot DMs, per-user mentions) is stage
+2 and a separate decision. | Depend on the Slack and Office 365 Connector
+plugins: rejected, they add their dependency trees to every installation and
+their Java classes are not a declared API.
 Approve/reject from chat: rejected, the decision must stay under the
 approver's Jenkins identity (D-04). User templates: rejected, per-installation
 escaping.
@@ -351,7 +415,8 @@ SPEC item 13, new acceptance criteria:
   generic JSON webhook with schema version 1. Channels are configured on the
   Batch Control page as a list; each has a name, a Secret text credential
   holding the URL, an optional folder filter, the subscribed events (default
-  all but `GRANT_EXPIRING`) and `includeReason` (default false). The list is
+  all but `GRANT_EXPIRING`), `includeReason` (default false) and, for Slack,
+  an optional user group id to mention (`mentionGroupId`). The list is
   empty by default and an empty list opens no connection, so an upgrade
   changes nothing. (D-88)
 - Acceptance: only `Overall/Administer` can add, change or remove a channel or
