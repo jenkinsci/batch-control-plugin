@@ -3,9 +3,12 @@
   Card.
   <p>
     To get the webhook URL, open the channel's <b>Workflows</b> in Teams and create a flow from the
-    template <b>Post to a channel when a webhook request is received</b>, choosing the team and
-    channel. Store the URL the flow shows at the end as a Secret text credential. The old Office 365
-    connector webhooks are not supported.
+    template <b>Send webhook alerts to a channel</b> (in older versions <b>Post to a channel when a
+    webhook request is received</b>), choosing the team and channel. Batch Control sends no
+    authentication token, so use the variant that accepts anyone with the URL; the variants "from
+    specific people" and "from people in an org" may refuse its messages. Store the URL the flow
+    shows at the end as a Secret text credential. The old Office 365 connector webhooks are not
+    supported.
   </p>
   <p>
     Teams answers HTTP 202 as soon as it accepts a message, before the card is posted. If the card

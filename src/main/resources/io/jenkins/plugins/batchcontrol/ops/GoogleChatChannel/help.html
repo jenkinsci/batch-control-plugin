@@ -1,10 +1,11 @@
 <div>
   Posts request events to a Google Chat space through an incoming webhook, as a card.
   <p>
-    To get the webhook URL, open the space in Google Chat, open its menu, choose
-    <b>Apps &amp; integrations</b>, then <b>Webhooks</b>, and add a webhook. Store the URL, which
-    starts with <code>https://chat.googleapis.com/</code>, as a Secret text credential. Incoming
-    webhooks are available to Google Workspace accounts.
+    To get the webhook URL, open the space in Google Chat in a web browser, click the arrow next to
+    the space name and choose <b>Apps &amp; integrations</b>, then <b>Add webhooks</b>. Enter a name,
+    for example <i>Batch Control</i>, and click <b>Save</b>. Then copy the URL with <b>More</b> &gt;
+    <b>Copy link</b>. Store the URL, which starts with <code>https://chat.googleapis.com/</code>, as
+    a Secret text credential. Incoming webhooks are available to Google Workspace accounts.
   </p>
   <p>
     Text that users write (job names, display names, the reason) is escaped, so it cannot mention
