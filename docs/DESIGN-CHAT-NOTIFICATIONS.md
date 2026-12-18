@@ -231,7 +231,16 @@ the instance as a delivery target. So:
 
 A channel subscribes to events, not to recipients. The default subscription is
 every event except `GRANT_EXPIRING`, which is a personal reminder to one window
-holder and says nothing an approvers' channel needs.
+holder and says nothing an approvers' channel needs. A channel whose subscription
+is exactly the default stores none (`events` is absent from `config.xml` and from a
+JCasC export), however it was saved, so an event added by a later version reaches
+it; any other choice is kept exactly (UX follow-up, spec review m-3).
+
+Channels use their own event titles, because a channel is read by several people
+and configured by an administrator: `REQUEST_CREATED` is "New request awaiting a
+decision" and `APPROVERS_CHANGED` is "Request routed to new approvers"; the other
+titles are the mail's. The mail keeps its second-person titles ("New request
+awaiting your decision", "Request routed to you").
 
 `APPROVED`, `REJECTED` and the end events go to the requester by mail, but in a
 shared channel they do a second job: under D-37 any one designated approver
@@ -311,7 +320,7 @@ Generic webhook document:
   "schema": 1,
   "deliveryId": "6f0c…",
   "event": "REQUEST_CREATED",
-  "title": "New request awaiting your decision",
+  "title": "New request awaiting a decision",
   "kind": "RUN",
   "action": null,
   "requestId": "20261217-101500-a1b2c3",
