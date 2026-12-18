@@ -260,19 +260,19 @@ public final class NotificationDispatcher {
     }
 
     /**
-     * D-88: who caused the event, for {@link Notification#getActor()}: the decider recorded on the
-     * request for APPROVED and REJECTED, the user acting now (the canceller, on the caller's thread)
-     * for CANCELLED, and nobody for the events no user causes (expiry, invalidation, reminders,
-     * creation and approver changes, whose author is the requester).
+     * D-88: who caused the event, for {@link Notification#getActor()}: the user recorded on the
+     * request as {@code decidedBy} for APPROVED, REJECTED and CANCELLED (every cancel path records
+     * the canceller there, e2e-03 DEF-13), never the thread's current authentication (R7); nobody
+     * for the events no user causes (expiry, invalidation, reminders, creation and approver
+     * changes, whose author is the requester).
      */
     @CheckForNull
     static String actor(NotificationEvent event, @CheckForNull String decidedBy) {
         switch (event) {
             case APPROVED:
             case REJECTED:
-                return decidedBy;
             case CANCELLED:
-                return Jenkins.getInstanceOrNull() == null ? decidedBy : Jenkins.getAuthentication2().getName();
+                return decidedBy;
             default:
                 return null;
         }
@@ -409,12 +409,14 @@ public final class NotificationDispatcher {
     }
 
     /**
-     * The link to the request page from the configured Jenkins URL only, or {@code null} when none
-     * is configured (security-08 S-04): {@code Jenkins#getRootUrl()} would fall back to the current
-     * request's {@code Host}/{@code X-Forwarded-Host}, which the requester controls.
+     * A link below the configured Jenkins URL only, or {@code null} when none is configured
+     * (security-08 S-04): {@code Jenkins#getRootUrl()} would fall back to the current request's
+     * {@code Host}/{@code X-Forwarded-Host}, which the requester controls. The only builder of a
+     * Jenkins link in notifications: the request pages here, the test button's sample
+     * ({@link ChannelMessage#sample()}).
      */
     @CheckForNull
-    private static String url(String path) {
+    static String url(String path) {
         if (Jenkins.getInstanceOrNull() == null) {
             return null;
         }

@@ -13,7 +13,6 @@ import java.util.function.UnaryOperator;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import jenkins.model.Jenkins;
-import jenkins.model.JenkinsLocationConfiguration;
 import org.kohsuke.accmod.Restricted;
 import org.kohsuke.accmod.restrictions.NoExternalUse;
 
@@ -21,9 +20,10 @@ import org.kohsuke.accmod.restrictions.NoExternalUse;
  * One event as a channel renders it (D-88): the {@link Notification} the dispatcher built plus what
  * belongs to the delivery (its id, the time it was handed over, whether the reason is included).
  * Also holds the plain-text helpers the three chat formats share: the labels, the one-line folding,
- * the neutralisation of user text ({@link #chatText}: bidirectional controls removed, links broken)
- * and the length cap applied before each platform's own escaping ({@link #cap}). The generic webhook
- * does not use them: it sends the notification's raw values as data.
+ * the neutralisation of user text ({@link #chatText}: bidirectional controls removed, links broken),
+ * the length cap applied before each platform's own escaping ({@link #cap}) and the {@code <}
+ * escaping Slack and Teams share ({@link #breakAngles}). The generic webhook does not use them: it
+ * sends the notification's raw values as data.
  */
 @Restricted(NoExternalUse.class)
 final class ChannelMessage {
@@ -69,9 +69,12 @@ final class ChannelMessage {
         this.sentAt = sentAt.truncatedTo(ChronoUnit.SECONDS);
     }
 
-    /** A real event for one channel; the delivery id is new and stays the same on every retry. */
+    /**
+     * A real event for one channel; the delivery id is new and stays the same on every retry. The
+     * title is the event's channel title (UX-1), never the e-mail's "your decision" wording.
+     */
     static ChannelMessage of(NotificationEvent event, Notification notification, boolean includeReason) {
-        return new ChannelMessage(event.name(), event, event.getTitle(), notification, includeReason,
+        return new ChannelMessage(event.name(), event, event.getChannelTitle(), notification, includeReason,
                 UUID.randomUUID().toString(), BatchClock.now(), true);
     }
 
@@ -84,7 +87,7 @@ final class ChannelMessage {
     static ChannelMessage sample() {
         Notification sample = new Notification(Notification.KIND_RUN, "TEST", "example/sample-job", SAMPLE_REQUESTER,
                 "This is a test message from Batch Control. No request was made.", List.of(),
-                rootLink("batch-control/"), null, null,
+                NotificationDispatcher.url("batch-control/"), null, null,
                 List.of("This is a test message; there is nothing to decide."), List.of(SAMPLE_APPROVER), null);
         return new ChannelMessage(TEST_EVENT, null, "Test message from Batch Control", sample, false,
                 UUID.randomUUID().toString(), BatchClock.now(), false);
@@ -101,7 +104,7 @@ final class ChannelMessage {
         return event;
     }
 
-    /** The fixed plugin title of the event ({@link NotificationEvent#getTitle()}). */
+    /** The fixed plugin title of the event ({@link NotificationEvent#getChannelTitle()}). */
     String getTitle() {
         return title;
     }
@@ -262,6 +265,16 @@ final class ChannelMessage {
         return out.toString();
     }
 
+    /**
+     * Every {@code <} followed by a {@link #WORD_JOINER}, the escaping of Slack's {@code plain_text}
+     * and Teams' {@code TextRun}: no {@code <!...>}, {@code <@...>} or {@code <#...>} sequence for
+     * Slack, and no {@code <at>} tag that Teams Workflows would turn into a real mention (Office 365
+     * Connector issue #416).
+     */
+    static String breakAngles(String text) {
+        return text == null ? "" : text.replace("<", "<" + WORD_JOINER);
+    }
+
     /** A letter or any number (Unicode categories L and N); {@code false} for -1 (no character). */
     private static boolean isLetterOrNumber(int cp) {
         if (cp < 0) {
@@ -366,18 +379,5 @@ final class ChannelMessage {
 
     static String nullToEmpty(String text) {
         return text == null ? "" : text;
-    }
-
-    /** A link below the configured Jenkins URL, or {@code null} when none is configured (security-08 S-04). */
-    @CheckForNull
-    static String rootLink(String path) {
-        if (Jenkins.getInstanceOrNull() == null) {
-            return null;
-        }
-        String root = Util.fixEmptyAndTrim(JenkinsLocationConfiguration.get().getUrl());
-        if (root == null) {
-            return null;
-        }
-        return (root.endsWith("/") ? root : root + "/") + path;
     }
 }

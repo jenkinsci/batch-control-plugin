@@ -4,10 +4,9 @@ import hudson.Extension;
 import hudson.util.FormValidation;
 import io.jenkins.plugins.batchcontrol.config.BatchControlGlobalConfiguration;
 import java.net.URI;
-import java.util.HashSet;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import jenkins.model.Jenkins;
@@ -21,6 +20,11 @@ import org.kohsuke.accmod.restrictions.NoExternalUse;
  * request, the e-mail nor another channel waits for an endpoint. A channel receives each subscribed
  * event once, whoever the event's recipients are (the dispatcher calls this notifier even when there
  * are none). With no channel configured nothing happens and no connection is opened.
+ *
+ * <p>A delivery follows the configuration (R2): it is posted only if, when it starts, a channel of
+ * its name with the settings it was queued under ({@link NotificationChannel#describe()}) is still
+ * configured, and a save that removes, renames or changes a channel drops what that channel has
+ * queued ({@link #channelsReplaced}).
  *
  * <p>The ordinal puts this notifier first on the dispatcher thread, so handing events to the
  * channels is never held up by a slow mail server.
@@ -56,59 +60,113 @@ public class ChannelNotifier extends BatchControlNotifier {
                     || !channel.matchesFolder(notification.getSubject())) {
                 continue;
             }
-            ChannelMessage message = ChannelMessage.of(event, notification, channel.isIncludeReason());
-            if (!WebhookPoster.submit(channel.getName(), () -> deliver(channel, message))) {
-                LOGGER.log(Level.WARNING, "The delivery queue of channel ''{0}'' is full or shutting down; dropping"
-                        + " the {1} message of request {2}", new Object[] {
-                            channel.getName(), event, notification.getRequestId()});
+            Delivery delivery = new Delivery(channel, ChannelMessage.of(event, notification, channel.isIncludeReason()));
+            switch (WebhookPoster.submit(channel.getName(), delivery, delivery::isCurrent)) {
+                case NOT_CONFIGURED:
+                    delivery.logDropped("was removed or its settings changed");
+                    break;
+                case FULL:
+                    LOGGER.log(Level.WARNING, "The delivery queue of channel ''{0}'' is full or shutting down; dropping"
+                            + " the {1} message of request {2}", new Object[] {
+                                channel.getName(), event, notification.getRequestId()});
+                    break;
+                default:
+                    break;
             }
         }
     }
 
     /**
-     * D-88 A5: called once a new channel list is in effect (a save, JCasC). Every channel name that
-     * was configured before and is not any more (removed or renamed) has its queued deliveries
-     * dropped, its thread stopped and its entry on the {@link ChannelFailureMonitor} cleared. A
-     * delivery already in flight finishes but is no longer recorded on the monitor. Never throws.
+     * One event for one channel, queued on the channel's thread. It keeps the settings the channel
+     * had when the event was handed over, so it can tell whether that channel is still configured
+     * (R2), and names the channel, event and request when it is dropped.
+     */
+    static final class Delivery implements Runnable {
+
+        private final NotificationChannel channel;
+        private final String settings;
+        private final ChannelMessage message;
+
+        Delivery(NotificationChannel channel, ChannelMessage message) {
+            this.channel = channel;
+            this.settings = channel.describe();
+            this.message = message;
+        }
+
+        /** Whether a channel of this name with these settings is configured now. */
+        boolean isCurrent() {
+            return isConfiguredAs(channel.getName(), settings);
+        }
+
+        /** R2: posted only if the channel is still configured as it was when the event was queued. */
+        @Override
+        public void run() {
+            if (!isCurrent()) {
+                logDropped("was removed or its settings changed");
+                return;
+            }
+            deliver(channel, message);
+        }
+
+        void logDropped(String why) {
+            LOGGER.log(Level.INFO, "Channel ''{0}'' {1}; dropping the {2} message of request {3}", new Object[] {
+                channel.getName(), why, message.getEventName(), message.getNotification().getRequestId()});
+        }
+    }
+
+    /**
+     * D-88 A5, R2: called once a new channel list is in effect (a save, JCasC). Every channel name
+     * that was configured before and is not configured now with the same settings (removed, renamed,
+     * or changed) has its queued deliveries dropped (each logged with the channel, event and request
+     * id), its thread stopped and its entry on the {@link ChannelFailureMonitor} cleared. Settings
+     * are compared by {@link NotificationChannel#describe()}, never by identity: a save binds new
+     * channel objects every time, and a channel it leaves unchanged keeps its queue and its streak.
+     * A delivery already in flight finishes but is no longer recorded on the monitor. Never throws.
      */
     public static void channelsReplaced(List<NotificationChannel> before, List<NotificationChannel> after) {
         try {
-            Set<String> kept = names(after);
+            Map<String, String> now = settingsByName(after);
             ChannelFailureMonitor monitor = ChannelFailureMonitor.get();
-            for (String name : names(before)) {
-                if (kept.contains(name)) {
+            for (Map.Entry<String, String> previous : settingsByName(before).entrySet()) {
+                String name = previous.getKey();
+                if (previous.getValue().equals(now.get(name))) {
                     continue;
                 }
-                int dropped = WebhookPoster.retire(name);
+                for (Runnable dropped : WebhookPoster.retire(name)) {
+                    if (dropped instanceof Delivery) {
+                        ((Delivery) dropped).logDropped("was removed or its settings changed");
+                    }
+                }
                 if (monitor != null) {
                     monitor.forget(name);
                 }
-                if (dropped > 0) {
-                    LOGGER.log(Level.INFO, "Channel ''{0}'' was removed or renamed; {1} queued deliveries were dropped",
-                            new Object[] {name, dropped});
-                }
             }
         } catch (RuntimeException e) {
-            LOGGER.log(Level.WARNING, "Could not stop the deliveries of removed channels", e);
+            LOGGER.log(Level.WARNING, "Could not stop the deliveries of removed or changed channels", e);
         }
     }
 
-    private static Set<String> names(List<NotificationChannel> channels) {
-        Set<String> names = new HashSet<>();
+    /** Each named channel's {@link NotificationChannel#describe()}, by name. */
+    private static Map<String, String> settingsByName(List<NotificationChannel> channels) {
+        Map<String, String> settings = new HashMap<>();
         for (NotificationChannel channel : channels) {
             if (channel != null && channel.getName() != null) {
-                names.add(channel.getName());
+                settings.put(channel.getName(), channel.describe());
             }
         }
-        return names;
+        return settings;
     }
 
-    /** Whether a channel of this name is configured now (a retired channel's late outcome is not recorded). */
-    private static boolean isConfigured(String channelName) {
+    /**
+     * R2: whether a channel of this name with these settings ({@link NotificationChannel#describe()})
+     * is configured now. A delivery of a channel that is not is dropped, and its late outcome is not
+     * recorded on the monitor.
+     */
+    static boolean isConfiguredAs(String channelName, String settings) {
         try {
             for (NotificationChannel channel : BatchControlGlobalConfiguration.get().getNotificationChannels()) {
                 if (channelName.equals(channel.getName())) {
-                    return true;
+                    return settings.equals(channel.describe());
                 }
             }
         } catch (RuntimeException e) {
@@ -149,7 +207,7 @@ public class ChannelNotifier extends BatchControlNotifier {
             LOGGER.log(Level.WARNING, "{0}: not delivered to {1}: {2}{3}", new Object[] {
                 context, WebhookPoster.where(uri), outcome.description(), failing ? " (one attempt: the channel is failing)" : ""});
         }
-        if (monitor != null && isConfigured(channel.getName())) {
+        if (monitor != null && isConfiguredAs(channel.getName(), channel.describe())) {
             if (outcome.success()) {
                 monitor.recordSuccess(channel.getName());
             } else {

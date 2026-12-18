@@ -25,25 +25,18 @@ final class DeliveryFailure extends Exception {
     /** One of the fixed kinds above. */
     private final String kind;
 
-    /** The credential id concerned, or {@code null}; an id, never the value. */
-    private final String credentialsId;
-
     DeliveryFailure(String kind) {
         this(kind, null);
     }
 
+    /** @param credentialsId the credential id concerned, named in the message; an id, never the value */
     DeliveryFailure(String kind, String credentialsId) {
         super(credentialsId == null ? kind : kind + " (credential id '" + credentialsId + "')", null, false, false);
         this.kind = kind;
-        this.credentialsId = credentialsId;
     }
 
     /** The fixed failure kind, for the failure monitor and the test button. */
     String getKind() {
         return kind;
-    }
-
-    String getCredentialsId() {
-        return credentialsId;
     }
 }

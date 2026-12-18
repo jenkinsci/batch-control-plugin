@@ -2,15 +2,18 @@ package io.jenkins.plugins.batchcontrol.ops;
 
 import com.cloudbees.plugins.credentials.CredentialsMatchers;
 import com.cloudbees.plugins.credentials.CredentialsProvider;
-import com.cloudbees.plugins.credentials.CredentialsScope;
 import com.cloudbees.plugins.credentials.common.StandardCredentials;
 import edu.umd.cs.findbugs.annotations.CheckForNull;
 import hudson.Util;
 import hudson.security.ACL;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.TreeMap;
 import jenkins.model.Jenkins;
 import org.jenkinsci.plugins.plaincredentials.StringCredentials;
 import org.kohsuke.accmod.Restricted;
@@ -18,7 +21,8 @@ import org.kohsuke.accmod.restrictions.NoExternalUse;
 
 /**
  * Resolves a channel's credentials when a message is delivered (D-88): by id, in the system (root)
- * context, as Secret text only. A failure names the credential id and never the value.
+ * context, as Secret text only. A failure names the credential id and never the value. Also lists
+ * and looks up those credentials for the channel forms (UX-6, UX-7).
  */
 @Restricted(NoExternalUse.class)
 final class ChannelCredentials {
@@ -54,30 +58,38 @@ final class ChannelCredentials {
     }
 
     /**
-     * D-88 A4: the scope of the credential {@code credentialsId} in the system (root) context, or
-     * {@code null} when there is none. Only the scope is read, never the value.
+     * The credential with this id in the system (root) context, of any type, or {@code null}. Also
+     * the form check of a credential field (UX-7), which reads only its type and scope.
      */
     @CheckForNull
-    static CredentialsScope scopeOf(@CheckForNull String credentialsId) {
-        String id = Util.fixEmptyAndTrim(credentialsId);
-        StandardCredentials credentials = id == null ? null : find(id);
-        return credentials == null ? null : credentials.getScope();
-    }
-
-    /** The credential with this id in the system (root) context, or {@code null}. */
-    @CheckForNull
-    private static StandardCredentials find(String id) {
+    static StandardCredentials find(String id) {
         Jenkins jenkins = Jenkins.get();
         // ACL.SYSTEM2, with its reason: delivery runs on a background thread with no user, and the
-        // test button's caller already passed the Overall/Administer check before this lookup. The
-        // channel was configured by an Overall/Administer holder (a Manage-only save cannot change
-        // the list, D-88), who may use any system credential; the lookup is by that configured id
-        // only, in the root context (the system store), and the value is used only as the
-        // delivery target or signing key, never shown, logged or recorded.
+        // test button's and the form check's callers already passed the Overall/Administer check
+        // before this lookup. The channel was configured by an Overall/Administer holder (a
+        // Manage-only save cannot change the list, D-88), who may use any system credential; the
+        // lookup is by that configured id only, in the root context (the system store), and the
+        // value is used only as the delivery target or signing key, never shown, logged or recorded.
         return CredentialsMatchers.firstOrNull(
                 CredentialsProvider.lookupCredentialsInItemGroup(StandardCredentials.class, jenkins, ACL.SYSTEM2,
                         Collections.emptyList()),
                 CredentialsMatchers.withId(id));
+    }
+
+    /**
+     * The Secret text credentials of the system (root) context, one per id, sorted by id, for the
+     * credential list of a channel form (UX-6). The caller reads only ids and descriptions.
+     */
+    static List<StringCredentials> secretTexts() {
+        // ACL.SYSTEM2 is the authentication the credentials are listed as, not a context switch:
+        // the caller holds Overall/Administer (checked just before this call), and the list is the
+        // system (root) store's Secret text credentials, which only an administrator may pick.
+        Map<String, StringCredentials> byId = new TreeMap<>();
+        for (StringCredentials credentials : CredentialsProvider.lookupCredentialsInItemGroup(StringCredentials.class,
+                Jenkins.get(), ACL.SYSTEM2, Collections.emptyList())) {
+            byId.putIfAbsent(credentials.getId(), credentials);
+        }
+        return new ArrayList<>(byId.values());
     }
 
     /**

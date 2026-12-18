@@ -1,19 +1,11 @@
 package io.jenkins.plugins.batchcontrol.ops;
 
 import hudson.Extension;
-import hudson.util.FormValidation;
-import hudson.util.ListBoxModel;
 import java.util.List;
-import jenkins.model.Jenkins;
 import net.sf.json.JSONArray;
 import net.sf.json.JSONObject;
 import org.jenkinsci.Symbol;
-import org.kohsuke.accmod.Restricted;
-import org.kohsuke.accmod.restrictions.NoExternalUse;
 import org.kohsuke.stapler.DataBoundConstructor;
-import org.kohsuke.stapler.QueryParameter;
-import org.kohsuke.stapler.interceptor.RequirePOST;
-import org.kohsuke.stapler.verb.POST;
 
 /**
  * A Google Chat incoming webhook (D-88). The message is a {@code cardsV2} card.
@@ -123,36 +115,19 @@ public class GoogleChatChannel extends NotificationChannel {
         return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;");
     }
 
-    /** The Google Chat channel type. */
+    /** The Google Chat channel type; its test button is {@link WebhookOnlyDescriptor#doTestChannel}. */
     @Extension
     @Symbol("googleChat")
-    public static class DescriptorImpl extends NotificationChannelDescriptor {
+    public static class DescriptorImpl extends WebhookOnlyDescriptor {
 
         @Override
         public String getDisplayName() {
             return "Google Chat";
         }
 
-        /**
-         * The Secret text credentials to choose from: all of the system store's for an
-         * {@code Overall/Administer} holder, only the current value for anyone else.
-         */
-        @Restricted(NoExternalUse.class)
-        @POST
-        public ListBoxModel doFillCredentialsIdItems(@QueryParameter String credentialsId) {
-            boolean administer = Jenkins.get().hasPermission(Jenkins.ADMINISTER);
-            return secretTextItems(administer, credentialsId);
-        }
-
-        /**
-         * "Send test message": posts a fixed sample through the chosen credential once and says only
-         * {@code HTTP <status>} or a fixed failure kind.
-         */
-        @Restricted(NoExternalUse.class)
-        @RequirePOST
-        public FormValidation doTestChannel(@QueryParameter String credentialsId) {
-            Jenkins.get().checkPermission(Jenkins.ADMINISTER);
-            return ChannelNotifier.sendTest(new GoogleChatChannel("test", credentialsId));
+        @Override
+        NotificationChannel testChannel(String credentialsId) {
+            return new GoogleChatChannel("test", credentialsId);
         }
     }
 }

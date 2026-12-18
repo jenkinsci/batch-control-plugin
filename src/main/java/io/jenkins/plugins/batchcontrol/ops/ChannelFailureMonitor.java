@@ -6,9 +6,8 @@ import hudson.ExtensionList;
 import hudson.model.AdministrativeMonitor;
 import io.jenkins.plugins.batchcontrol.config.BatchControlGlobalConfiguration;
 import io.jenkins.plugins.batchcontrol.store.BatchClock;
+import io.jenkins.plugins.batchcontrol.ui.Dates;
 import java.time.Instant;
-import java.time.ZoneOffset;
-import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Date;
@@ -38,9 +37,6 @@ public class ChannelFailureMonitor extends AdministrativeMonitor {
 
     /** Consecutive failed deliveries after which a channel is shown (and gets one attempt each). */
     static final int THRESHOLD = 3;
-
-    private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss 'UTC'")
-            .withZone(ZoneOffset.UTC);
 
     /** The failure streak of each channel, by name; absent after a success. */
     private final Map<String, Streak> streaks = new ConcurrentHashMap<>();
@@ -74,7 +70,7 @@ public class ChannelFailureMonitor extends AdministrativeMonitor {
         streaks.remove(channelName);
     }
 
-    /** D-88 A5: the channel was removed or renamed, so its streak is forgotten. */
+    /** D-88 A5, R2: the channel was removed, renamed or given other settings, so its streak is forgotten. */
     void forget(String channelName) {
         streaks.remove(channelName);
     }
@@ -142,9 +138,13 @@ public class ChannelFailureMonitor extends AdministrativeMonitor {
             return Date.from(streak.since());
         }
 
-        /** {@link #getSince()} as {@code yyyy-MM-dd HH:mm:ss UTC}. */
+        /**
+         * {@link #getSince()} as {@code yyyy-MM-dd HH:mm:ss z} in the plugin clock's zone, read on
+         * each call (UX-2): the rendering of every other time on the plugin's pages
+         * ({@link Dates#format}).
+         */
         public String getSinceText() {
-            return TIME.format(streak.since());
+            return Dates.format(streak.since());
         }
 
         /** The last HTTP status ({@code HTTP 404}) or failure kind ({@code connection failed}). */

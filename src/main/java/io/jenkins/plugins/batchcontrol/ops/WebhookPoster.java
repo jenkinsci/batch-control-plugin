@@ -8,8 +8,11 @@ import hudson.util.NamingThreadFactory;
 import io.jenkins.plugins.batchcontrol.store.BatchClock;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.ConnectException;
 import java.net.URI;
+import java.net.UnknownHostException;
 import java.net.http.HttpClient;
+import java.net.http.HttpConnectTimeoutException;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
@@ -24,10 +27,12 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import jenkins.util.SystemProperties;
@@ -50,9 +55,11 @@ import org.kohsuke.accmod.restrictions.NoExternalUse;
  *       no-proxy hosts and the Jenkins User-Agent apply.</li>
  *   <li>Any 2xx is success; a 3xx is a failure. The response body is never read: the stream is
  *       closed as soon as the status is known.</li>
- *   <li>Up to two retries (by default after 2 s and 10 s) on a connection failure, a timeout, 429
- *       (honouring {@code Retry-After} in seconds or as an HTTP-date, capped) and 5xx; no retry on
- *       any other status.</li>
+ *   <li>Up to two retries (by default after 2 s and 10 s) on a failure that sent nothing (the
+ *       connection could not be made: refused, unknown host, connect timeout), 429 (honouring
+ *       {@code Retry-After} in seconds or as an HTTP-date, capped) and 5xx; no retry on any other
+ *       status, and none after a request timeout or any other I/O failure once connected, because
+ *       the receiver may already have the message and a channel receives each event once (R3).</li>
  *   <li>Nothing logged here holds the URL's path or query, a header value, the payload or the
  *       response body; the URL appears at most as scheme and host, and an exception as its class
  *       and a message with the URL removed.</li>
@@ -61,7 +68,7 @@ import org.kohsuke.accmod.restrictions.NoExternalUse;
  * <p>Tunables, read through {@link SystemProperties} each time they are used:
  * {@code io.jenkins.plugins.batchcontrol.ops.WebhookPoster.connectTimeoutSeconds} (5),
  * {@code .requestTimeoutSeconds} (10), {@code .retryDelaysMillis} ({@code "2000,10000"}, one entry per
- * retry) and {@code .retryAfterCapSeconds} (30).
+ * retry; at most the first two are used, R5) and {@code .retryAfterCapSeconds} (30).
  */
 @Restricted(NoExternalUse.class)
 public final class WebhookPoster {
@@ -82,55 +89,81 @@ public final class WebhookPoster {
     /** Pending deliveries per channel beyond this are dropped and logged. */
     static final int QUEUE_CAPACITY = 1000;
 
+    /** SPEC 13: a delivery is retried at most twice, whatever {@link #RETRY_DELAYS_MILLIS} says (R5). */
+    static final int MAX_RETRIES = 2;
+
     static final String CONTENT_TYPE = "application/json; charset=utf-8";
 
     /** The executor of each channel, by channel name. Guarded by {@code WebhookPoster.class}. */
     private static final Map<String, ThreadPoolExecutor> EXECUTORS = new HashMap<>();
+
+    /**
+     * The {@link #RETRY_DELAYS_MILLIS} value last warned about for having more than
+     * {@value #MAX_RETRIES} entries, so one value is warned about once per Jenkins session (R5).
+     */
+    private static volatile String warnedRetryDelays;
 
     private WebhookPoster() {
     }
 
     // ------------------------------------------------------------------ executors
 
+    /** What {@link #submit} did with a delivery. */
+    enum Submission {
+        /** Queued on the channel's thread. */
+        QUEUED,
+        /** Refused: no channel of that name and settings is configured any more (R2). */
+        NOT_CONFIGURED,
+        /** Refused: the channel's queue is full or shutting down. */
+        FULL
+    }
+
     /**
-     * Queues {@code delivery} on the channel's own thread.
+     * Queues {@code delivery} on the channel's own thread, if {@code configured} still holds.
      *
-     * @return {@code false} when the channel's queue is full or shutting down; the caller logs the
-     *         dropped delivery
+     * <p>R2: {@code configured} is asked under the lock {@link #retire} takes, after the new channel
+     * list is in effect and before the executor is looked up. So a delivery handed over while a save
+     * removes or changes its channel is either queued before the retirement (and dropped with it) or
+     * refused here; it never creates an executor for a name that is no longer configured.
+     *
+     * @param configured whether a channel of this name with the delivery's settings is configured now
+     * @return what happened; the caller logs a refused delivery
      */
-    static boolean submit(String channelName, Runnable delivery) {
-        ThreadPoolExecutor executor;
+    static Submission submit(String channelName, Runnable delivery, BooleanSupplier configured) {
         synchronized (WebhookPoster.class) {
-            executor = EXECUTORS.computeIfAbsent(channelName, WebhookPoster::newExecutor);
-        }
-        try {
-            executor.execute(delivery);
-            return true;
-        } catch (RejectedExecutionException e) {
-            return false;
+            if (!configured.getAsBoolean()) {
+                return Submission.NOT_CONFIGURED;
+            }
+            ThreadPoolExecutor executor = EXECUTORS.computeIfAbsent(channelName, WebhookPoster::newExecutor);
+            try {
+                executor.execute(delivery);
+                return Submission.QUEUED;
+            } catch (RejectedExecutionException e) {
+                return Submission.FULL;
+            }
         }
     }
 
     /**
-     * D-88 A5: the channel {@code channelName} was removed or renamed. Its executor stops accepting
-     * work and is forgotten (a later channel of that name gets a new one), its queued deliveries are
-     * dropped, and a delivery already in flight is left to finish.
+     * D-88 A5, R2: the channel {@code channelName} was removed, renamed or given other settings. Its
+     * executor stops accepting work and is forgotten (a channel of that name configured now gets a
+     * new one), its queued deliveries are dropped, and a delivery already in flight is left to
+     * finish.
      *
-     * @return how many queued deliveries were dropped
+     * @return the queued deliveries that were dropped, for the caller to log
      */
-    static int retire(String channelName) {
-        ThreadPoolExecutor executor;
-        synchronized (WebhookPoster.class) {
-            executor = EXECUTORS.remove(channelName);
-        }
-        if (executor == null) {
-            return 0;
-        }
-        // shutdown() first, so nothing new is queued after the queue is drained.
-        executor.shutdown();
+    static List<Runnable> retire(String channelName) {
         List<Runnable> dropped = new ArrayList<>();
-        executor.getQueue().drainTo(dropped);
-        return dropped.size();
+        synchronized (WebhookPoster.class) {
+            ThreadPoolExecutor executor = EXECUTORS.remove(channelName);
+            if (executor == null) {
+                return dropped;
+            }
+            // shutdown() first, so nothing new is queued after the queue is drained.
+            executor.shutdown();
+            executor.getQueue().drainTo(dropped);
+        }
+        return dropped;
     }
 
     private static ThreadPoolExecutor newExecutor(String channelName) {
@@ -154,6 +187,7 @@ public final class WebhookPoster {
             executors = new ArrayList<>(EXECUTORS.values());
             EXECUTORS.clear();
         }
+        warnedRetryDelays = null;
         int dropped = 0;
         for (ThreadPoolExecutor executor : executors) {
             dropped += executor.shutdownNow().size();
@@ -277,11 +311,13 @@ public final class WebhookPoster {
             }
             return new Attempt(outcome, status >= 500 && status < 600, null);
         } catch (HttpTimeoutException e) {
+            // R3: a connect timeout sent nothing and is retried; a request timeout after connecting
+            // is not, since the receiver may have the message already.
             logException(logContext, uri, e);
-            return new Attempt(Outcome.ofFailure(DeliveryFailure.TIMED_OUT), true, null);
+            return new Attempt(Outcome.ofFailure(DeliveryFailure.TIMED_OUT), nothingSent(e), null);
         } catch (IOException e) {
             logException(logContext, uri, e);
-            return new Attempt(Outcome.ofFailure(DeliveryFailure.CONNECTION_FAILED), true, null);
+            return new Attempt(Outcome.ofFailure(DeliveryFailure.CONNECTION_FAILED), nothingSent(e), null);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return new Attempt(Outcome.ofFailure(DeliveryFailure.CONNECTION_FAILED), false, null);
@@ -289,6 +325,24 @@ public final class WebhookPoster {
             logException(logContext, uri, e);
             return new Attempt(Outcome.ofFailure(DeliveryFailure.CONNECTION_FAILED), false, null);
         }
+    }
+
+    /**
+     * R3: whether the failure happened before anything was sent, so a retry cannot deliver the
+     * message twice: the connection was refused ({@link ConnectException}), the host is unknown
+     * ({@link UnknownHostException}) or the connect timed out ({@link HttpConnectTimeoutException}).
+     * The HTTP client may wrap these, so the causes are looked at too.
+     */
+    static boolean nothingSent(Throwable failure) {
+        Throwable t = failure;
+        for (int depth = 0; t != null && depth < 10; depth++) {
+            if (t instanceof ConnectException || t instanceof UnknownHostException
+                    || t instanceof HttpConnectTimeoutException) {
+                return true;
+            }
+            t = t.getCause();
+        }
+        return false;
     }
 
     private static void closeQuietly(@CheckForNull InputStream body) {
@@ -334,11 +388,26 @@ public final class WebhookPoster {
         }
     }
 
-    /** The retry delays: one entry per retry, in milliseconds; an unreadable value means the default. */
+    /**
+     * The retry delays: one entry per retry, in milliseconds; an unreadable value means the default.
+     * R5: at most the first {@value #MAX_RETRIES} entries are used (SPEC 13, "retries at most
+     * twice"); a value with more is warned about once.
+     */
     static List<Long> retryDelaysMillis() {
         String text = SystemProperties.getString(RETRY_DELAYS_MILLIS, DEFAULT_RETRY_DELAYS_MILLIS);
         List<Long> delays = parseDelays(text);
-        return delays == null ? parseDelays(DEFAULT_RETRY_DELAYS_MILLIS) : delays;
+        if (delays == null) {
+            return parseDelays(DEFAULT_RETRY_DELAYS_MILLIS); // two entries
+        }
+        if (delays.size() > MAX_RETRIES) {
+            if (!Objects.equals(text, warnedRetryDelays)) {
+                warnedRetryDelays = text;
+                LOGGER.log(Level.WARNING, "{0} has {1} entries; a delivery is retried at most {2} times, so only the"
+                        + " first {2} are used", new Object[] {RETRY_DELAYS_MILLIS, delays.size(), MAX_RETRIES});
+            }
+            delays = new ArrayList<>(delays.subList(0, MAX_RETRIES));
+        }
+        return delays;
     }
 
     @CheckForNull

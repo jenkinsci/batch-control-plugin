@@ -3,10 +3,7 @@ package io.jenkins.plugins.batchcontrol.ops;
 import hudson.Extension;
 import hudson.Util;
 import hudson.util.FormValidation;
-import hudson.util.ListBoxModel;
 import java.util.List;
-import java.util.logging.Level;
-import java.util.logging.Logger;
 import java.util.regex.Pattern;
 import jenkins.model.Jenkins;
 import net.sf.json.JSONArray;
@@ -38,8 +35,6 @@ import org.kohsuke.stapler.verb.POST;
  */
 public class SlackChannel extends NotificationChannel {
 
-    private static final Logger LOGGER = Logger.getLogger(SlackChannel.class.getName());
-
     /** A Slack user group id: {@code S} and up to 19 uppercase letters and digits. */
     static final Pattern MENTION_GROUP_ID = Pattern.compile("^S[A-Z0-9]{1,19}$");
 
@@ -63,18 +58,14 @@ public class SlackChannel extends NotificationChannel {
     }
 
     /**
-     * Sets the user group to mention. A value that is not a user group id is not stored (logged), so
-     * nothing but a valid id can ever reach the message markup; the form refuses it before saving.
+     * Sets the user group to mention, trimmed. A value that is not a user group id is kept as given
+     * so that the configuration can refuse it with the channel and the value named (R4): the form
+     * save, JCasC and {@code setNotificationChannels} all reject such a channel list. The message
+     * markup is still built only from a valid id ({@link #body}).
      */
     @DataBoundSetter
     public void setMentionGroupId(String mentionGroupId) {
-        String id = Util.fixEmptyAndTrim(mentionGroupId);
-        if (id != null && !isValidMentionGroupId(id)) {
-            LOGGER.log(Level.WARNING, "Ignoring the Slack user group id of channel ''{0}'': it must be S followed by"
-                    + " up to 19 uppercase letters and digits", getName());
-            id = null;
-        }
-        this.mentionGroupId = id;
+        this.mentionGroupId = Util.fixEmptyAndTrim(mentionGroupId);
     }
 
     /** Whether {@code id} is a Slack user group id ({@code ^S[A-Z0-9]{1,19}$}). */
@@ -162,7 +153,7 @@ public class SlackChannel extends NotificationChannel {
     static JSONObject plainText(String text, int max) {
         JSONObject object = new JSONObject();
         object.put("type", "plain_text");
-        object.put("text", ChannelMessage.cap(text, max, SlackChannel::breakAngles));
+        object.put("text", ChannelMessage.cap(text, max, ChannelMessage::breakAngles));
         object.put("emoji", false);
         return object;
     }
@@ -185,11 +176,6 @@ public class SlackChannel extends NotificationChannel {
         return section;
     }
 
-    /** Every {@code <} followed by a WORD JOINER, so the text holds no {@code <!}, {@code <@} or {@code <#}. */
-    static String breakAngles(String text) {
-        return text == null ? "" : text.replace("<", "<⁠");
-    }
-
     /** Slack's escaping of control characters in text: {@code &}, {@code <}, {@code >}. */
     static String escape(String text) {
         return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
@@ -208,17 +194,6 @@ public class SlackChannel extends NotificationChannel {
         @Override
         public String getDisplayName() {
             return "Slack";
-        }
-
-        /**
-         * The Secret text credentials to choose from: all of the system store's for an
-         * {@code Overall/Administer} holder, only the current value for anyone else.
-         */
-        @Restricted(NoExternalUse.class)
-        @POST
-        public ListBoxModel doFillCredentialsIdItems(@QueryParameter String credentialsId) {
-            boolean administer = Jenkins.get().hasPermission(Jenkins.ADMINISTER);
-            return secretTextItems(administer, credentialsId);
         }
 
         /** The user group id: empty, or {@code S} followed by up to 19 uppercase letters and digits. */

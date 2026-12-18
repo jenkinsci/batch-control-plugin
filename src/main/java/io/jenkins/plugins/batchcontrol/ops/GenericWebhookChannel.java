@@ -154,18 +154,7 @@ public class GenericWebhookChannel extends NotificationChannel {
             return "Generic JSON webhook";
         }
 
-        /**
-         * The Secret text credentials to choose from for the URL: all of the system store's for an
-         * {@code Overall/Administer} holder, only the current value for anyone else.
-         */
-        @Restricted(NoExternalUse.class)
-        @POST
-        public ListBoxModel doFillCredentialsIdItems(@QueryParameter String credentialsId) {
-            boolean administer = Jenkins.get().hasPermission(Jenkins.ADMINISTER);
-            return secretTextItems(administer, credentialsId);
-        }
-
-        /** As {@link #doFillCredentialsIdItems} for the signing secret. */
+        /** As {@link #doFillCredentialsIdItems} (UX-6) for the signing secret. */
         @Restricted(NoExternalUse.class)
         @POST
         public ListBoxModel doFillSigningCredentialsIdItems(@QueryParameter String signingCredentialsId) {
@@ -174,9 +163,10 @@ public class GenericWebhookChannel extends NotificationChannel {
         }
 
         /**
-         * D-88 A4: warns when the signing secret's credential has scope Global, which any job can
-         * bind and read (and then sign forged deliveries). Read-only; OK without a message for anyone
-         * who lacks {@code Overall/Administer}.
+         * As {@link #doCheckCredentialsId} (UX-7) for the signing secret: a warning when no
+         * credential has the id, when it is not Secret text, or when it has scope Global, which any
+         * job can bind and read (and then sign forged deliveries, D-88 A4). Read-only; OK without a
+         * message for anyone who lacks {@code Overall/Administer}.
          */
         @Restricted(NoExternalUse.class)
         @POST
@@ -184,7 +174,7 @@ public class GenericWebhookChannel extends NotificationChannel {
             if (!Jenkins.get().hasPermission(Jenkins.ADMINISTER)) {
                 return FormValidation.ok();
             }
-            return scopeValidation(value, GLOBAL_SIGNING_WARNING);
+            return credentialValidation(value, "the signing secret", GLOBAL_SIGNING_WARNING);
         }
 
         /**
