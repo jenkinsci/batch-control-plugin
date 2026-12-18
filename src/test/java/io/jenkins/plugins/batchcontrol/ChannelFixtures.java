@@ -41,7 +41,6 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -59,7 +58,9 @@ import org.htmlunit.WebRequest;
 import org.htmlunit.WebResponse;
 import org.htmlunit.html.DomNode;
 import org.htmlunit.html.HtmlForm;
+import org.htmlunit.html.HtmlOption;
 import org.htmlunit.html.HtmlPage;
+import org.htmlunit.html.HtmlSelect;
 import org.htmlunit.util.NameValuePair;
 import org.htmlunit.util.WebConnectionWrapper;
 import org.jenkinsci.plugins.plaincredentials.impl.StringCredentialsImpl;
@@ -100,6 +101,16 @@ final class ChannelFixtures {
 
     /** How long a row waits for a delivery it expects. */
     static final long DELIVERY_TIMEOUT_MS = 20_000;
+
+    /**
+     * The {@code requestTimeoutSeconds} of a row that holds a delivery until it releases it (note
+     * 393). Since R3 a timed-out delivery is one attempt, after which the channel takes its next
+     * delivery, so a request timeout shorter than the hold frees the channel early; how long the
+     * hold lasts depends on how fast the runner creates requests (T-13-72 failed on CI at 0.27 s
+     * per request). An hour is far above any row's hold; the row's release, or the receiver's
+     * close, ends the hold.
+     */
+    static final String HOLD_REQUEST_TIMEOUT_SECONDS = "3600";
 
     /** The markup every injection row puts into user-controlled text (design section 9, point 4, plus a bare {@code &} and a quote). */
     static final String INJECTION = "<!channel> @everyone @here <users/all> <at>x</at> [x](https://evil.example) *b* &amp; </div> & \"q\"";
@@ -189,6 +200,11 @@ final class ChannelFixtures {
         tap.rewrite = form -> withChannels(form, keep.apply(channelItems(form)));
         Page answer = j.submit(settingsForm(j, wc, CONFIG_PAGE));
         assertTrue(!tap.sent.isEmpty(), "fixture: the page submitted a form document");
+        if (answer.getWebResponse().getStatusCode() >= 400) {
+            // diagnostics only (the callers assert the status): what the refused save said
+            System.err.println("adminSaveWithChannels: HTTP " + answer.getWebResponse().getStatusCode() + ": "
+                    + ApproverFormFixtures.excerpt(RenameRefusalFixtures.visible(answer.getWebResponse().getContentAsString())));
+        }
         return answer;
     }
 
@@ -332,7 +348,12 @@ final class ChannelFixtures {
             return a;
         }
 
-        /** Holds the request until {@code latch} opens, then answers {@code status}. */
+        /**
+         * Holds the request until {@code latch} opens, then answers {@code status}. There is no
+         * time limit: the hold ends when the row opens the latch or the receiver closes (which
+         * opens {@link Receiver#gate} and interrupts every handler), never because the row's own
+         * work took long (note 393).
+         */
         static Answer stalled(CountDownLatch latch, int status) {
             Answer a = new Answer(status);
             a.stall = latch;
@@ -429,7 +450,7 @@ final class ChannelFixtures {
                 hits.add(new Hit(exchange.getRequestMethod(), uri, Collections.unmodifiableMap(headers), body));
                 Answer a = next(uri);
                 if (a.stall != null) {
-                    a.stall.await(180, TimeUnit.SECONDS);
+                    a.stall.await(); // no cap (note 393): the row's latch or close() ends the hold
                 }
                 if (a.drop) {
                     return; // closed in finally before any status line: the client sees an IOException
@@ -479,12 +500,21 @@ final class ChannelFixtures {
             return awaitWhere(marker, h -> h.body().contains(text), 1).get(0);
         }
 
+        /** As {@link #await(String, String)}, for a hit that is due later than the usual deadline (a scheduled retry). */
+        Hit awaitWithin(String marker, String text, long timeoutMs) throws InterruptedException {
+            return awaitWhere(marker, h -> h.body().contains(text), 1, timeoutMs).get(0);
+        }
+
         List<Hit> awaitWhere(String marker, Predicate<Hit> filter, int count) throws InterruptedException {
-            long deadline = System.currentTimeMillis() + DELIVERY_TIMEOUT_MS;
+            return awaitWhere(marker, filter, count, DELIVERY_TIMEOUT_MS);
+        }
+
+        List<Hit> awaitWhere(String marker, Predicate<Hit> filter, int count, long timeoutMs) throws InterruptedException {
+            long deadline = System.currentTimeMillis() + timeoutMs;
             List<Hit> found = select(marker, filter);
             while (found.size() < count) {
                 if (System.currentTimeMillis() > deadline) {
-                    fail("expected " + count + " matching request(s) to " + marker + " within " + DELIVERY_TIMEOUT_MS
+                    fail("expected " + count + " matching request(s) to " + marker + " within " + timeoutMs
                             + " ms, got " + found.size() + "; the receiver saw: " + all());
                 }
                 Thread.sleep(25); // polling with a deadline
@@ -928,7 +958,8 @@ final class ChannelFixtures {
     /**
      * Opens {@code path} and returns its settings form: on the Batch Control page the form carrying
      * {@code _.pendingTimeoutHours}, on {@code manage/configure} the form named {@code config}.
-     * Background JavaScript (list boxes filled from the server) is given time to finish.
+     * Background JavaScript (list boxes filled from the server) is given time to finish, and the
+     * credential list boxes are awaited until they are filled (note 393).
      */
     static HtmlForm settingsForm(JenkinsRule j, JenkinsRule.WebClient wc, String path) throws Exception {
         Page page = wc.getPage(new WebRequest(new URL(j.getURL(), path), HttpMethod.GET));
@@ -939,11 +970,54 @@ final class ChannelFixtures {
         for (HtmlForm form : html.getForms()) {
             if ("manage/configure".equals(path) ? "config".equals(form.getNameAttribute())
                     : !form.querySelectorAll("[name='_.pendingTimeoutHours']").isEmpty()) {
+                awaitCredentialLists(wc, form, path);
                 return form;
             }
         }
         fail("fixture: " + path + " must carry the settings form; forms: " + UsabilityFixtures.formActions(html));
         return null;
+    }
+
+    /**
+     * Waits until every credential list box of {@code form} is filled from the server and shows
+     * its stored value (note 393). The page fills them by script after it loads; a form submitted
+     * before that sends an empty credential, which the setter refuses since R4 (HTTP 400), so a
+     * fixed wait alone made a save depend on the runner's speed.
+     */
+    static void awaitCredentialLists(JenkinsRule.WebClient wc, HtmlForm form, String what) throws InterruptedException {
+        long deadline = System.currentTimeMillis() + 60_000;
+        List<String> unfilled = unfilledCredentialLists(form);
+        while (!unfilled.isEmpty()) {
+            if (System.currentTimeMillis() > deadline) {
+                fail("fixture: the credential lists of " + what + " were not filled within 60 s: " + unfilled);
+            }
+            wc.waitForBackgroundJavaScript(250);
+            Thread.sleep(50); // polling with a deadline
+            unfilled = unfilledCredentialLists(form);
+        }
+    }
+
+    /** The credential list boxes of {@code form} that have no option yet or do not show their stored value. */
+    private static List<String> unfilledCredentialLists(HtmlForm form) {
+        List<String> out = new ArrayList<>();
+        for (DomNode n : form.querySelectorAll("select")) {
+            HtmlSelect select = (HtmlSelect) n;
+            String name = select.getNameAttribute();
+            if (!name.endsWith("redentialsId")) {
+                continue;
+            }
+            if (select.getOptionSize() == 0) {
+                out.add(name + ": no option");
+                continue;
+            }
+            String stored = select.getAttribute("value");
+            List<HtmlOption> selected = select.getSelectedOptions();
+            String shown = selected.isEmpty() ? "" : selected.get(0).getValueAttribute();
+            if (!stored.isEmpty() && !stored.equals(shown)) {
+                out.add(name + ": stored '" + stored + "', shown '" + shown + "'");
+            }
+        }
+        return out;
     }
 
     /** The first input of {@code form} named {@code _.<field>} whose current value is {@code value}. */

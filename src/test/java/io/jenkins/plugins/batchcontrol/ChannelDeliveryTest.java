@@ -364,16 +364,17 @@ public class ChannelDeliveryTest {
 
     /**
      * T-13-122 (R3): a refused connection (nothing was sent) is still retried twice. The channel's
-     * URL names a port with no listener; the retry delays are 4 s and 4 s. A second channel's
+     * URL names a port with no listener; the retry delays are 2 s and 20 s. A second channel's
      * delivery of the same event marks when the first attempt was made. A receiver is bound to the
-     * refused port 6 s after that, between the second attempt (about 4 s) and the third (about
-     * 8 s). It receives the delivery once, at least 7.5 s after the mark, so the first two
-     * attempts were refused and the third was made. The next delivery (the barrier) also reaches
-     * it, so the first one's attempts are over.
+     * refused port 8 s after that, between the second attempt (about 2 s) and the third (about
+     * 22 s). It receives the delivery once, at least 15 s after the mark, so it came after the
+     * second delay: the first two attempts were refused and the third was made. The next delivery
+     * (the barrier) also reaches it, so the first one's attempts are over. The margins (note 393)
+     * hold if the two channels' first attempts are up to 6 s apart.
      */
     @Test
     public void t_13_122_refusedConnectionIsRetriedTwice() throws Exception {
-        tunables.set("retryDelaysMillis", "4000,4000");
+        tunables.set("retryDelaysMillis", "2000,20000");
         int port = ChannelFixtures.closedPort();
         String mLate = marker("late");
         String mMark = marker("mark");
@@ -381,12 +382,12 @@ public class ChannelDeliveryTest {
         install(new GenericWebhookChannel("refused-ch", "refused-hook"), channel("mark-ch", mMark));
         String id = submit();
         Hit mark = receiver.await(mMark, id);
-        long bindAt = mark.atMillis + 6000;
+        long bindAt = mark.atMillis + 8000;
         Thread.sleep(Math.max(0, bindAt - System.currentTimeMillis())); // a scheduled moment between the 2nd and 3rd attempt, not an expiry
         try (ChannelFixtures.Receiver late = new ChannelFixtures.Receiver(port)) {
-            Hit third = late.await(mLate, id);
-            assertTrue(third.atMillis - mark.atMillis >= 7500, "R3: the delivery must reach the late receiver at its third attempt (about"
-                    + " 8 s after the first), not earlier; it came after " + (third.atMillis - mark.atMillis) + " ms");
+            Hit third = late.awaitWithin(mLate, id, 40_000); // the third attempt is due about 22 s after the first
+            assertTrue(third.atMillis - mark.atMillis >= 15_000, "R3: the delivery must reach the late receiver at its third attempt (about"
+                    + " 22 s after the first, after the 20 s delay), not earlier; it came after " + (third.atMillis - mark.atMillis) + " ms");
             String barrier = submit();
             late.await(mLate, barrier);
             assertEquals(1, late.hits(mLate, id).size(), "the third attempt succeeded and ended the delivery");
@@ -464,11 +465,13 @@ public class ChannelDeliveryTest {
      * T-13-72: with one channel's receiver stalled, its bounded queue (1000) fills: request creation
      * stays fast, a log record names the channel, the event and a request id of a dropped delivery,
      * and once released the channel delivers what it held (the one in flight and up to 1000 queued),
-     * no more.
+     * no more. The hold lasts until the release whatever the runner's speed (note 393): the
+     * receiver has no cap and the request timeout is an hour; the drain is awaited while it makes
+     * progress.
      */
     @Test
     public void t_13_72_channelQueueIsBoundedAndOverflowIsLogged() throws Exception {
-        tunables.set("requestTimeoutSeconds", "300");
+        tunables.set("requestTimeoutSeconds", ChannelFixtures.HOLD_REQUEST_TIMEOUT_SECONDS);
         String m = marker("held");
         CountDownLatch release = new CountDownLatch(1);
         receiver.script(m, Answer.stalled(release, 200));
@@ -501,7 +504,7 @@ public class ChannelDeliveryTest {
             fail("after " + ids.size() + " events to a stalled channel no drop naming bounded-ch, REQUEST_CREATED and a request id"
                     + " was logged: the channel queue is not bounded at 1000");
         }
-        eventually("the held deliveries drain", () -> receiver.hits(m).size() >= 1000);
+        awaitWhileProgressing("the held deliveries drain", () -> receiver.hits(m).size(), 1000);
         int before = receiver.hits(m).size();
         Thread.sleep(NotificationCapture.QUIET_PERIOD_MS); // bounded wait: nothing beyond the queue may follow
         int delivered = receiver.hits(m).size();
@@ -517,7 +520,7 @@ public class ChannelDeliveryTest {
      */
     @Test
     public void t_13_93_removingAChannelDropsItsQueuedDeliveries() throws Exception {
-        tunables.set("requestTimeoutSeconds", "120");
+        tunables.set("requestTimeoutSeconds", ChannelFixtures.HOLD_REQUEST_TIMEOUT_SECONDS);
         String mRemoved = marker("removed");
         String mKept = marker("kept");
         CountDownLatch release = new CountDownLatch(1);
@@ -561,7 +564,7 @@ public class ChannelDeliveryTest {
      */
     @Test
     public void t_13_119_changingAChannelDropsItsQueuedDeliveries() throws Exception {
-        tunables.set("requestTimeoutSeconds", "120");
+        tunables.set("requestTimeoutSeconds", ChannelFixtures.HOLD_REQUEST_TIMEOUT_SECONDS);
         String mOld = marker("old");
         String mNew = marker("new");
         String mKept = marker("kept");
@@ -612,7 +615,7 @@ public class ChannelDeliveryTest {
      */
     @Test
     public void t_13_121_noDeliveryForARemovedChannelAfterTheSave() throws Exception {
-        tunables.set("requestTimeoutSeconds", "120");
+        tunables.set("requestTimeoutSeconds", ChannelFixtures.HOLD_REQUEST_TIMEOUT_SECONDS);
         String mGone = marker("gone");
         String mKept = marker("kept");
         CountDownLatch release = new CountDownLatch(1);
@@ -662,6 +665,27 @@ public class ChannelDeliveryTest {
     }
 
     // ---------------------------------------------------------------- helpers
+
+    /**
+     * Waits until {@code count} reaches {@code target}; fails only if it stops growing for
+     * {@link ChannelFixtures#DELIVERY_TIMEOUT_MS}, so a slow runner's drain is not cut off by a
+     * fixed deadline (note 393).
+     */
+    private static void awaitWhileProgressing(String what, java.util.function.IntSupplier count, int target) throws InterruptedException {
+        int last = count.getAsInt();
+        long deadline = System.currentTimeMillis() + ChannelFixtures.DELIVERY_TIMEOUT_MS;
+        while (last < target) {
+            if (System.currentTimeMillis() > deadline) {
+                fail(what + ": stuck at " + last + " of " + target + " for " + ChannelFixtures.DELIVERY_TIMEOUT_MS + " ms");
+            }
+            Thread.sleep(50); // polling with a deadline that moves only while the count grows
+            int now = count.getAsInt();
+            if (now > last) {
+                last = now;
+                deadline = System.currentTimeMillis() + ChannelFixtures.DELIVERY_TIMEOUT_MS;
+            }
+        }
+    }
 
     /** The {@code requestId}s the receiver got for {@code m}, in arrival order. */
     private List<String> requestIds(String m) {

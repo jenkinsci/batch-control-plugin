@@ -83,10 +83,14 @@ public class ChannelFailureMonitorTest {
     /**
      * T-13-73: answered 404, 404 and 404, the channel is not on the monitor after two failed
      * deliveries and is after the third; {@code manage/} then names the channel and the status,
-     * not the healthy channel, and never the URL; the next successful delivery clears it.
+     * not the healthy channel, and never the URL; the next successful delivery clears it. The
+     * third delivery is held until the row releases it, whatever the runner's speed: the request
+     * timeout is an hour, so it cannot time out (and count as the third failure, "timed out")
+     * while the row reads {@code manage/} (note 393).
      */
     @Test
     public void t_13_73_threeFailedDeliveriesShowTheChannelUntilASuccess() throws Exception {
+        tunables.set("requestTimeoutSeconds", ChannelFixtures.HOLD_REQUEST_TIMEOUT_SECONDS);
         String mFlaky = marker("flaky");
         String mHealthy = marker("healthy");
         CountDownLatch third = new CountDownLatch(1);
