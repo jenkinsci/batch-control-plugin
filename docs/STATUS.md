@@ -25,6 +25,65 @@
 - Open: T-RT-22 does not check that the recovery ran while its executor was held; that needs a guard in its hold, not a wait.
 - Open requests: none.
 
+## 2026-12-18 — #206: an invalidated approval's starting build is aborted before its first step
+- **Problem:** a rename, move (D-21) or delete (#38) ended a request INVALIDATED while an executor was starting its run. The build ran anyway: rename and move ran it to SUCCESS. On delete the build fired `onStarted`, so the request was marked EXECUTED and the first step ran before core's interrupt took effect.
+- **Decided by the human (2026-12-18, "proceed as you recommend"):** abort the starting run. Recorded on issue #206.
+- **Delegated:**
+  - test-author ← T-07-20..26, notes 387 and 388:
+    - Red on dd8b4d5f: rename and move (SUCCESS, step ran), delete and folder delete (EXECUTED, first step ran).
+    - Guards: a run past `onStarted` keeps running and stays EXECUTED; a queued run is cancelled; with both switches off nothing is stopped.
+  - core-dev ← `StartingRunStopListener`:
+    - Its `RunListener#setUpEnvironment` stops an `AbstractBuild` whose request is INVALIDATED, or whose job is being deleted per core's `ItemDeletion`, which is registered after every veto. This happens before the workspace, SCM and steps, with `RequestInvalidatedInterruption`, so the build ends ABORTED.
+    - `onStarted` does not mark EXECUTED during a deletion.
+    - No new state and no store change. Pipeline is not covered (no `workflow-api` dependency), so it behaves as before.
+  - release-manager ← LIMITATIONS item 7 (the starting-build exception and the Pipeline gap) and a cross-reference in item 30.
+- **Results** (local, JDK 25):
+  - The class 7/7 on two runs.
+  - 45 neighbouring invalidation, rename/move/delete, recovery, expiry and gate classes (222 tests) green.
+  - `-DskipTests verify` clean. JDK 21 and Windows are left to CI.
+- **Settled with this entry** (the human took the recommendations):
+  - The `ItemListener#onLoaded()` proposal is not taken. #211 closed the correctness gap, and the remaining window only affects test timing.
+  - The #205 startup pass is kept.
+- **Open, for the human:**
+  - Pipeline coverage of #206 would need `workflow-api` as an optional dependency.
+  - Whether D-21 invalidation should apply while run control is off: T-07-25 shows the request INVALIDATED while its run completes, unchanged from before.
+- **Requests deferred:** ARCHITECTURE §2 row for the new listener (human-only file).
+
+## 2026-12-18 — e2e-21: every user-reachable method that no e2e scenario ran now has a check
+- **Question:** "are there places e2e misses, and does everything really work?"
+  - The starting point was the JaCoCo record of the whole CI e2e suite on `main` a05f81ef: 72 plugin methods of three or more lines that no scenario ran, plus known gap 1, the crash-recovery resubmission.
+  - Sorted into 34 A (a user can reach it), 30 B (a user cannot, each with its reason and its `src/test` cover) and 8 C (dead code).
+- **Delegated:** e2e-tester ← a check for every A item.
+  - Seven drivers in `e2e/r30/` and six CI units, run in a ninth CI group, "recovery and gap checks".
+  - `crash.py` reaches known gap 1 on a real Jenkins: a SIGKILL 0.93 s after the approval, then one resubmission after the start.
+- **Results:**
+  - The whole group, run locally on a fresh stack: 81 PASS, 3 FAIL, 0 BLOCKED. The three FAILs are `surfaces.py` AJ, which reproduces #205. This branch merges #212's fix, so CI runs AJ against it.
+  - Suspected bug 1 became #205, now #212.
+  - Bugs found while reading the recovery and expiry paths around this audit: #203, #204 (both in #211) and #206 (decision pending).
+- **Recorded, not acted on:**
+  - The 8 C items are unused but do nothing wrong; removing them is left for a human call.
+  - The 8 UX observations wait for human judgement (UX fixes only on request).
+  - Core leaves a request naming a build that a kill before `build.xml` removed. The plugin never ran it twice.
+- **Requests from e2e-21:**
+  - #205 decision: the newest property wins, as the issue states.
+  - Matrix row and fix: #212.
+  - The LIMITATIONS request lapsed with the fix; item 59 covers the upgrade.
+- **Open requests:** the C-item cleanup, deferred as above.
+
+## 2026-12-18 — #205: a Pipeline properties step leaves one Batch Control property, in force at once
+- Found by the e2e coverage-gap audit (e2e-21; `e2e/r30/surfaces.py` AJ). On a job that already carried the property, which is every job created while run control is on, a `properties([batchControl(...)])` step added a second copy. The configure page showed the step's copy, and the plugin enforced the old one until the job's next build.
+- Decided by the main session, as the issue states: the step has the effect of a configure-page save. The newest copy wins, its settings are in force from the next start, and activation is unchanged.
+- Delegated:
+  - test-author ← T-06-119..126 and T-06a-116..118 (note 386). Red on a05f81ef: the property count, the enforcement, the lock case, the CONFIGURE record diff and the two-copy start. Guards: the configure-page twins, a job without the property, a one-copy start.
+  - core-dev ← `NewestJobPropertyListener`. A save listener that runs before the change recording and the D-58 guard keeps only the newest copy, within the same save. A startup pass does the same for jobs that already hold two copies.
+  - release-manager ← USER-GUIDE "Configure jobs" (the step is a configure-page save) and LIMITATIONS item 59 (the upgrade keeps the newest copy, which can relax a job whose enforced copy was stricter).
+- Results:
+  - Locally (JDK 25): both #205 classes green (11 tests, twice).
+  - 263 classes around the job property, activation, change control and the D-58 guard (1184 tests) green.
+  - JDK 21 and Windows are left to CI.
+- Decided without a DECISIONS entry, reported to the human: the startup pass for jobs that already hold two copies.
+- Open requests: none.
+
 ## 2026-12-18 — #203, #204: a run that an executor is starting counts as taken
 - Found in a code review of #202. Core's `Executor.run` creates the build under the queue lock but copies the item's actions, the approval marker among them, onto it only after the lock. In that gap the run is on no queue item and on no marked build.
   - #203: the startup recovery submitted such a run again.
@@ -32,7 +91,7 @@
 - Delegated:
   - test-author ← the red tests:
     - T-RT-22, note 383: a test job type holds the restored item's executor in `getEstimatedDuration()` until Jenkins has completed its startup. Red 4 of 4 on main (two builds); green with the hold off.
-    - T-07-19, note 384: the same hold, and the expiry runs while it holds. Red 3 of 3 (EXPIRED, an EXPIRED mail to the requester); green with the hold off.
+    - T-07-19, note 385: the same hold, and the expiry runs while it holds. Red 3 of 3 (EXPIRED, an EXPIRED mail to the requester); green with the hold off.
   - core-dev ← the fixes. `RunRequestService.takenMarkerRequestIds` reads the queue and then every executor's current work unit, the one-off executors included. The recovery, the expiry, the invalidations and the release of a refused claim use it. A request found there is never submitted again, never expired, and its files are kept.
 - Results (local, JDK 25):
   - T-RT-22 and T-07-19 green 3 of 3 each.
