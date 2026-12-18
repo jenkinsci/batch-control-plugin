@@ -13,6 +13,18 @@
 
 ---
 
+## 2026-12-18 — Restart tests wait for the deferred recovery (note 395)
+- Found on PR #210's CI (run 50239050924, attempt 1, JDK 21 Linux): T-07-04 failed with "the recovered approval must be submitted normally ==> expected: <1> but was: <0>"; the re-run passed. Since #200 (811ab9ea) the restart recovery submits from a timer once startup completes, so a restarted session's `waitUntilNoActivity()` could return before it.
+- Delegated: test-author ← the sweep and the fix (branch `fix/restart-recovery-wait`, 04921ae0). Each restarted session now waits for the recovery's observable effect before its assertions:
+  - T-04-02, T-07-04, T-RT-21, T-05-130 and T-04-24, and the guards of T-05-82 and T-05-131;
+  - T-GAP-125: a late recovery counted the timeout from the moved clock;
+  - the "no duplicate" checks of T-RT-17, T-05-87, T-GAP-123 and T-GAP-124 could pass only because they looked too early. They now wait for a recovered sentinel request first.
+- Results:
+  - Red proof: keeping core's Timer busy for 4 s after startup fails 8 of 16 of these tests on dd8b4d5f, and none on the branch. With the same hold, the other 30 restarting classes pass (93/0).
+  - Local `mvn clean verify` 1606/0, SpotBugs 0 (macOS, JDK 25). JDK 21 and Windows are left to CI.
+- Open: T-RT-22 does not check that the recovery ran while its executor was held; that needs a guard in its hold, not a wait.
+- Open requests: none.
+
 ## 2026-12-18 — #203, #204: a run that an executor is starting counts as taken
 - Found in a code review of #202. Core's `Executor.run` creates the build under the queue lock but copies the item's actions, the approval marker among them, onto it only after the lock. In that gap the run is on no queue item and on no marked build.
   - #203: the startup recovery submitted such a run again.
