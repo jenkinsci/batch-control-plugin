@@ -251,6 +251,12 @@ public class ChangeRecordRedactionTest {
         assertTrue(csv.contains(record.getId()), "guard: changes.csv must export the record " + record.getId() + ":\n" + csv);
 
         assertAll("a stored CONFIGURE diff must be shown with the SecretBytes ciphertext as " + MASK,
+                () -> assertFalse(reread.contains(body(keystoreCipher)), "the diff read through the store API must not carry the"
+                        + " stored ciphertext of the added line:\n" + reread),
+                () -> assertFalse(reread.contains(body(olderCipher)), "the diff read through the store API must not carry the"
+                        + " stored ciphertext of the removed line:\n" + reread),
+                () -> assertEquals(2, occurrences(reread, masked(KEYSTORE)), "the diff read through the store API must show both"
+                        + " stored values as " + masked(KEYSTORE) + ":\n" + reread),
                 () -> assertFalse(source.contains(body(keystoreCipher)), "the change records screen must not send the stored"
                         + " ciphertext of the added line to the viewer"),
                 () -> assertFalse(source.contains(body(olderCipher)), "the change records screen must not send the stored"
