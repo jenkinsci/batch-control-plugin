@@ -368,11 +368,21 @@ The fixed schema is deliberate: no user-defined templates (section 10).
   Google Chat URLs are HTTPS anyway, so an HTTPS-only rule for them would
   protect little, and `http://` keeps self-hosted relays and the tests' local
   receiver possible. (Changed at implementation start, 2026-12-18.)
-- **Retries.** Up to two retries, after 2 s and 10 s, on a connection failure,
-  a timeout, HTTP 429 (honouring `Retry-After` given in seconds or as an
-  HTTP-date, capped at 30 s) or 5xx. No retry on any other 4xx: the webhook is
-  gone or the payload is wrong, and repeating it helps nobody. While a channel
-  is on the failure monitor, a delivery makes one attempt without retries.
+- **Retries.** Up to two retries, after 2 s and 10 s, when nothing was sent (a
+  refused connection, a connect timeout, an unknown host), on HTTP 429
+  (honouring `Retry-After` given in seconds or as an HTTP-date, capped at 30 s)
+  or 5xx. No retry on any other 4xx: the webhook is gone or the payload is
+  wrong, and repeating it helps nobody. No retry either after a request timeout
+  or another connection error once the request may have reached the receiver:
+  chat webhooks have no idempotency key, so a retry could post the same card
+  twice (SPEC 13: each subscribed event once). That message is lost and counts
+  as a failed delivery. The retry-delay tunable uses at most two entries. While
+  a channel is on the failure monitor, a delivery makes one attempt without
+  retries. (Code review, 2026-12-18.)
+- **A save retires what it changed.** A queued delivery is posted only when a
+  channel with the same name and the same settings is still configured; a save
+  that removes, renames or changes a channel drops its queued deliveries and
+  clears its failure streak. A save that leaves a channel unchanged keeps both.
 - **The URL is never logged.** It is the credential. Log lines name the
   channel, the event, the request id, the HTTP status and at most the URL's
   scheme and host; an exception is logged by class and a message from which
