@@ -13,6 +13,27 @@
 
 ---
 
+## 2026-12-18 — e2e-21: every user-reachable method that no e2e scenario ran now has a check
+- **Question:** "are there places e2e misses, and does everything really work?"
+  - The starting point was the JaCoCo record of the whole CI e2e suite on `main` a05f81ef: 72 plugin methods of three or more lines that no scenario ran, plus known gap 1, the crash-recovery resubmission.
+  - Sorted into 34 A (a user can reach it), 30 B (a user cannot, each with its reason and its `src/test` cover) and 8 C (dead code).
+- **Delegated:** e2e-tester ← a check for every A item.
+  - Seven drivers in `e2e/r30/` and six CI units, run in a ninth CI group, "recovery and gap checks".
+  - `crash.py` reaches known gap 1 on a real Jenkins: a SIGKILL 0.93 s after the approval, then one resubmission after the start.
+- **Results:**
+  - The whole group, run locally on a fresh stack: 81 PASS, 3 FAIL, 0 BLOCKED. The three FAILs are `surfaces.py` AJ, which reproduces #205. This branch merges #212's fix, so CI runs AJ against it.
+  - Suspected bug 1 became #205, now #212.
+  - Bugs found while reading the recovery and expiry paths around this audit: #203, #204 (both in #211) and #206 (decision pending).
+- **Recorded, not acted on:**
+  - The 8 C items are unused but do nothing wrong; removing them is left for a human call.
+  - The 8 UX observations wait for human judgement (UX fixes only on request).
+  - Core leaves a request naming a build that a kill before `build.xml` removed. The plugin never ran it twice.
+- **Requests from e2e-21:**
+  - #205 decision: the newest property wins, as the issue states.
+  - Matrix row and fix: #212.
+  - The LIMITATIONS request lapsed with the fix; item 59 covers the upgrade.
+- **Open requests:** the C-item cleanup, deferred as above.
+
 ## 2026-12-18 — #205: a Pipeline properties step leaves one Batch Control property, in force at once
 - Found by the e2e coverage-gap audit (e2e-21; `e2e/r30/surfaces.py` AJ). On a job that already carried the property, which is every job created while run control is on, a `properties([batchControl(...)])` step added a second copy. The configure page showed the step's copy, and the plugin enforced the old one until the job's next build.
 - Decided by the main session, as the issue states: the step has the effect of a configure-page save. The newest copy wins, its settings are in force from the next start, and activation is unchanged.
