@@ -386,9 +386,18 @@ def shoot(s, target, name):
     return s.shot(target, name)
 
 
+CHUNK_CSS = "div.repeated-chunk:has(input[name='stapler-class'][value^='" + BC + ".ops.'])"
+
+
 def chunks(page):
     """The channel blocks of the hetero list, in order."""
-    return page.locator("div.repeated-chunk:has(input[name='stapler-class'][value^='" + BC + ".ops.'])")
+    return page.locator(CHUNK_CSS)
+
+
+def live_count(page):
+    """The channel blocks not being deleted (core's "fade-out"), counted in one evaluation of the page."""
+    return page.evaluate("(sel) => [...document.querySelectorAll(sel)].filter(b => !b.classList.contains('fade-out'))"
+                         ".length", CHUNK_CSS)
 
 
 def tick_box(box, on=True):
@@ -507,18 +516,82 @@ def options_of(blk, field="credentialsId"):
         "os => os.map(o => [o.value, o.textContent.trim(), o.selected])")
 
 
+# UX-3 (b), evaluated in the page in one go: the blocks and their marks are read in the same task, so a block that
+# core removes at the end of its fade-out cannot vanish between counting the blocks and reading one of them (e2e-23:
+# on CI the deleted block left the page while a per-block read was under way, and the read waited for it for 20 s).
+# {position: [texts]} counts a mark only where it is in the block's Name field (the form item holding _.name);
+# "stray" is every mark outside the live blocks' (a block being deleted keeps its own until it leaves the page).
+MARKS_FN = """(sel) => {
+  const all = document.querySelectorAll('.batch-control-duplicate-name').length;
+  const live = [...document.querySelectorAll(sel)].filter(b => !b.classList.contains('fade-out'));
+  const at = {};
+  let inside = 0;
+  live.forEach((b, i) => {
+    const marks = [...b.querySelectorAll('.batch-control-duplicate-name')];
+    inside += marks.length;
+    const texts = marks.filter(m => {
+      const item = m.closest('.jenkins-form-item');
+      return item !== null && b.contains(item) && item.querySelector("input[name='_.name']") !== null;
+    }).map(m => m.innerText.trim());
+    if (texts.length) at[i + 1] = texts;
+  });
+  return {at: at, stray: all - inside};
+}"""
+
+
 def marks_at(page):
     """UX-3 (b): {1-based position of a channel block (not one being deleted): [mark texts under its Name field]}, only
     blocks with a mark; and the marks found anywhere else in the list (expected none)."""
-    at, total = {}, page.locator(".batch-control-duplicate-name").count()
-    inside = 0
-    live = [b for b in chunks(page).all() if "fade-out" not in (b.get_attribute("class") or "")]
-    for i, b in enumerate(live):
-        texts = b.locator(".jenkins-form-item:has(input[name='_.name']) .batch-control-duplicate-name").all_inner_texts()
-        inside += len(b.locator(".batch-control-duplicate-name").all())
-        if texts:
-            at[i + 1] = [t.strip() for t in texts]
-    return at, total - inside
+    r = page.evaluate(MARKS_FN, CHUNK_CSS)
+    return {int(k): v for k, v in r["at"].items()}, r["stray"]
+
+
+def delete_watched(page, index):
+    """T-E2E-89: deletes the index-th (0-based) live channel block with a real click and records, in the page, the
+    marks of the other blocks while the deleted one is still on the page: once in the same task as the click (a
+    document listener added now runs after core's listener on the button, which starts the fade-out, and after the
+    adjunct's, which re-marks), then at every animation frame until core removes the block. Waits for the removal.
+    Returns {"armed", "click": {...}, "last_on_page": {...}, "frames", "removed"}; each snapshot has "at" (as
+    marks_at), "fading" (the block has "fade-out") and "connected"."""
+    armed = page.evaluate("""([sel, index]) => {
+      const marks = """ + MARKS_FN + """;
+      const live = [...document.querySelectorAll(sel)].filter(b => !b.classList.contains('fade-out'));
+      const block = live[index];
+      const button = block ? block.querySelector('button.repeatable-delete') : null;
+      const rec = {armed: button !== null, click: null, last_on_page: null, frames: 0, removed: false};
+      window.__r31Delete = rec;
+      if (button === null) return false;
+      const take = () => ({at: marks(sel).at, fading: block.classList.contains('fade-out'),
+                           connected: block.isConnected});
+      const frame = () => {
+        if (block.isConnected) {
+          rec.frames += 1;
+          rec.last_on_page = take();
+          requestAnimationFrame(frame);
+        } else {
+          rec.removed = true;
+        }
+      };
+      const onClick = (e) => {
+        if (!(e.target instanceof Node) || !button.contains(e.target)) return;
+        document.removeEventListener('click', onClick);
+        rec.click = take();
+        rec.last_on_page = rec.click;
+        requestAnimationFrame(frame);
+      };
+      document.addEventListener('click', onClick);
+      button.setAttribute('data-r31-delete', 'armed');
+      return true;
+    }""", [CHUNK_CSS, index])
+    if armed:
+        page.locator("button[data-r31-delete=armed]").click()
+        poll(lambda: page.evaluate("() => window.__r31Delete.removed"), timeout=10, interval=0.2,
+             what="the deleted block left the page")
+    rec = page.evaluate("() => window.__r31Delete")
+    for key in ("click", "last_on_page"):
+        if rec.get(key):
+            rec[key]["at"] = {int(k): v for k, v in rec[key]["at"].items()}
+    return rec
 
 
 def csp_violations(session):
@@ -923,17 +996,18 @@ def sec_D():
           shown=re.sub(r"\s+", " ", body)[:400])
     check("D", "[UX-3 (b)] (T-E2E-89) the re-shown refused page marks blocks 1 and 7 on load", shown == {1: [mark], 7: [mark]},
           marks=shown)
-    live = [b for b in chunks(p).all() if "fade-out" not in (b.get_attribute("class") or "")]
-    if len(live) == 7:
-        live[6].locator("button.repeatable-delete").first.click()
-    p.wait_for_timeout(100)
-    at_once, _ = marks_at(p)
+    live = live_count(p)
+    watched = delete_watched(p, 6) if live == 7 else {}
     poll(lambda: chunks(p).count() == 6, timeout=10, interval=0.3, what="the seventh block removed")
     settled, _ = marks_at(p)
+    on_page = watched.get("last_on_page") or {}
     check("D", "[UX-3 (b)] (T-E2E-89) deleting the seventh block on the re-shown page clears the first block's mark at "
-          "once (before the block's fade-out ends) and after it (premise: both blocks were marked before the delete)",
-          shown == {1: [mark], 7: [mark]} and len(live) == 7 and not at_once and not settled,
-          blocks=len(live), before=shown, at_once=at_once, settled=settled)
+          "once (read in the page while the deleted block is still on it) and after it (premise: both "
+          "blocks were marked before the delete)",
+          shown == {1: [mark], 7: [mark]} and live == 7 and bool(watched.get("armed")) and on_page.get("connected")
+          is True and on_page.get("at") == {} and not settled,
+          blocks=live, before=shown, at_click=watched.get("click"), last_on_page=on_page,
+          frames=watched.get("frames"), removed=watched.get("removed"), settled=settled)
     check("D", "[UX-3] no CSP violation in the console of the refused page", not csp_violations(s),
           console=csp_violations(s)[:3])
     s.done()
