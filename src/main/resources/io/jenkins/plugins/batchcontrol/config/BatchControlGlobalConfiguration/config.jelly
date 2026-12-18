@@ -1,5 +1,5 @@
 <?jelly escape-by-default='true'?>
-<j:jelly xmlns:j="jelly:core" xmlns:f="/lib/form" xmlns:l="/lib/layout">
+<j:jelly xmlns:j="jelly:core" xmlns:st="jelly:stapler" xmlns:f="/lib/form" xmlns:l="/lib/layout">
   <f:section title="Batch Control">
     <!-- e2e-04 FD-15: a refused save of /batch-control-configuration/ re-renders this form inside
          the same POST (BatchControlConfigurationLink#doConfigSubmit). The draft it binds drops an
@@ -98,7 +98,23 @@
       <f:entry title="Chat and webhook notifications" field="notificationChannels">
         <j:choose>
           <j:when test="${instance.notificationChannelsEditable}">
-            <f:repeatableHeteroProperty field="notificationChannels" hasHeader="true" addCaption="Add channel"/>
+            <!-- D-88 R1: says that this submission rendered the editable list. Core's hetero list
+                 sends no "notificationChannels" once the last channel is deleted, so only this
+                 value tells "every channel deleted" (the list becomes empty) from a submission
+                 that never carried the list (the stored list is kept). Not inside a named
+                 element, so it sits in the configuration's own JSON object, next to
+                 "notificationChannels", on this page and on Manage Jenkins > System. Never bound
+                 or stored. Rendered only here: the read-only summary below must not carry it. -->
+            <input type="hidden" name="notificationChannelsShown" value="true"/>
+            <!-- D-88 UX-3 (b), UX-4 (ui/channelList.js, an adjunct: no inline script): marks every
+                 channel block whose name another block also has, and closes the "Add channel"
+                 menu on Escape. The script finds the list by this attribute. A plain div: it adds
+                 no JSON level. -->
+            <st:adjunct includes="io.jenkins.plugins.batchcontrol.ui.batch-control"/>
+            <st:adjunct includes="io.jenkins.plugins.batchcontrol.ui.channelList"/>
+            <div data-batch-control-channel-list="true">
+              <f:repeatableHeteroProperty field="notificationChannels" hasHeader="true" addCaption="Add channel"/>
+            </div>
           </j:when>
           <j:otherwise>
             <j:set var="bcChannels" value="${instance.notificationChannels}"/>
@@ -107,62 +123,73 @@
                 <div>No chat or webhook channels are configured.</div>
               </j:when>
               <j:otherwise>
-                <table class="jenkins-table jenkins-table--small" data-batch-control-channels="read-only">
-                  <thead>
-                    <tr>
-                      <th scope="col">Name</th>
-                      <th scope="col">Type</th>
-                      <th scope="col">Webhook URL credential</th>
-                      <th scope="col">Folder</th>
-                      <th scope="col">Events</th>
-                      <th scope="col">Reason in messages</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <j:forEach var="c" items="${bcChannels}">
-                      <j:set var="bcType" value="${c.class.name}"/>
+                <!-- D-88 UX-5: names, folders and credential ids are usually hyphenated
+                     ("r31-slack"); their cells do not wrap, so they never break at a hyphen. The
+                     table scrolls inside this box on a narrow window instead of widening the
+                     page. The events cell keeps a readable width, so a narrow window scrolls the
+                     box rather than stacking one word per line. The event labels are the channel
+                     titles (UX-1). -->
+                <st:adjunct includes="io.jenkins.plugins.batchcontrol.ui.batch-control"/>
+                <div class="batch-control-scroll-x">
+                  <table class="jenkins-table jenkins-table--small" data-batch-control-channels="read-only">
+                    <thead>
                       <tr>
-                        <td>${c.name}</td>
-                        <td>
-                          ${c.descriptor.displayName}
-                          <j:if test="${bcType == 'io.jenkins.plugins.batchcontrol.ops.SlackChannel'}">
-                            <div class="jenkins-description">
-                              <j:choose>
-                                <j:when test="${c.mentionGroupId != null}">Mentions user group <code>${c.mentionGroupId}</code></j:when>
-                                <j:otherwise>Mentions no user group</j:otherwise>
-                              </j:choose>
-                            </div>
-                          </j:if>
-                          <j:if test="${bcType == 'io.jenkins.plugins.batchcontrol.ops.GenericWebhookChannel'}">
-                            <div class="jenkins-description">
-                              <j:choose>
-                                <j:when test="${c.signingCredentialsId != null}">Signed with credential <code>${c.signingCredentialsId}</code></j:when>
-                                <j:otherwise>Unsigned</j:otherwise>
-                              </j:choose>
-                            </div>
-                          </j:if>
-                        </td>
-                        <td><code>${c.credentialsId}</code></td>
-                        <td>
-                          <j:choose>
-                            <j:when test="${empty(c.folder)}">All requests</j:when>
-                            <j:otherwise><code>${c.folder}</code></j:otherwise>
-                          </j:choose>
-                        </td>
-                        <td>
-                          <j:set var="bcEvents" value="${c.events}"/>
-                          <j:choose>
-                            <j:when test="${empty(bcEvents)}">None</j:when>
-                            <j:otherwise>
-                              <j:forEach var="e" items="${bcEvents}" varStatus="st">${e.title}<j:if test="${!st.last}">, </j:if></j:forEach>
-                            </j:otherwise>
-                          </j:choose>
-                        </td>
-                        <td>${c.includeReason ? 'Included' : 'Not included'}</td>
+                        <th scope="col">Name</th>
+                        <th scope="col">Type</th>
+                        <th scope="col">Webhook URL credential</th>
+                        <th scope="col">Folder</th>
+                        <th scope="col">Events</th>
+                        <th scope="col">Reason in messages</th>
                       </tr>
-                    </j:forEach>
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody>
+                      <j:forEach var="c" items="${bcChannels}">
+                        <j:set var="bcType" value="${c.class.name}"/>
+                        <tr>
+                          <td class="batch-control-nowrap">${c.name}</td>
+                          <td>
+                            ${c.descriptor.displayName}
+                            <!-- The ids in these notes stay whole too; the sentence around them may
+                                 wrap. -->
+                            <j:if test="${bcType == 'io.jenkins.plugins.batchcontrol.ops.SlackChannel'}">
+                              <div class="jenkins-description">
+                                <j:choose>
+                                  <j:when test="${c.mentionGroupId != null}">Mentions user group <code class="batch-control-nowrap">${c.mentionGroupId}</code></j:when>
+                                  <j:otherwise>Mentions no user group</j:otherwise>
+                                </j:choose>
+                              </div>
+                            </j:if>
+                            <j:if test="${bcType == 'io.jenkins.plugins.batchcontrol.ops.GenericWebhookChannel'}">
+                              <div class="jenkins-description">
+                                <j:choose>
+                                  <j:when test="${c.signingCredentialsId != null}">Signed with credential <code class="batch-control-nowrap">${c.signingCredentialsId}</code></j:when>
+                                  <j:otherwise>Unsigned</j:otherwise>
+                                </j:choose>
+                              </div>
+                            </j:if>
+                          </td>
+                          <td class="batch-control-nowrap"><code>${c.credentialsId}</code></td>
+                          <td class="batch-control-nowrap">
+                            <j:choose>
+                              <j:when test="${empty(c.folder)}">All requests</j:when>
+                              <j:otherwise><code>${c.folder}</code></j:otherwise>
+                            </j:choose>
+                          </td>
+                          <td class="batch-control-channel-events">
+                            <j:set var="bcEvents" value="${c.events}"/>
+                            <j:choose>
+                              <j:when test="${empty(bcEvents)}">None</j:when>
+                              <j:otherwise>
+                                <j:forEach var="e" items="${bcEvents}" varStatus="bcEventStatus">${e.channelTitle}<j:if test="${!bcEventStatus.last}">, </j:if></j:forEach>
+                              </j:otherwise>
+                            </j:choose>
+                          </td>
+                          <td>${c.includeReason ? 'Included' : 'Not included'}</td>
+                        </tr>
+                      </j:forEach>
+                    </tbody>
+                  </table>
+                </div>
               </j:otherwise>
             </j:choose>
             <div class="jenkins-description">
