@@ -22,7 +22,31 @@
   - Red on main dd8b4d5f with only the test: 2 of 2, on the value assertions.
   - Green on the branch: 21 change-record, config-audit and store classes (87 tests), SpotBugs 0.
   - JDK 21, Windows and the rest of the suite are left to CI.
-- Waiting on the human: the merge, which releases through CD.
+- Waiting on the human: the release; the cd workflow is run by hand.
+
+## 2026-12-18 — #206: an invalidated approval's starting build is aborted before its first step
+- **Problem:** a rename, move (D-21) or delete (#38) ended a request INVALIDATED while an executor was starting its run. The build ran anyway: rename and move ran it to SUCCESS. On delete the build fired `onStarted`, so the request was marked EXECUTED and the first step ran before core's interrupt took effect.
+- **Decided by the human (2026-12-18, "proceed as you recommend"):** abort the starting run. Recorded on issue #206.
+- **Delegated:**
+  - test-author ← T-07-20..26, notes 387 and 388:
+    - Red on dd8b4d5f: rename and move (SUCCESS, step ran), delete and folder delete (EXECUTED, first step ran).
+    - Guards: a run past `onStarted` keeps running and stays EXECUTED; a queued run is cancelled; with both switches off nothing is stopped.
+  - core-dev ← `StartingRunStopListener`:
+    - Its `RunListener#setUpEnvironment` stops an `AbstractBuild` whose request is INVALIDATED, or whose job is being deleted per core's `ItemDeletion`, which is registered after every veto. This happens before the workspace, SCM and steps, with `RequestInvalidatedInterruption`, so the build ends ABORTED.
+    - `onStarted` does not mark EXECUTED during a deletion.
+    - No new state and no store change. Pipeline is not covered (no `workflow-api` dependency), so it behaves as before.
+  - release-manager ← LIMITATIONS item 7 (the starting-build exception and the Pipeline gap) and a cross-reference in item 30.
+- **Results** (local, JDK 25):
+  - The class 7/7 on two runs.
+  - 45 neighbouring invalidation, rename/move/delete, recovery, expiry and gate classes (222 tests) green.
+  - `-DskipTests verify` clean. JDK 21 and Windows are left to CI.
+- **Settled with this entry** (the human took the recommendations):
+  - The `ItemListener#onLoaded()` proposal is not taken. #211 closed the correctness gap, and the remaining window only affects test timing.
+  - The #205 startup pass is kept.
+- **Open, for the human:**
+  - Pipeline coverage of #206 would need `workflow-api` as an optional dependency.
+  - Whether D-21 invalidation should apply while run control is off: T-07-25 shows the request INVALIDATED while its run completes, unchanged from before.
+- **Requests deferred:** ARCHITECTURE §2 row for the new listener (human-only file).
 
 ## 2026-12-18 — e2e-21: every user-reachable method that no e2e scenario ran now has a check
 - **Question:** "are there places e2e misses, and does everything really work?"

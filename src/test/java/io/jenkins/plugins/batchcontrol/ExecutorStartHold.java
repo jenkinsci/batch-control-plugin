@@ -19,7 +19,8 @@ import org.jvnet.hudson.reactor.Milestone;
  * Holds the executor that starts one restored queue item inside core's start of a build, after
  * the build exists and before the item's actions are copied onto it, while Jenkins completes its
  * startup (matrix note 383, issue #203), or, armed by {@link #armUntilReleased}, holds the executor
- * that starts one queue item there until the test releases it (matrix note 385, issue #204).
+ * that starts one queue item there until the test releases it or the executor is interrupted
+ * (matrix notes 385 and 387, issues #204 and #206).
  *
  * <p>Core 2.568.3's {@code hudson.model.Executor#run} starts a queue item in two steps. Under the
  * queue lock ({@code Queue.callWithLock}) it removes the item from the pending list
@@ -58,7 +59,11 @@ import org.jvnet.hudson.reactor.Milestone;
  * calls {@link #release}, at most {@link #HOLD_LIMIT_SECONDS} from the catch; the gate stays inert.
  * The test waits for the catch with {@link #awaitCatch}, acts while {@link #holding} is true, then
  * releases; it must assert {@link #restoredCatches()} is 1 and {@link #releasedByTest()} is true,
- * otherwise the executor was not held while the test acted.
+ * otherwise the executor was not held while the test acted. An interruption of the held executor
+ * ({@code Executor#interrupt}, as core's deletion of a job does) also ends the hold: the interrupt
+ * status is restored for the executor's code that follows, {@link #releasedByTest()} is false and
+ * {@link #interruptedWhileHeld()} is true. A test whose action may interrupt the executor asserts
+ * that one of the two is true, so the hold never ended by its limit.
  *
  * <p>Written from docs/ARCHITECTURE.md section 2, docs/SPEC.md items 4 and 7, issues #203 and #204
  * and core 2.568.3's {@code hudson.model.Executor#run}, {@code hudson.model.Run#getEstimatedDuration},
@@ -101,6 +106,7 @@ public final class ExecutorStartHold implements InitReactorListener {
         volatile Long markedItemFirstSeenMillis;
         volatile boolean holding;
         volatile Boolean releasedByTest;
+        volatile Boolean interruptedWhileHeld;
 
         Armed(String job, long restoredItemId, Predicate<Queue.Item> marked, CountDownLatch release) {
             this.job = job;
@@ -155,6 +161,15 @@ public final class ExecutorStartHold implements InitReactorListener {
     static Boolean releasedByTest() {
         Armed a = armed;
         return a == null ? null : a.releasedByTest;
+    }
+
+    /**
+     * Whether a hold armed by {@link #armUntilReleased} ended because its executor was interrupted,
+     * or {@code null} if it has not ended.
+     */
+    static Boolean interruptedWhileHeld() {
+        Armed a = armed;
+        return a == null ? null : a.interruptedWhileHeld;
     }
 
     /** Makes the hold and the gate inert again. */
@@ -224,14 +239,17 @@ public final class ExecutorStartHold implements InitReactorListener {
         a.holding = true;
         a.caught.countDown();
         boolean released = false;
+        boolean interrupted = false;
         try {
             released = a.release.await(HOLD_LIMIT_SECONDS, TimeUnit.SECONDS);
         } catch (InterruptedException e) {
+            interrupted = true;
             Thread.currentThread().interrupt();
         } finally {
             a.heldMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - caughtAt);
             a.levelAtRelease = Jenkins.get().getInitLevel();
             a.releasedByTest = released;
+            a.interruptedWhileHeld = interrupted;
             a.holding = false;
         }
     }
@@ -299,7 +317,8 @@ public final class ExecutorStartHold implements InitReactorListener {
         if (a.release != null) {
             return "armed item's executor caught " + a.restoredCatches.get() + " time(s), other executors' calls "
                     + a.otherExecutorCalls.get() + "; held now: " + a.holding + "; held " + a.heldMillis
-                    + " ms, released by the test: " + a.releasedByTest + "; at the catch the build was listed: "
+                    + " ms, released by the test: " + a.releasedByTest + ", interrupted: " + a.interruptedWhileHeld
+                    + "; at the catch the build was listed: "
                     + a.buildListedAtCatch + ", the item was queued: " + a.itemQueuedAtCatch;
         }
         return "gate seen " + a.gatesSeen.get() + " time(s), released by the catch: " + a.gateReleasedByCatch
