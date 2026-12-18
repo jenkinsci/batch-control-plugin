@@ -13,10 +13,63 @@
 
 ---
 
+## 2026-12-18 — D-88 follow-up: UX items and code-review fixes (#207, PR #210)
+- Owner request: apply the D-88 UX notes, and run `/code-review high` on the branch. PR #210 stays unmerged until the owner says so.
+- Contract: UX-1..UX-9 (e2e-22 UX observations, spec-review m-2/m-3, ui-dev notes) and R1..R7 (10 review findings, 8 accepted). No SPEC change; e-mail wording unchanged.
+  - Not applied:
+    - a generic "active / wants events without recipients" hook on `BatchControlNotifier`: it changes the ARCHITECTURE extension point, so it is a proposal for the owner;
+    - one reused HttpClient: after R3 a POST lost on a stale pooled connection would not be retried.
+  - Not changed:
+    - the credentials dialog's Global default scope (credentials plugin);
+    - reason off by default (D-88 privacy);
+    - delete without confirmation (core).
+- Delegated:
+  - test-author ← T-13-101..126, T-E2E-89..92, note 391; red on 441cb947 (686c53ca).
+  - core-dev ← 1202e0b3:
+    - channel titles ("New request awaiting a decision", "Request routed to new approvers");
+    - the warning time in the plugin clock's zone;
+    - both positions named for a duplicate name;
+    - credential labels `<id> (<description>)` / `<id> (not found)` and not-found / not-Secret-text warnings;
+    - a default subscription stored as none;
+    - R1 a partial configSubmit keeps the channels;
+    - R2 queued deliveries follow the current settings;
+    - R3 retry only what was never sent;
+    - R4 JCasC gets the form's checks;
+    - R5 at most two retries;
+    - R6 shared descriptor code;
+    - R7 the canceller from the record.
+  - ui-dev ← 773821ab, 0f2909b2:
+    - channel titles on the forms and the table;
+    - duplicate marks and Escape on the add menu (`ui/channelList.js`);
+    - a no-wrap read-only table in a scroll box;
+    - `c:select` with Add;
+    - help.
+  - release-manager ← USER-GUIDE, LIMITATIONS 71 (new) plus 65 and 69, the shard comment (12d2b236), and the image alt texts.
+  - e2e-tester ← `r31-channels` updated and extended (sections K, M), three images retaken, e2e-23 (ff92a6e1, 7a9d1048, fcca34db).
+  - Main session: design doc §6, §8 (441cb947, 1c931e37).
+- Results:
+  - Local `mvn clean verify` on 31 channel, configuration, notification, mail and dependency classes: 158/0, SpotBugs 0.
+  - e2e `r31-channels`: 105/0 on 1202e0b3, 71/34 on dabfb1ca.
+  - The full suite and the e2e groups run on the fork's CI.
+- Not covered:
+  - real Slack, Teams and Google Chat (unchanged; a free Slack workspace would allow a Slack check);
+  - R4, R5 and R7 have no e2e red check (JUnit only).
+- Waiting, owner's view on:
+  - the new UX notes (e2e-23, ui-dev):
+    - a new credential not selected after Create;
+    - "Global" meaning the domain and then the scope;
+    - positions named on blocks without numbers;
+    - R2 drops only logged at INFO;
+    - the read-only table repeating the default titles;
+    - the Events column min-width ui-dev added beyond the contract;
+  - ARCHITECTURE §2 m-8;
+  - the notifier-hook proposal.
+- Open requests: none.
+
 ## 2026-12-18 — D-88: chat and webhook notifications for approvers (#207)
 - Owner request: notify approvers in Slack and other channels when a request is created. Design `docs/DESIGN-CHAT-NOTIFICATIONS.md` (prior art: Slack, Office 365 Connector, Interactive CI, Telegram, Mattermost and Google Chat notifier plugins, borrowed as patterns, no dependency on them); D-88, five SPEC 13 criteria and the ARCHITECTURE §2 row approved by the owner as drafted. Stage 2 (Slack app, per-person delivery) and folder-level approvers are deferred.
 - Delegated:
-  - release-manager ← `credentials` and `plain-credentials` as required dependencies; README, README.ko, USER-GUIDE "Chat and webhook notifications", LIMITATIONS 59–70; the `chat and webhook channels` test shard.
+  - release-manager ← `credentials` and `plain-credentials` as required dependencies; README, README.ko, USER-GUIDE "Chat and webhook notifications", LIMITATIONS 59–70 (71 added in the follow-up); the `chat and webhook channels` test shard.
   - test-author ← T-13-24..77 (red first), then T-13-78..100 for the review findings, T-E2E-82..88; notes 387–390.
   - core-dev ← `ops.NotificationChannel` with Slack (Block Kit), Teams (Workflows, Adaptive Card 1.4), Google Chat (cardsV2) and a signed generic JSON webhook; per-channel bounded executors, no redirects, Jenkins proxy, retries with `Retry-After`, `ChannelFailureMonitor`; webhook URLs as Secret text credentials, configurable by Overall/Administer only.
   - ui-dev ← the channel list in "Notifications and strategy", a read-only view for Manage-only users, the test button, the failure warning, help.
