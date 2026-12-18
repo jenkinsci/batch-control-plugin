@@ -13,6 +13,20 @@
 
 ---
 
+## 2026-12-18 — #205: a Pipeline properties step leaves one Batch Control property, in force at once
+- Found by the e2e coverage-gap audit (e2e-21; `e2e/r30/surfaces.py` AJ). On a job that already carried the property, which is every job created while run control is on, a `properties([batchControl(...)])` step added a second copy. The configure page showed the step's copy, and the plugin enforced the old one until the job's next build.
+- Decided by the main session, as the issue states: the step has the effect of a configure-page save. The newest copy wins, its settings are in force from the next start, and activation is unchanged.
+- Delegated:
+  - test-author ← T-06-119..126 and T-06a-116..118 (note 386). Red on a05f81ef: the property count, the enforcement, the lock case, the CONFIGURE record diff and the two-copy start. Guards: the configure-page twins, a job without the property, a one-copy start.
+  - core-dev ← `NewestJobPropertyListener`. A save listener that runs before the change recording and the D-58 guard keeps only the newest copy, within the same save. A startup pass does the same for jobs that already hold two copies.
+  - release-manager ← USER-GUIDE "Configure jobs" (the step is a configure-page save) and LIMITATIONS item 59 (the upgrade keeps the newest copy, which can relax a job whose enforced copy was stricter).
+- Results:
+  - Locally (JDK 25): both #205 classes green (11 tests, twice).
+  - 263 classes around the job property, activation, change control and the D-58 guard (1184 tests) green.
+  - JDK 21 and Windows are left to CI.
+- Decided without a DECISIONS entry, reported to the human: the startup pass for jobs that already hold two copies.
+- Open requests: none.
+
 ## 2026-12-17 — Upstream jobs are entry points: tests and docs (community question)
 - Asked on community.jenkins.io (topic 37730, post #2): is a person's run of an unprotected upstream Pipeline that calls a protected job told apart from the same upstream's timer run, including multi-hop chains? Measured: no. The gate judges the submission's own cause (D-47) and only the job directly above (D-16), plus activation (D-46); `getUpstreamCauses()` is not read. Existing behaviour, now pinned and documented; no code change.
 - Delegated:
