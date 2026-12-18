@@ -376,6 +376,30 @@ is carried over, since it can only narrow who may approve. If your instance
 generates jobs from scripts, read [the automation
 note](LIMITATIONS.md#automation-and-generated-jobs) first.
 
+**A Pipeline `properties` step is a configure-page save.** A
+`properties([batchControl(...)])` step in a job's Pipeline script replaces the
+job's Batch Control property, including the lock a new job starts with, exactly
+as saving the same values on the job's configure page does:
+
+- The job holds one Batch Control property, the step's, and its settings are in
+  force from the job's next start.
+- The save is recorded as one `CONFIGURE` change by the account the build runs
+  as: SYSTEM, unless Authorize Project or another queue item authenticator sets
+  one.
+- The step needs no permission window, because Jenkins checks no permission
+  when the step saves the job. That is how Jenkins works, and Batch Control
+  does not change it.
+- Activation is not affected: a job that is not activated stays not activated,
+  whatever the step sets ([Activation](#activation-putting-a-job-into-service)).
+- A later run of the step without `batchControl` removes the property; the
+  lock does not come back.
+
+Before issue #205 was fixed, the step added a second copy to a job that already
+had the property (every job created while run control is on has one), and the
+old settings stayed in force until the job's next build. The first start after
+upgrading leaves such a job with only its newest copy; read [item
+59](LIMITATIONS.md#automation-and-generated-jobs) before you upgrade.
+
 [`e2e/`](../e2e/) holds a working reference configuration (Dockerfile, plugin
 list, security bootstrap, global settings) for the end-to-end suite; it is not a
 deployment template, but its init scripts show each of these four steps.
