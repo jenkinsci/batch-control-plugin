@@ -161,6 +161,48 @@ outside the job configuration.
   unattended only if its nearest computed-folder ancestor is activated. The
   child's page names that folder to viewers who may read it.
 
+### Upstream jobs are entry points
+
+A Pipeline `build` step submits the job it calls with one cause, an upstream
+cause naming the calling build, and the gate judges that cause alone. On the
+called job the run is therefore unattended whoever started the chain: a person's
+Build Now on a job above is not told apart from that job's timer. The called job
+must be activated, and `Block upstream triggers` and `Allowed upstream jobs` are
+matched against the job directly above; what started the chain, and any job in
+between, is not read.
+
+So every job that may call a protected job is an entry point to it, and so is
+every job that may call one of those. Listing B in `Allowed upstream jobs`
+trusts whatever can start B: if A calls B and B calls the protected job, the
+protected job runs whoever starts A, while A calling it directly is refused,
+which fails A
+([Limitations](#a-protected-job-refused-at-queue-entry-fails-its-caller)).
+A person who may build an entry point runs the protected job through it without
+a request, even with no permission on the protected job, and so do the entry
+point's timer and other triggers. What reaches the protected job, with which
+parameter values, is decided by whoever can change an entry point's script. An
+edit to a job's configuration is recorded with its diff, and while change
+control is on a user without standing `Item/Configure` makes one only through
+an approved window; a Pipeline script kept in Git changes outside Batch Control
+([out of scope](#out-of-scope-by-design)).
+
+- On the protected job, check `Block upstream triggers` and list in `Allowed
+  upstream jobs` only jobs that, with everything that can start them, you trust
+  as much as the protected job.
+- On each entry point whose manual run should need approval, check `Require
+  approval to run`: a person's run of the chain then takes one approved
+  request, for the entry point. Its timer keeps running it, and the protected
+  job through it, unless `Block cron (timer) triggers` is checked there too.
+
+The protected job's run record has cause `UPSTREAM` and no user; the person
+appears only on the record of the job they started. Jenkins' build page of the
+protected job shows the chain ("Started by upstream project … originally caused
+by …"). This was measured with builds running as SYSTEM, Jenkins' default.
+Under Authorize Project, where a build runs as the triggering user or another
+account, the `build` step's own `Item/Build` check on the called job could
+refuse the call before the gate is asked; that is not tested ([item
+58](LIMITATIONS.md#scope-of-control)).
+
 ### Where refusals are shown and recorded
 
 **Blocking happens only at queue entry.** Nothing interrupts a running build:
@@ -317,7 +359,8 @@ is no REST API for requests ([Roadmap](#roadmap)).
 The job configuration's **Batch Control** section, with inline help, holds
 `Require approval to run`, the two trigger overrides with their `Allowed
 upstream jobs` list, and an optional job-level approver list that narrows the
-global one.
+global one. Before allowing an upstream job, read [Upstream jobs are entry
+points](#upstream-jobs-are-entry-points).
 
 While run control is on, **every newly created job starts locked**: all three
 switches on and the allowed-upstream list empty, whoever created it and however.
