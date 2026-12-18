@@ -1064,19 +1064,23 @@ on the Jenkins container's compose network under the alias `r31-receiver`, with 
 127.0.0.1 port for the control calls, and removes it at its end (`ci/run.sh` removes it too, before the network, when a
 step was killed). It records every delivery (method, path, headers, the raw body) and every accepted TCP connection
 with its remote address, and answers the status set per path prefix (200 by default; the Teams path 202, as Workflows
-does; 500 on demand) with a body Jenkins must never show. Every webhook URL holds the marker `E2E31URL`, which no page,
-log line or JENKINS_HOME file may contain.
+does; 500 on demand) with a body Jenkins must never show. A rule can also hold the answer (`hold`, in ms, until
+`/_ctl/release`): the delivery is recorded and the connection stays open without an answer, a receiver that took the
+request and does not answer (section K). Every webhook URL holds the marker `E2E31URL`, which no page, log line or
+JENKINS_HOME file may contain.
 
 | Section | What it checks |
 |---|---|
 | A | arrangement: the receiver, folders `r31-pay`, `r31-other`, `r31-flaky` with approval-required jobs, the account `r31-inj` (Request, no Build) |
 | B | eight Secret text credentials created through Manage Jenkins > Credentials (seven System, one Global) |
 | C | no channel configured: a request is created, mailed and cancelled, and the receiver sees no connection from the Jenkins container (green on `main` too: D-12) |
-| D | six channels of the four types added on the Batch Control page; the Global-scope warning; Send test message per type (`HTTP 200`, Teams `HTTP 202` "accepted by Teams"); the generic sample signed; duplicate name refused with its message; every field kept after a reload; Manage Jenkins > System shows the list and its unchanged save keeps it |
-| E | `manager` (BatchControl/Manage): the read-only table, no inputs; their save and a crafted POST of a changed list (Playwright rewrites the form's `json`) keep `<notificationChannels>` byte for byte |
-| F | requester, approver-1, approver-2 in the browser: create, approve, reject, cancel; folder routing; one delivery per subscribed event; job, display names, decider or canceller, link, reason only where included; the D-38a notice; the generic signature checked with the USER-GUIDE's own `is_authentic()` (read from `docs/USER-GUIDE.md`); the approved run executed |
+| D | six channels of the four types added on the Batch Control page; Escape closes the "Add channel" menu and leaves the focus on its button (T-E2E-90); the credential list names `<id> (<description>)`; the Global-scope warning; a credential added with the field's **Add** button and the dialog's default scope is offered, not selected, and warns at once, every fill and check call a POST (T-E2E-92); the event boxes carry the channel titles; Send test message per type (`HTTP 200`, Teams `HTTP 202` "accepted by Teams"); the generic sample signed; no `<events>` stored for a default subscription; a duplicate name marked under both Name fields while typed, refused (400) naming both positions, marked again on the re-shown page, cleared by deleting one (T-E2E-89); every field kept after a reload; Manage Jenkins > System shows the list and its unchanged save keeps it |
+| E | `manager` (BatchControl/Manage): the read-only table with the channel titles, no inputs, names, ids and folders on one line at 1280 px and the table scrolling in its own box at 760 px (T-E2E-91); their save and a crafted POST of a changed list (Playwright rewrites the form's `json`) keep `<notificationChannels>` byte for byte; so does the administrator's partial `configSubmit` from `curl` (only `retentionMonths`) |
+| F | requester, approver-1, approver-2 in the browser: create, approve, reject, cancel, and a re-route over REST (`changeApprover`); folder routing; one delivery per subscribed event; job, display names, decider or canceller, link, reason only where included; the channel titles ("New request awaiting a decision", "Request routed to new approvers") in each type's title place, none saying "your decision", while the e-mail keeps its own; the D-38a notice; the generic signature checked with the USER-GUIDE's own `is_authentic()` (read from `docs/USER-GUIDE.md`); the approved run executed |
 | G | `r31-inj`'s full name and reason with `<!channel> @here <at>x</at> https://evil.example www.evil.example a@b.example` and U+202E, typed in the request form: Slack only `plain_text`, `unfurl_*` false; Teams `<` + U+2060; Google Chat HTML-escaped; U+2060 inside the addresses; no bidi control in the chat payloads; the raw values in the generic webhook |
-| H | three deliveries answered 500 (three attempts each, 2 s and 10 s apart under one delivery id); the Manage Jenkins warning names the channel and `HTTP 500`, the page source has no URL; the next success clears it; the container log has the WARNING lines and no URL |
+| H | three deliveries answered 500 (three attempts each, 2 s and 10 s apart under one delivery id); the Manage Jenkins warning names the channel and `HTTP 500`, the page source has no URL, its time is in the plugin clock's zone with the same zone name as the request page; an unchanged save keeps the warning; the next success clears it; the container log has the WARNING lines and no URL |
+| K | the receiver holds its answer on `r31-fail`'s path: one request gets exactly one attempt in 25 s (no retry after the 10 s request timeout) and the log says `timed out`; then three requests, the first held and two queued behind it, while the administrator re-points `r31-fail` to another credential under the same name and saves: neither URL receives the two queued ones, the log names each drop, and a later request reaches the new URL once |
+| M | `r31-other-url` deleted on its credential page (More actions, Delete credential): `r31-other`'s list shows `r31-other-url (not found)` first and selected, with the "not found" warning; the credential is put back; then the administrator deletes every channel in the browser and saves: the page sends `notificationChannelsShown` without `notificationChannels`, and the list is empty |
 | J | the USER-GUIDE's "Configuration as Code" block applied as written (the `${...}` values as system properties, through `ConfigurationAsCode.configureWith`, which merges it with the container's own `casc/jenkins.yaml`, as an operator's reload does): its credentials and channels, the other Batch Control settings as the merged files say, then a delivery to its unfiltered channels, signed with its secret. The re-applied container file resets the authorization strategy and the CI arrangement's `pendingTimeoutHours` 24, and the block replaces the system credentials: all three are put back after it |
 | L | the container log and every JENKINS_HOME file (plugins, war, coverage data excluded) hold no URL marker and no signing secret (a negative check: green on `main` too) |
 | Z | cleanup (always): channels emptied, credentials and retention put back, pending requests cancelled, receiver removed (`BC_R31_KEEP=1` keeps everything) |
@@ -1084,13 +1088,19 @@ log line or JENKINS_HOME file may contain.
 Against `main` (no channel feature), A, B and C pass, and so do L, F's core-flow check (the approved run ran) and G's
 premise; every D-88 check fails (2026-12-18: see `docs/reports/e2e-22.md`).
 
-`channels.py DF` runs the named sections (A first and the cleanup last are always added). Sections D and later need
-B's credentials, and F to H need D's channels. `BC_R31_DOC_IMAGES=1` (local, with Pillow) also writes
+`channels.py DF` runs the named sections (A first and the cleanup last are always added); the default order is
+A B C D E F G H K M J L. Sections D and later need B's credentials, and F to M need D's channels (K re-points
+`r31-fail`, M deletes them all; J brings its own). `BC_R31_DOC_IMAGES=1` (local, with Pillow) also writes
 `docs/images/chat-channel.png`, `chat-channels-read-only.png` and `chat-channel-warning.png` during D, E and H.
-Alone, on a fresh stack: `BC_UNITS=r31-channels PY=$PWD/venv/bin/python e2e/ci/run.sh 9/9` (about 2 minutes after
+Alone, on a fresh stack: `BC_UNITS=r31-channels PY=$PWD/venv/bin/python e2e/ci/run.sh 9/9` (about 3 minutes after
 the setup; against `main` about 13, because every delivery wait runs out). Again on a stack that run kept
 (`BC_KEEP=1`): `BC_BASE=http://localhost:18080/jenkins BC_MAIL_PORT=18025 BC_CONTAINER=bc-cov-9 venv/bin/python
 e2e/r31/channels.py` (without `BC_CONTAINER` on the plain `docker-compose.yml` stack, container `batch-control-e2e`).
+
+Against `dabfb1ca`, the branch before the D-88 UX follow-up and the code-review fixes (2026-12-18, e2e-23), the new
+checks fail where the old build does what they say it must not (PASS 71 / FAIL 34, about 7 minutes); the guards and
+the D-88 checks of e2e-22 pass, apart from six in F that find a chat payload by the new event titles (see
+`docs/reports/e2e-23.md`).
 
 ## e2e-16 driver (`r16/`)
 

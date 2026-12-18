@@ -10,7 +10,11 @@
  *                           connection with its remote address (so "no connection at all" can be shown, not only "no
  *                           request")
  *   POST /_ctl/rule?prefix=/hook/x&code=500    answer `code` for paths starting with the prefix (code 0 removes it)
- *   POST /_ctl/reset        forget the log, the connections and the rules
+ *   POST /_ctl/rule?prefix=/hook/x&code=200&hold=60000    the same, but record the delivery and then hold the answer
+ *                           for `hold` ms (a receiver that accepted the request and does not answer: the sender's
+ *                           request timeout runs out first) or until /_ctl/release
+ *   POST /_ctl/release      answer every held delivery now (with its rule's code)
+ *   POST /_ctl/reset        forget the log, the connections and the rules; release every held delivery
  *   GET  /_ctl/health       200 "ok"
  *
  * One request per connection (the answer says Connection: close). Content-Length and chunked request bodies are read.
@@ -42,6 +46,9 @@ public class Receiver {
     static final List<String> REQUESTS = new ArrayList<>();
     static final List<String> CONNECTIONS = new ArrayList<>();
     static final Map<String, Integer> RULES = new ConcurrentHashMap<>();
+    static final Map<String, Long> HOLDS = new ConcurrentHashMap<>();
+    static final Object RELEASE = new Object();
+    static long releases;
     static final AtomicLong SEQ = new AtomicLong();
 
     public static void main(String[] args) throws IOException {
@@ -120,11 +127,17 @@ public class Receiver {
             }
             int code = 200;
             int best = -1;
+            String matched = null;
             for (Map.Entry<String, Integer> rule : RULES.entrySet()) {
                 if (path.startsWith(rule.getKey()) && rule.getKey().length() > best) {
                     best = rule.getKey().length();
                     code = rule.getValue();
+                    matched = rule.getKey();
                 }
+            }
+            Long hold = matched == null ? null : HOLDS.get(matched);
+            if (hold != null && hold > 0) {
+                hold(hold);
             }
             respond(out, code, "text/plain; charset=utf-8", (RESPONSE_MARK + " seq " + seq + "\n").getBytes(StandardCharsets.UTF_8));
         } catch (IOException | RuntimeException e) {
@@ -162,12 +175,27 @@ public class Receiver {
                 }
                 String prefix = params.getOrDefault("prefix", "/hook/");
                 int code = Integer.parseInt(params.getOrDefault("code", "0"));
+                long hold = Long.parseLong(params.getOrDefault("hold", "0"));
                 if (code == 0) {
                     RULES.remove(prefix);
+                    HOLDS.remove(prefix);
                 } else {
                     RULES.put(prefix, code);
+                    if (hold > 0) {
+                        HOLDS.put(prefix, hold);
+                    } else {
+                        HOLDS.remove(prefix);
+                    }
                 }
-                respond(out, 200, "text/plain", ("rules " + RULES).getBytes(StandardCharsets.UTF_8));
+                respond(out, 200, "text/plain", ("rules " + RULES + " holds " + HOLDS).getBytes(StandardCharsets.UTF_8));
+            }
+            case "/_ctl/release" -> {
+                if (!"POST".equals(method)) {
+                    respond(out, 405, "text/plain", new byte[0]);
+                    return;
+                }
+                release();
+                respond(out, 200, "text/plain", "released".getBytes(StandardCharsets.UTF_8));
             }
             case "/_ctl/reset" -> {
                 if (!"POST".equals(method)) {
@@ -181,9 +209,35 @@ public class Receiver {
                     CONNECTIONS.clear();
                 }
                 RULES.clear();
+                HOLDS.clear();
+                release();
                 respond(out, 200, "text/plain", "reset".getBytes(StandardCharsets.UTF_8));
             }
             default -> respond(out, 404, "text/plain", new byte[0]);
+        }
+    }
+
+    /** Waits up to `millis` ms, or until the next /_ctl/release or /_ctl/reset (a virtual thread: cheap). */
+    static void hold(long millis) {
+        long deadline = System.currentTimeMillis() + millis;
+        synchronized (RELEASE) {
+            long seen = releases;
+            long left;
+            while (releases == seen && (left = deadline - System.currentTimeMillis()) > 0) {
+                try {
+                    RELEASE.wait(left);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+            }
+        }
+    }
+
+    static void release() {
+        synchronized (RELEASE) {
+            releases++;
+            RELEASE.notifyAll();
         }
     }
 
