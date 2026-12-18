@@ -22,12 +22,15 @@ import org.jvnet.hudson.test.MockAuthorizationStrategy;
 import org.jvnet.hudson.test.junit.jupiter.WithJenkins;
 
 import static io.jenkins.plugins.batchcontrol.ChannelFixtures.CONFIG_PAGE;
+import static io.jenkins.plugins.batchcontrol.ChannelFixtures.assertAnswered;
+import static io.jenkins.plugins.batchcontrol.ChannelFixtures.assertSaved;
 import static io.jenkins.plugins.batchcontrol.ChannelFixtures.formClient;
 import static io.jenkins.plugins.batchcontrol.ChannelFixtures.inputWithValue;
 import static io.jenkins.plugins.batchcontrol.ChannelFixtures.install;
 import static io.jenkins.plugins.batchcontrol.ChannelFixtures.secretText;
 import static io.jenkins.plugins.batchcontrol.ChannelFixtures.settingsForm;
 import static io.jenkins.plugins.batchcontrol.ChannelFixtures.storedChannels;
+import static io.jenkins.plugins.batchcontrol.ChannelFixtures.submitSettings;
 import static io.jenkins.plugins.batchcontrol.RenameRefusalFixtures.visible;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -117,16 +120,16 @@ public class ChannelNameTest {
             JenkinsRule.WebClient wc = formClient(j, "admin");
             HtmlForm form = settingsForm(j, wc, CONFIG_PAGE);
             inputWithValue(form, "name", "ops-b").setValue(bad);
-            Page answer = j.submit(form);
-            assertEquals(400, answer.getWebResponse().getStatusCode(), "the save with the name '" + bad + "' must answer 400");
+            Page answer = submitSettings(j, form);
+            assertAnswered(400, answer, "the save with the name '" + bad + "' must answer 400");
             assertEquals(before, storedChannels(), "the refused save with the name '" + bad + "' must leave the list unchanged");
         }
 
         JenkinsRule.WebClient wc = formClient(j, "admin");
         HtmlForm form = settingsForm(j, wc, CONFIG_PAGE);
         inputWithValue(form, "name", "ops-b").setValue("ops-c");
-        Page ok = j.submit(form);
-        assertTrue(ok.getWebResponse().getStatusCode() < 400, "guard: a distinct name is saved, got " + ok.getWebResponse().getStatusCode());
+        Page ok = submitSettings(j, form);
+        assertSaved(ok, "guard: a distinct name is saved");
         assertTrue(storedChannels().get(1).contains("|name=ops-c|"), "guard: the page binds the name field: " + storedChannels());
     }
 
@@ -209,8 +212,8 @@ public class ChannelNameTest {
             JenkinsRule.WebClient wc = formClient(j, "admin");
             HtmlForm form = settingsForm(j, wc, CONFIG_PAGE);
             inputWithValue(form, "name", c[0]).setValue(c[1]);
-            Page answer = j.submit(form);
-            assertEquals(400, answer.getWebResponse().getStatusCode(), "renaming " + c[0] + " to '" + c[1] + "' must answer 400");
+            Page answer = submitSettings(j, form);
+            assertAnswered(400, answer, "renaming " + c[0] + " to '" + c[1] + "' must answer 400");
             String text = visible(answer.getWebResponse().getContentAsString());
             String expected = duplicateText(Integer.parseInt(c[2]), Integer.parseInt(c[3]), c[4]);
             assertTrue(text.contains(expected), "UX-3 (a): the refused save shows '" + expected + "': "
@@ -221,8 +224,8 @@ public class ChannelNameTest {
         JenkinsRule.WebClient wc = formClient(j, "admin");
         HtmlForm form = settingsForm(j, wc, CONFIG_PAGE);
         inputWithValue(form, "name", "ops-d").setValue("ops-e");
-        Page ok = j.submit(form);
-        assertTrue(ok.getWebResponse().getStatusCode() < 400, "guard: a distinct name is saved, got " + ok.getWebResponse().getStatusCode());
+        Page ok = submitSettings(j, form);
+        assertSaved(ok, "guard: a distinct name is saved");
         assertTrue(storedChannels().get(3).contains("|name=ops-e|"), "guard: the page binds the name field: " + storedChannels());
     }
 

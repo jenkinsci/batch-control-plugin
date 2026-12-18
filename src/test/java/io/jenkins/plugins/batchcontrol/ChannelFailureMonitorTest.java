@@ -214,14 +214,13 @@ public class ChannelFailureMonitorTest {
         }
         eventually("three failed deliveries put the channel on the monitor", () -> monitor().isActivated());
 
-        assertTrue(ChannelFixtures.adminSaveWithChannels(j, items -> items).getWebResponse().getStatusCode() < 400,
-                "premise: the unchanged save goes through");
+        ChannelFixtures.assertSaved(ChannelFixtures.adminSaveWithChannels(j, items -> items), "premise: the unchanged save goes through");
         assertTrue(monitor().isActivated(), "guard: an unchanged save keeps the failing channel on the monitor");
         assertTrue(manageText().contains("flaky-ch"), "guard: manage/ still names the failing channel");
 
-        assertTrue(ChannelFixtures.adminSaveWithChannels(j, items -> items.stream()
-                .filter(i -> !"flaky-ch".equals(i.optString("name"))).collect(java.util.stream.Collectors.toList()))
-                .getWebResponse().getStatusCode() < 400, "premise: the save without the channel goes through");
+        ChannelFixtures.assertSaved(ChannelFixtures.adminSaveWithChannels(j, items -> items.stream()
+                .filter(i -> !"flaky-ch".equals(i.optString("name"))).collect(java.util.stream.Collectors.toList())),
+                "premise: the save without the channel goes through");
         assertEquals(1, ChannelFixtures.storedChannels().size(), "premise: only healthy-ch is left");
         eventually("removing the channel clears its monitor entry", () -> !monitor().isActivated());
         assertFalse(manageText().contains("flaky-ch"), "manage/ must no longer name the removed channel");
@@ -245,19 +244,18 @@ public class ChannelFailureMonitorTest {
         }
         eventually("three failed deliveries put the channel on the monitor", () -> monitor().isActivated());
 
-        assertTrue(ChannelFixtures.adminSaveWithChannels(j, items -> items).getWebResponse().getStatusCode() < 400,
-                "premise: the unchanged save goes through");
+        ChannelFixtures.assertSaved(ChannelFixtures.adminSaveWithChannels(j, items -> items), "premise: the unchanged save goes through");
         assertTrue(monitor().isActivated(), "guard: an unchanged save keeps the failing channel on the monitor");
         assertTrue(manageText().contains("flaky-ch"), "guard: manage/ still names the failing channel");
 
-        assertTrue(ChannelFixtures.adminSaveWithChannels(j, items -> {
+        ChannelFixtures.assertSaved(ChannelFixtures.adminSaveWithChannels(j, items -> {
             for (net.sf.json.JSONObject i : items) {
                 if ("flaky-ch".equals(i.optString("name"))) {
                     i.put("folder", "elsewhere");
                 }
             }
             return items;
-        }).getWebResponse().getStatusCode() < 400, "premise: the save with the new folder goes through");
+        }), "premise: the save with the new folder goes through");
         assertTrue(ChannelFixtures.storedChannels().get(0).contains("|name=flaky-ch|") && ChannelFixtures.storedChannels().get(0)
                 .contains("|folder=elsewhere|"), "premise: flaky-ch keeps its name with the new folder: " + ChannelFixtures.storedChannels());
         eventually("changing the channel's settings clears its monitor entry", () -> !monitor().isActivated());

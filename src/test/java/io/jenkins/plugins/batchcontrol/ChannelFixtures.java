@@ -198,12 +198,11 @@ final class ChannelFixtures {
         JenkinsRule.WebClient wc = formClient(j, "admin");
         FormJsonTap tap = new FormJsonTap(wc);
         tap.rewrite = form -> withChannels(form, keep.apply(channelItems(form)));
-        Page answer = j.submit(settingsForm(j, wc, CONFIG_PAGE));
+        Page answer = submitSettings(j, settingsForm(j, wc, CONFIG_PAGE));
         assertTrue(!tap.sent.isEmpty(), "fixture: the page submitted a form document");
         if (answer.getWebResponse().getStatusCode() >= 400) {
-            // diagnostics only (the callers assert the status): what the refused save said
-            System.err.println("adminSaveWithChannels: HTTP " + answer.getWebResponse().getStatusCode() + ": "
-                    + ApproverFormFixtures.excerpt(RenameRefusalFixtures.visible(answer.getWebResponse().getContentAsString())));
+            // diagnostics only (the callers assert the status, with answered() in the message): what the refused save said
+            System.err.println("adminSaveWithChannels: " + answered(answer));
         }
         return answer;
     }
@@ -959,7 +958,8 @@ final class ChannelFixtures {
      * Opens {@code path} and returns its settings form: on the Batch Control page the form carrying
      * {@code _.pendingTimeoutHours}, on {@code manage/configure} the form named {@code config}.
      * Background JavaScript (list boxes filled from the server) is given time to finish, and the
-     * credential list boxes are awaited until they are filled (note 393).
+     * page is awaited until it is settled (notes 393, 394; see {@link #awaitSettled}). Submit the
+     * form with {@link #submitSettings}, which checks the page again right before the submit.
      */
     static HtmlForm settingsForm(JenkinsRule j, JenkinsRule.WebClient wc, String path) throws Exception {
         Page page = wc.getPage(new WebRequest(new URL(j.getURL(), path), HttpMethod.GET));
@@ -970,7 +970,7 @@ final class ChannelFixtures {
         for (HtmlForm form : html.getForms()) {
             if ("manage/configure".equals(path) ? "config".equals(form.getNameAttribute())
                     : !form.querySelectorAll("[name='_.pendingTimeoutHours']").isEmpty()) {
-                awaitCredentialLists(wc, form, path);
+                awaitSettled(form, path);
                 return form;
             }
         }
@@ -979,45 +979,163 @@ final class ChannelFixtures {
     }
 
     /**
-     * Waits until every credential list box of {@code form} is filled from the server and shows
-     * its stored value (note 393). The page fills them by script after it loads; a form submitted
-     * before that sends an empty credential, which the setter refuses since R4 (HTTP 400), so a
-     * fixed wait alone made a save depend on the runner's speed.
+     * Submits a settings form opened by {@link #settingsForm} and returns the answer. Right before
+     * the submit it waits again until the page is settled (note 394), so the form document the
+     * page's script builds on submit is the one the row means to send: the rows assert the
+     * server's answer to that document, not to a list box a background script was still changing.
      */
-    static void awaitCredentialLists(JenkinsRule.WebClient wc, HtmlForm form, String what) throws InterruptedException {
+    static Page submitSettings(JenkinsRule j, HtmlForm form) throws Exception {
+        awaitSettled(form, "the page before the submit");
+        return j.submit(form);
+    }
+
+    /**
+     * Waits, up to 60 s, until the page of {@code form} is settled (note 394): its background
+     * scripts have had time to finish, no prototype container ({@code .to-be-removed}, whose fields
+     * the page's script would send as extra list items) is left in the form, and every credential
+     * list box shows the value the server rendered for it.
+     *
+     * <p>The server renders a credential list box with its stored value as its only option and as
+     * its {@code value} attribute; the page's scripts then fill it from the server, sometimes more
+     * than once (core's {@code SELECT.select} behaviour, and the credentials plugin re-applies the
+     * behaviours from a timer). HtmlUnit runs timers and fills on its own thread, at the same time
+     * as the parser and the load handlers. Note 393's wait compared the selected option with the
+     * {@code value} attribute, which holds from the first byte, so it never waited; and core's
+     * script removes that attribute on one path. The expected values are therefore read from the
+     * response itself, parsed without scripts, leaving out what sits in prototype containers.
+     */
+    static void awaitSettled(HtmlForm form, String what) throws Exception {
+        HtmlPage page = (HtmlPage) form.getPage();
+        WebClient wc = page.getWebClient();
+        List<String[]> served = servedCredentialLists(page);
         long deadline = System.currentTimeMillis() + 60_000;
-        List<String> unfilled = unfilledCredentialLists(form);
-        while (!unfilled.isEmpty()) {
+        wc.waitForBackgroundJavaScript(10_000);
+        List<String> unsettled = unsettled(form, served);
+        while (!unsettled.isEmpty()) {
             if (System.currentTimeMillis() > deadline) {
-                fail("fixture: the credential lists of " + what + " were not filled within 60 s: " + unfilled);
+                fail("fixture: " + what + " did not settle within 60 s: " + unsettled);
             }
             wc.waitForBackgroundJavaScript(250);
             Thread.sleep(50); // polling with a deadline
-            unfilled = unfilledCredentialLists(form);
+            unsettled = unsettled(form, served);
         }
     }
 
-    /** The credential list boxes of {@code form} that have no option yet or do not show their stored value. */
-    private static List<String> unfilledCredentialLists(HtmlForm form) {
+    /** What keeps the page of {@code form} from being settled (empty when it is), for {@link #awaitSettled}. */
+    private static List<String> unsettled(HtmlForm form, List<String[]> served) {
         List<String> out = new ArrayList<>();
-        for (DomNode n : form.querySelectorAll("select")) {
-            HtmlSelect select = (HtmlSelect) n;
-            String name = select.getNameAttribute();
-            if (!name.endsWith("redentialsId")) {
-                continue;
-            }
-            if (select.getOptionSize() == 0) {
-                out.add(name + ": no option");
-                continue;
-            }
-            String stored = select.getAttribute("value");
+        if (!form.querySelectorAll(".to-be-removed").isEmpty()) {
+            out.add("a prototype container (.to-be-removed) is still in the form");
+        }
+        List<HtmlSelect> shown = credentialLists((HtmlPage) form.getPage());
+        if (served.size() != shown.size()) {
+            // a read-only view replaces each list box with its text once filled; nothing to compare
+            return out;
+        }
+        for (int k = 0; k < served.size(); k++) {
+            String want = served.get(k)[1];
+            HtmlSelect select = shown.get(k);
             List<HtmlOption> selected = select.getSelectedOptions();
-            String shown = selected.isEmpty() ? "" : selected.get(0).getValueAttribute();
-            if (!stored.isEmpty() && !stored.equals(shown)) {
-                out.add(name + ": stored '" + stored + "', shown '" + shown + "'");
+            String now = selected.isEmpty() ? "" : selected.get(0).getValueAttribute();
+            if (!want.isEmpty() && !want.equals(now)) {
+                List<String> options = new ArrayList<>();
+                for (HtmlOption o : select.getOptions()) {
+                    options.add(o.getValueAttribute());
+                }
+                out.add("credential list box " + (k + 1) + " (" + select.getNameAttribute() + ") shows '" + now + "' of " + options
+                        + ", the server rendered '" + want + "'");
             }
         }
         return out;
+    }
+
+    /** The credential list boxes of {@code page} outside prototype containers, in document order. */
+    private static List<HtmlSelect> credentialLists(HtmlPage page) {
+        List<HtmlSelect> out = new ArrayList<>();
+        for (DomNode n : page.querySelectorAll("select")) {
+            HtmlSelect select = (HtmlSelect) n;
+            if (select.getNameAttribute().endsWith("redentialsId") && !insidePrototype(select)) {
+                out.add(select);
+            }
+        }
+        return out;
+    }
+
+    private static boolean insidePrototype(DomNode node) {
+        for (DomNode p = node.getParentNode(); p != null; p = p.getParentNode()) {
+            if (p instanceof org.htmlunit.html.DomElement
+                    && (" " + ((org.htmlunit.html.DomElement) p).getAttribute("class") + " ").contains(" to-be-removed ")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Name and {@code value} attribute of each credential list box of {@code page} as the server
+     * rendered it: the page's response parsed again by a client without scripts or styles,
+     * prototype containers left out, in document order (note 394).
+     */
+    static List<String[]> servedCredentialLists(HtmlPage page) throws IOException {
+        List<String[]> out = new ArrayList<>();
+        try (WebClient plain = new WebClient()) {
+            plain.getOptions().setJavaScriptEnabled(false);
+            plain.getOptions().setCssEnabled(false);
+            plain.getOptions().setThrowExceptionOnFailingStatusCode(false);
+            Page parsed = plain.loadWebResponseInto(page.getWebResponse(), plain.getCurrentWindow());
+            assertTrue(parsed instanceof HtmlPage, "fixture: the served page parses as HTML");
+            for (HtmlSelect select : credentialLists((HtmlPage) parsed)) {
+                out.add(new String[] {select.getNameAttribute(), select.getAttribute("value")});
+            }
+        }
+        return out;
+    }
+
+    // ------------------------------------------------------------------ what a form save answered (note 394)
+
+    /** The most of a page's text an assertion message quotes. */
+    private static final int ANSWER_TEXT_LIMIT = 1500;
+
+    /**
+     * What a form save answered, for an assertion message (note 394): {@code HTTP <status>} and the
+     * refusal the page shows. That is the visible text of its error and alert elements (a refused
+     * save of the Batch Control page re-shows the page with "Nothing was saved. ..." in one), else
+     * the start of its main panel, else the start of the answer's text. A status code alone does
+     * not say why a save was refused, and a refusal on a CI runner cannot be reproduced on demand.
+     */
+    static String answered(Page answer) {
+        WebResponse response = answer.getWebResponse();
+        List<String> shown = new ArrayList<>();
+        if (answer instanceof HtmlPage) {
+            HtmlPage page = (HtmlPage) answer;
+            for (DomNode n : page.querySelectorAll(".error, .alert, .jenkins-alert, #error-description")) {
+                String text = n.asNormalizedText().replaceAll("\\s+", " ").trim();
+                if (!text.isEmpty() && !shown.contains(text)) {
+                    shown.add(text);
+                }
+            }
+            if (shown.isEmpty()) {
+                DomNode main = page.querySelector("#main-panel");
+                shown.add(cut((main != null ? main.asNormalizedText() : page.asNormalizedText()).replaceAll("\\s+", " ").trim()));
+            }
+        } else {
+            shown.add(cut(RenameRefusalFixtures.visible(response.getContentAsString())));
+        }
+        return "HTTP " + response.getStatusCode() + ": " + String.join(" | ", shown);
+    }
+
+    private static String cut(String text) {
+        return text.length() > ANSWER_TEXT_LIMIT ? text.substring(0, ANSWER_TEXT_LIMIT) + "..." : text;
+    }
+
+    /** Asserts that a form save went through (HTTP below 400); the message carries what the page showed (note 394). */
+    static void assertSaved(Page answer, String what) {
+        assertTrue(answer.getWebResponse().getStatusCode() < 400, () -> what + "; the save answered " + answered(answer));
+    }
+
+    /** Asserts that a form save answered {@code status}; the message carries what the page showed (note 394). */
+    static void assertAnswered(int status, Page answer, String what) {
+        assertEquals(status, answer.getWebResponse().getStatusCode(), () -> what + "; the save answered " + answered(answer));
     }
 
     /** The first input of {@code form} named {@code _.<field>} whose current value is {@code value}. */

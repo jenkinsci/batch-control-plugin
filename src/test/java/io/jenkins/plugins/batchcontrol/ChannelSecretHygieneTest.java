@@ -32,6 +32,7 @@ import org.jvnet.hudson.test.junit.jupiter.WithJenkins;
 import static io.jenkins.plugins.batchcontrol.ApproverFormFixtures.submitRunOk;
 import static io.jenkins.plugins.batchcontrol.BatchControlFixtures.setBatchControl;
 import static io.jenkins.plugins.batchcontrol.ChannelFixtures.CONFIG_PAGE;
+import static io.jenkins.plugins.batchcontrol.ChannelFixtures.assertSaved;
 import static io.jenkins.plugins.batchcontrol.ChannelFixtures.closedPort;
 import static io.jenkins.plugins.batchcontrol.ChannelFixtures.eventually;
 import static io.jenkins.plugins.batchcontrol.ChannelFixtures.filesContaining;
@@ -44,6 +45,7 @@ import static io.jenkins.plugins.batchcontrol.ChannelFixtures.monitor;
 import static io.jenkins.plugins.batchcontrol.ChannelFixtures.secretText;
 import static io.jenkins.plugins.batchcontrol.ChannelFixtures.settingsForm;
 import static io.jenkins.plugins.batchcontrol.ChannelFixtures.storedChannels;
+import static io.jenkins.plugins.batchcontrol.ChannelFixtures.submitSettings;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -160,8 +162,8 @@ public class ChannelSecretHygieneTest {
         JenkinsRule.WebClient wc = formClient(j, "admin");
         HtmlForm form = settingsForm(j, wc, CONFIG_PAGE);
         inputWithValue(form, "folder", "payments").setValue("payments-ops");
-        Page answer = j.submit(form);
-        assertTrue(answer.getWebResponse().getStatusCode() < 400, "premise: the administrator's save goes through");
+        Page answer = submitSettings(j, form);
+        assertSaved(answer, "premise: the administrator's save goes through");
         assertTrue(storedChannels().stream().anyMatch(c -> c.contains("folder=payments-ops")), "premise: the change is stored");
 
         StringCredentials stored = (StringCredentials) SystemCredentialsProvider.getInstance().getCredentials().stream()

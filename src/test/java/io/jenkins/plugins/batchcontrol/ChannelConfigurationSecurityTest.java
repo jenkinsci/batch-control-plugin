@@ -46,7 +46,9 @@ import static io.jenkins.plugins.batchcontrol.ApproverFormFixtures.excerpt;
 import static io.jenkins.plugins.batchcontrol.ApproverFormFixtures.submitRunOk;
 import static io.jenkins.plugins.batchcontrol.BatchControlFixtures.setBatchControl;
 import static io.jenkins.plugins.batchcontrol.ChannelFixtures.CONFIG_PAGE;
+import static io.jenkins.plugins.batchcontrol.ChannelFixtures.answered;
 import static io.jenkins.plugins.batchcontrol.ChannelFixtures.assertJsonPost;
+import static io.jenkins.plugins.batchcontrol.ChannelFixtures.assertSaved;
 import static io.jenkins.plugins.batchcontrol.ChannelFixtures.channelItems;
 import static io.jenkins.plugins.batchcontrol.ChannelFixtures.closedPort;
 import static io.jenkins.plugins.batchcontrol.ChannelFixtures.events;
@@ -61,6 +63,7 @@ import static io.jenkins.plugins.batchcontrol.ChannelFixtures.q;
 import static io.jenkins.plugins.batchcontrol.ChannelFixtures.secretText;
 import static io.jenkins.plugins.batchcontrol.ChannelFixtures.settingsForm;
 import static io.jenkins.plugins.batchcontrol.ChannelFixtures.storedChannels;
+import static io.jenkins.plugins.batchcontrol.ChannelFixtures.submitSettings;
 import static io.jenkins.plugins.batchcontrol.ChannelFixtures.usernamePassword;
 import static io.jenkins.plugins.batchcontrol.ChannelFixtures.withChannels;
 import static io.jenkins.plugins.batchcontrol.RenameRefusalFixtures.validationKind;
@@ -351,9 +354,8 @@ public class ChannelConfigurationSecurityTest {
         JenkinsRule.WebClient wc = formClient(j, "manager");
         HtmlForm form = settingsForm(j, wc, CONFIG_PAGE);
         UsabilityFixtures.setField(form, "pendingTimeoutHours", "48");
-        Page answer = j.submit(form);
-        assertTrue(answer.getWebResponse().getStatusCode() < 400, "premise: the manager's save goes through, got "
-                + answer.getWebResponse().getStatusCode());
+        Page answer = submitSettings(j, form);
+        assertSaved(answer, "premise: the manager's save goes through");
         assertEquals(48, BatchControlGlobalConfiguration.get().getPendingTimeoutHours(), "premise: the manager's save was stored");
         assertEquals(before, storedChannels(), "a save by a BatchControl/Manage holder without Administer must keep the channel list");
     }
@@ -419,8 +421,8 @@ public class ChannelConfigurationSecurityTest {
         assertEquals(before, storedChannels(), "the administrator's unchanged save of " + CONFIG_PAGE + " must keep the list exactly");
 
         JenkinsRule.WebClient wc = formClient(j, "admin");
-        Page answer = j.submit(settingsForm(j, wc, "manage/configure"));
-        assertTrue(answer.getWebResponse().getStatusCode() < 400, "premise: the system configuration save goes through");
+        Page answer = submitSettings(j, settingsForm(j, wc, "manage/configure"));
+        assertSaved(answer, "premise: the system configuration save goes through");
         assertEquals(before, storedChannels(), "the administrator's unchanged save of manage/configure must keep the list exactly");
         assertEquals(records, configChanges().size(), "unchanged saves must write no CONFIG_CHANGE record: " + configChanges());
     }
@@ -438,8 +440,8 @@ public class ChannelConfigurationSecurityTest {
         JenkinsRule.WebClient wc = formClient(j, "admin");
         HtmlForm form = settingsForm(j, wc, CONFIG_PAGE);
         inputWithValue(form, "folder", "payments").setValue("payments-ops");
-        Page answer = j.submit(form);
-        assertTrue(answer.getWebResponse().getStatusCode() < 400, "premise: the administrator's save goes through");
+        Page answer = submitSettings(j, form);
+        assertSaved(answer, "premise: the administrator's save goes through");
         assertTrue(storedChannels().get(0).contains("folder=payments-ops"), "premise: the new folder is stored: " + storedChannels());
 
         List<ChangeRecord> after = configChanges();
@@ -483,16 +485,16 @@ public class ChannelConfigurationSecurityTest {
         JenkinsRule.WebClient wc = formClient(j, "admin");
         HtmlForm form = settingsForm(j, wc, CONFIG_PAGE);
         inputWithValue(form, "mentionGroupId", "S0614TZR7").setValue("S1><!channel>");
-        Page answer = j.submit(form);
-        assertTrue(answer.getWebResponse().getStatusCode() >= 400, "an invalid mentionGroupId must be refused, got HTTP "
-                + answer.getWebResponse().getStatusCode());
+        Page answer = submitSettings(j, form);
+        assertTrue(answer.getWebResponse().getStatusCode() >= 400, () -> "an invalid mentionGroupId must be refused; the save answered "
+                + answered(answer));
         assertEquals(before, storedChannels(), "nothing may be stored from a refused save");
 
         JenkinsRule.WebClient again = formClient(j, "admin");
         HtmlForm valid = settingsForm(j, again, CONFIG_PAGE);
         inputWithValue(valid, "mentionGroupId", "S0614TZR7").setValue("S0614TZR8");
-        Page ok = j.submit(valid);
-        assertTrue(ok.getWebResponse().getStatusCode() < 400, "guard: a valid id is saved");
+        Page ok = submitSettings(j, valid);
+        assertSaved(ok, "guard: a valid id is saved");
         assertTrue(storedChannels().get(0).contains("mentionGroupId=S0614TZR8"), "guard: the field is bound by the page: "
                 + storedChannels());
     }
@@ -938,9 +940,8 @@ public class ChannelConfigurationSecurityTest {
     private List<JSONObject> adminFormChannels() throws Exception {
         JenkinsRule.WebClient wc = formClient(j, "admin");
         FormJsonTap tap = new FormJsonTap(wc);
-        Page answer = j.submit(settingsForm(j, wc, CONFIG_PAGE));
-        assertTrue(answer.getWebResponse().getStatusCode() < 400, "premise: the administrator's unchanged save goes through, got "
-                + answer.getWebResponse().getStatusCode());
+        Page answer = submitSettings(j, settingsForm(j, wc, CONFIG_PAGE));
+        assertSaved(answer, "premise: the administrator's unchanged save goes through");
         assertFalse(tap.sent.isEmpty(), "premise: the page submits a form document");
         List<JSONObject> items = channelItems(tap.sent.get(tap.sent.size() - 1));
         assertEquals(4, items.size(), "premise: the administrator's page carries the four channels: " + tap.sent);
@@ -952,7 +953,11 @@ public class ChannelConfigurationSecurityTest {
         JenkinsRule.WebClient wc = formClient(j, user);
         FormJsonTap tap = new FormJsonTap(wc);
         tap.rewrite = rewrite;
-        j.submit(settingsForm(j, wc, CONFIG_PAGE));
+        Page answer = submitSettings(j, settingsForm(j, wc, CONFIG_PAGE));
+        if (answer.getWebResponse().getStatusCode() >= 400) {
+            // diagnostics only (the callers assert the stored state; a Manage holder's crafted save may be refused): note 394
+            System.err.println("crafted(" + user + "): " + answered(answer));
+        }
         return tap;
     }
 

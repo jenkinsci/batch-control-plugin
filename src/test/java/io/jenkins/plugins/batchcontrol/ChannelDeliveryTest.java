@@ -536,7 +536,7 @@ public class ChannelDeliveryTest {
             receiver.await(mKept, ids.get(3)); // every event was handed to both channels
             Page answer = ChannelFixtures.adminSaveWithChannels(j,
                     items -> items.stream().filter(i -> !"removed-ch".equals(i.optString("name"))).collect(Collectors.toList()));
-            assertTrue(answer.getWebResponse().getStatusCode() < 400, "premise: the administrator's save goes through");
+            ChannelFixtures.assertSaved(answer, "premise: the administrator's save goes through");
             assertEquals(1, ChannelFixtures.storedChannels().size(), "premise: only kept-ch is left: " + ChannelFixtures.storedChannels());
         } finally {
             release.countDown();
@@ -588,7 +588,7 @@ public class ChannelDeliveryTest {
                 }
                 return items;
             });
-            assertTrue(answer.getWebResponse().getStatusCode() < 400, "premise: the administrator's save goes through");
+            ChannelFixtures.assertSaved(answer, "premise: the administrator's save goes through");
             assertTrue(ChannelFixtures.storedChannels().get(0).contains("|name=flip-ch|credentialsId=flip-new-hook|"),
                     "premise: flip-ch keeps its name with the new credential: " + ChannelFixtures.storedChannels());
         } finally {
@@ -647,7 +647,7 @@ public class ChannelDeliveryTest {
             saveEnd = System.currentTimeMillis();
             stop.set(true);
             creator.join(30_000);
-            assertTrue(answer.getWebResponse().getStatusCode() < 400, "premise: the administrator's save goes through");
+            ChannelFixtures.assertSaved(answer, "premise: the administrator's save goes through");
             assertEquals(1, ChannelFixtures.storedChannels().size(), "premise: only kept-ch is left: " + ChannelFixtures.storedChannels());
         } finally {
             stop.set(true);

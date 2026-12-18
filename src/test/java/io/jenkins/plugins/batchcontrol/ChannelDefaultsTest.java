@@ -263,7 +263,7 @@ public class ChannelDefaultsTest {
             }
             return items;
         });
-        assertTrue(answer.getWebResponse().getStatusCode() < 400, "premise: the administrator's save goes through");
+        ChannelFixtures.assertSaved(answer, "premise: the administrator's save goes through");
         assertNotNull(sentDefault.get(), "premise: the form submits dflt-ch's event check boxes as 'events'");
         for (NotificationEvent e : canonical) {
             assertTrue(sentDefault.get().contains(e.name()), "premise: the form submits the ticked default " + e + ": " + sentDefault.get());
