@@ -1034,6 +1034,48 @@ public final class RunRequestService {
     }
 
     /**
+     * Issue #206: why the build an executor is starting for the approved run of request
+     * {@code requestId} must stop before its first build step, or {@code null} if it may run.
+     *
+     * <p>It stops when the request was invalidated (D-21, #38) before the build fired
+     * {@code onStarted}, which is why it was never marked EXECUTED ({@link #markExecuted}): the
+     * reason is the request's invalidation reason. It also stops when the request is still APPROVED
+     * with no run because the build's job, or a folder above it, is being deleted
+     * ({@code deletionReason}): the build's run listener left it APPROVED, and the deletion ends it
+     * INVALIDATED once the job is gone ({@link #invalidateForDeletedItem}). A run that fired
+     * {@code onStarted} before the change is EXECUTED and never stops. Only reads; under this
+     * service's lock, so an invalidation or a start being written is seen whole.
+     *
+     * @param deletionReason the reason of a deletion of the build's job, or of a folder above it, that
+     *        is in progress ({@link #deletionReason}), or {@code null}
+     */
+    @CheckForNull
+    public String startingRunStopReason(String requestId, @CheckForNull String deletionReason) {
+        lock.lock();
+        try {
+            RunRequest request = loadCurrent(requestId);
+            if (request == null || request.getExecutedRunId() != null) {
+                return null;
+            }
+            if (request.getStatus() == RequestStatus.INVALIDATED) {
+                String reason = request.getInvalidationReason();
+                return reason == null || reason.isBlank() ? "the approval was invalidated" : reason;
+            }
+            return request.getStatus() == RequestStatus.APPROVED ? deletionReason : null;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * #38: the reason the run requests on {@code jobFullName} end with when {@code deletedFullName}
+     * is deleted: the job itself, or a folder above it.
+     */
+    public static String deletionReason(String deletedFullName, String jobFullName) {
+        return deletedFullName.equals(jobFullName) ? jobDeletedReason(jobFullName) : folderDeletedReason(deletedFullName);
+    }
+
+    /**
      * Writes the EXECUTED states that could not be written when their build started
      * ({@link #markExecuted}), with the deletion of the typed values file that goes with them. One
      * that still fails stays for the next attempt; one whose request has no file any more, or whose
