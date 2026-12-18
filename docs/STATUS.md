@@ -34,7 +34,7 @@
 - Delegated:
   - test-author ← the red tests:
     - T-RT-22, note 383: a test job type holds the restored item's executor in `getEstimatedDuration()` until Jenkins has completed its startup. Red 4 of 4 on main (two builds); green with the hold off.
-    - T-07-19, note 384: the same hold, and the expiry runs while it holds. Red 3 of 3 (EXPIRED, an EXPIRED mail to the requester); green with the hold off.
+    - T-07-19, note 385: the same hold, and the expiry runs while it holds. Red 3 of 3 (EXPIRED, an EXPIRED mail to the requester); green with the hold off.
   - core-dev ← the fixes. `RunRequestService.takenMarkerRequestIds` reads the queue and then every executor's current work unit, the one-off executors included. The recovery, the expiry, the invalidations and the release of a refused claim use it. A request found there is never submitted again, never expired, and its files are kept.
 - Results (local, JDK 25):
   - T-RT-22 and T-07-19 green 3 of 3 each.
