@@ -27,6 +27,26 @@
 - Decided without a DECISIONS entry, reported to the human: the startup pass for jobs that already hold two copies.
 - Open requests: none.
 
+## 2026-12-18 — #203, #204: a run that an executor is starting counts as taken
+- Found in a code review of #202. Core's `Executor.run` creates the build under the queue lock but copies the item's actions, the approval marker among them, onto it only after the lock. In that gap the run is on no queue item and on no marked build.
+  - #203: the startup recovery submitted such a run again.
+  - #204 (found by core-dev while fixing #203): the approved-run timeout ended it, so the build ran while its request said EXPIRED.
+- Delegated:
+  - test-author ← the red tests:
+    - T-RT-22, note 383: a test job type holds the restored item's executor in `getEstimatedDuration()` until Jenkins has completed its startup. Red 4 of 4 on main (two builds); green with the hold off.
+    - T-07-19, note 384: the same hold, and the expiry runs while it holds. Red 3 of 3 (EXPIRED, an EXPIRED mail to the requester); green with the hold off.
+  - core-dev ← the fixes. `RunRequestService.takenMarkerRequestIds` reads the queue and then every executor's current work unit, the one-off executors included. The recovery, the expiry, the invalidations and the release of a refused claim use it. A request found there is never submitted again, never expired, and its files are kept.
+- Results (local, JDK 25):
+  - T-RT-22 and T-07-19 green 3 of 3 each.
+  - 67 restart, recovery, expiry, invalidation and queue-gate classes (355 tests) green.
+  - JDK 21 and Windows are left to CI.
+- Also from that review:
+  - #206: a rename, move or delete still ends such a request INVALIDATED while its build runs. That needs a SPEC item 4 / D-21 decision.
+  - The timer deferral findings: the pass holds the queue lock on a live Jenkins, the ten-minute give-up, and an approval racing the pass. The `ItemListener#onLoaded()` proposal below would remove them.
+- Waiting on the human:
+  - the decision on #206;
+  - the decision on that proposal (an ARCHITECTURE §2 change).
+
 ## 2026-12-17 — Upstream jobs are entry points: tests and docs (community question)
 - Asked on community.jenkins.io (topic 37730, post #2): is a person's run of an unprotected upstream Pipeline that calls a protected job told apart from the same upstream's timer run, including multi-hop chains? Measured: no. The gate judges the submission's own cause (D-47) and only the job directly above (D-16), plus activation (D-46); `getUpstreamCauses()` is not read. Existing behaviour, now pinned and documented; no code change.
 - Delegated:
