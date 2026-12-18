@@ -66,9 +66,34 @@ newer sections in English.
    folder itself can still create or delete them, through the indexing that
    its save starts (item 11).
 7. **Blocking happens only at queue entry.** Nothing the plugin does interrupts
-   a build that is already running: not flipping a global switch, not toggling a
-   job property, not changing the job's configuration, and not a permission
-   window expiring mid-build.
+   a build that has started (for an approved run, once its request is
+   `EXECUTED`): not flipping a global switch, not toggling a job property, not
+   changing the job's configuration, not renaming, moving or deleting the job,
+   and not a permission window expiring mid-build. Core's own interrupt of the
+   builds of a deleted job still applies.
+
+   The exception is a build that is starting (issue #206). A rename or move
+   (item 30, D-21) or a delete (D-87, issue #38) ends the job's open run
+   requests `INVALIDATED`, and that can happen in the short window after an
+   executor has taken an approved run off the queue and before its build has
+   started. On a Freestyle job, or any other `AbstractBuild` job, the build is
+   then stopped before its workspace, SCM checkout, build wrappers and build
+   steps. It ends `ABORTED`, and its log and build page show `Aborted by Batch
+   Control: approved run request <id> was invalidated before its build
+   started (<reason>)`. The request stays `INVALIDATED` and links no build.
+   Post-build publishers still run, with result `ABORTED`, as for any aborted
+   build. So a delete in the window ends the request `INVALIDATED`, not
+   `EXECUTED`, and none of the build's steps run; until #206 the first step
+   could run while the delete waited.
+
+   A Pipeline run is not stopped in that window. It goes on as before, and
+   after a rename or move its request stays `INVALIDATED` with no build
+   linked, so the record and the run disagree. Nothing is stopped with run
+   control off or on a job that does not require approval. The window is very
+   short: core's own rename page refuses a rename while a build is starting
+   ("Unable to rename a job while it is building"), so a rename in the window
+   comes from a script, Job DSL or another plugin. The folders plugin's Move
+   action has no such check.
 
 <!-- Item 58 was added after 57 and sits here by topic. The comment ends the list so that it renders as 58, not 8. -->
 
@@ -799,7 +824,10 @@ from scripts.
     executing against a job under a different name. This is deliberate, but it
     means a rename during a busy approval queue silently costs the requesters
     their pending requests, and they have to file them again. A request whose
-    file cannot be read at that moment is handled as item 32 describes.
+    file cannot be read at that moment is handled as item 32 describes. An
+    approved run that an executor is already starting at that moment is
+    stopped before its build steps and ends `ABORTED`, except in a Pipeline
+    (item 7).
 31. **No rate limiting, and the instance-wide upload limit is Jenkins' own.**
     There is a size cap on a reason (4,000 characters) and on every textual
     value a run request stores (10,000 characters per parameter), the plaintext
