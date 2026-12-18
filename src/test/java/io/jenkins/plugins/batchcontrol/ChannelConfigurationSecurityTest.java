@@ -26,6 +26,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 import jenkins.model.Jenkins;
@@ -73,7 +74,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * or list credentials for it; a save by a BatchControl/Manage holder without Administer leaves the
  * list unchanged. The test button requires POST and Administer, sends a fixed sample, and shows
  * only the HTTP status." Plus the contract's D-52 record for a channel change and the
- * {@code mentionGroupId} check. Matrix rows T-13-33 .. T-13-45 (note 388).
+ * {@code mentionGroupId} check. Matrix rows T-13-33 .. T-13-45 (note 388). The D-88 UX follow-up
+ * adds the credential list's labels (UX-6, T-13-110 .. T-13-112) and the order of the credential
+ * checks (UX-7, T-13-113, T-13-114); the code-review fixes add the partial submission (R1,
+ * T-13-118) and the per-type URLs after the descriptor refactor (R6, T-13-126). Note 391.
  *
  * <p>Actors: {@code admin} (Overall/Administer), {@code manager} (Overall/Read, Item/Read,
  * BatchControl/Manage: enough to open and save the Batch Control page, SPEC 6), {@code reader}
@@ -594,6 +598,296 @@ public class ChannelConfigurationSecurityTest {
         assertTrue(kind.isEmpty() || "ok".equals(kind), what + " must be ok, was " + kind + ": " + excerpt(r.getContentAsString()));
         assertFalse(visible(r.getContentAsString()).contains("System"), what + " must not warn about the scope: "
                 + excerpt(visible(r.getContentAsString())));
+    }
+
+    // ================================================================== UX-6: one name for a credential
+
+    /**
+     * T-13-110 (UX-6): with Secret text credentials described "D-88 test &lt;id&gt;" (hook-a, hook-b,
+     * sig-a) and two whose description is empty ({@code plain-hook}) or blank
+     * ({@code blank-hook}), an administrator's {@code fillCredentialsIdItems} on each type (current
+     * value hook-a) and the generic {@code fillSigningCredentialsIdItems} (current value sig-a)
+     * label each option {@code <id> (<description>)}, or {@code <id>} without a description; the
+     * value is the id, once per credential. Guard: the values are exactly the Secret text
+     * credentials (T-13-33), so the username/password one is still left out.
+     */
+    @Test
+    public void t_13_110_credentialOptionsAreLabelledByIdAndDescription() throws Exception {
+        describedExtras();
+        Map<String, String> expected = new LinkedHashMap<>();
+        for (String id : new String[] {"hook-a", "hook-b", "sig-a"}) {
+            expected.put(id, id + " (D-88 test " + id + ")");
+        }
+        expected.put("plain-hook", "plain-hook");
+        expected.put("blank-hook", "blank-hook");
+        for (String type : TYPES) {
+            List<Map<String, Object>> options = options(postQuery(j, "admin", "descriptorByName/" + type + "/fillCredentialsIdItems",
+                    "credentialsId=hook-a"), type);
+            assertEquals(expected, labels(options), type + ": UX-6 labels for an administrator");
+            assertEquals(expected.size(), nonEmpty(options).size(), type + ": each credential is offered once: " + options);
+        }
+        List<Map<String, Object>> signing = options(postQuery(j, "admin", "descriptorByName/" + GENERIC + "/fillSigningCredentialsIdItems",
+                "signingCredentialsId=sig-a"), "signing");
+        assertEquals(expected, labels(signing), "generic signing: UX-6 labels for an administrator");
+        assertEquals(expected.size(), nonEmpty(signing).size(), "generic signing: each credential is offered once: " + signing);
+    }
+
+    /**
+     * T-13-111 (UX-6): an administrator's list for a stored id that names no credential
+     * ({@code gone-hook}; {@code gone-sig} for the signing list) has as its first option that id,
+     * labelled {@code gone-hook (not found)} and selected, followed by the T-13-110 options.
+     * Guard: for a stored id that exists (hook-a) and for none, no option says "(not found)".
+     */
+    @Test
+    public void t_13_111_storedIdThatIsGoneIsTheFirstOption() throws Exception {
+        for (String type : TYPES) {
+            String path = "descriptorByName/" + type + "/fillCredentialsIdItems";
+            assertGoneFirst(options(postQuery(j, "admin", path, "credentialsId=gone-hook"), type), "gone-hook", type);
+            for (String current : new String[] {"hook-a", ""}) {
+                List<Map<String, Object>> options = options(postQuery(j, "admin", path, "credentialsId=" + q(current)), type);
+                assertTrue(options.stream().noneMatch(o -> String.valueOf(o.get("name")).contains("(not found)")),
+                        type + ": guard: nothing is 'not found' for the stored id '" + current + "': " + options);
+                assertEquals(Set.of("hook-a", "hook-b", "sig-a"), nonEmpty(options).keySet(), type + ": guard: the list itself ('" + current + "')");
+            }
+        }
+        String signingPath = "descriptorByName/" + GENERIC + "/fillSigningCredentialsIdItems";
+        assertGoneFirst(options(postQuery(j, "admin", signingPath, "signingCredentialsId=gone-sig"), "signing"), "gone-sig", "signing");
+        List<Map<String, Object>> existing = options(postQuery(j, "admin", signingPath, "signingCredentialsId=sig-a"), "signing");
+        assertTrue(existing.stream().noneMatch(o -> String.valueOf(o.get("name")).contains("(not found)")),
+                "signing: guard: nothing is 'not found' for an existing id: " + existing);
+    }
+
+    /**
+     * T-13-112 (UX-6, P0): without Overall/Administer nothing changes. The Manage holder's and the
+     * reader's lists on each type (and the generic signing list) hold only the current value, for
+     * an id that exists (hook-a) and one that does not (gone-hook): no other credential id, no
+     * description ("D-88 test") and no "(not found)". The two answers are the same apart from the
+     * id, so the list does not tell a non-administrator whether a credential exists.
+     */
+    @Test
+    public void t_13_112_nonAdministratorStillGetsOnlyTheCurrentValue() throws Exception {
+        describedExtras();
+        for (String user : new String[] {"manager", "reader"}) {
+            for (String type : TYPES) {
+                assertOnlyCurrent(user, "descriptorByName/" + type + "/fillCredentialsIdItems", "credentialsId", "hook-a", "gone-hook", type);
+            }
+            assertOnlyCurrent(user, "descriptorByName/" + GENERIC + "/fillSigningCredentialsIdItems", "signingCredentialsId", "sig-a",
+                    "gone-sig", "generic signing");
+        }
+    }
+
+    // ================================================================== UX-7: a missing credential is flagged
+
+    /**
+     * T-13-113 (UX-7): POST {@code checkCredentialsId} on each type, in the contract's order. For an
+     * administrator: blank (empty or spaces) is ok; an id with no credential is a warning
+     * containing "not found"; the username/password credential (GLOBAL scope, not Secret text) is
+     * a warning containing "not a Secret text credential" (the type check comes before the scope
+     * check); a GLOBAL Secret text is the "System" warning (A4, unchanged); a SYSTEM Secret text is
+     * ok. A Manage holder and a reader get ok for every one of them (the permission comes first,
+     * so the check does not tell them whether a credential exists).
+     */
+    @Test
+    public void t_13_113_credentialCheckFlagsAMissingOrWrongCredential() throws Exception {
+        secretText("sys-hook", receiver.url(markerA), CredentialsScope.SYSTEM);
+        for (String type : TYPES) {
+            assertCheckOrder("descriptorByName/" + type + "/checkCredentialsId", "hook-a", "sys-hook", type);
+        }
+    }
+
+    /** T-13-114 (UX-7): the same order for the generic type's {@code checkSigningCredentialsId} (sig-a is GLOBAL). */
+    @Test
+    public void t_13_114_signingCredentialCheckFlagsAMissingOrWrongCredential() throws Exception {
+        secretText("sys-sig", sigSecret, CredentialsScope.SYSTEM);
+        assertCheckOrder("descriptorByName/" + GENERIC + "/checkSigningCredentialsId", "sig-a", "sys-sig", "generic signing");
+    }
+
+    // ================================================================== R1: a partial submission keeps the channels
+
+    /**
+     * T-13-118 (R1): the rendered Batch Control page carries {@code notificationChannelsShown} in
+     * the same JSON object as the other settings (premise). An administrator's submission without
+     * {@code notificationChannels} and without {@code notificationChannelsShown} (and with
+     * {@code pendingTimeoutHours} 49) keeps the stored channels exactly, and the timeout is stored.
+     * Guards: with a list of one channel the list is replaced by it; with
+     * {@code notificationChannelsShown} and no list the channels are cleared (the page sends no
+     * list once the last channel is deleted). {@code notificationChannelsShown} is never stored.
+     */
+    @Test
+    public void t_13_118_submissionWithoutTheListKeepsTheChannels() throws Exception {
+        installFourChannels();
+        List<String> before = storedChannels();
+        AtomicReference<String> shown = new AtomicReference<>();
+        crafted("admin", f -> {
+            JSONObject holder = ChannelFixtures.holderOf(f, "notificationChannelsShown");
+            shown.set(holder == null ? null : String.valueOf(holder.get("notificationChannelsShown"))
+                    + (holder == ChannelFixtures.holderOf(f, "pendingTimeoutHours") ? "" : " (not beside pendingTimeoutHours)"));
+            ChannelFixtures.removeKey(f, "notificationChannels");
+            ChannelFixtures.removeKey(f, "notificationChannelsShown");
+            ChannelFixtures.holderOf(f, "pendingTimeoutHours").put("pendingTimeoutHours", 49);
+            return f;
+        });
+        assertEquals(49, BatchControlGlobalConfiguration.get().getPendingTimeoutHours(), "premise: the partial submission was saved");
+        assertEquals(before, storedChannels(), "R1: a submission that carries neither key keeps the stored channels");
+        assertEquals("true", shown.get(), "R1: the rendered page carries notificationChannelsShown=true beside the other settings");
+
+        crafted("admin", f -> withChannels(f, new ArrayList<>(channelItems(f).subList(1, 2))));
+        assertEquals(List.of(before.get(1)), storedChannels(), "guard: a submitted list replaces the stored one");
+
+        AtomicReference<Boolean> shownAgain = new AtomicReference<>();
+        crafted("admin", f -> {
+            shownAgain.set(ChannelFixtures.holderOf(f, "notificationChannelsShown") != null);
+            ChannelFixtures.removeKey(f, "notificationChannels");
+            return f;
+        });
+        assertEquals(Boolean.TRUE, shownAgain.get(), "premise: the page with one channel carries notificationChannelsShown");
+        assertTrue(storedChannels().isEmpty(), "guard: with notificationChannelsShown and no list the channels are cleared: " + storedChannels());
+        String xml = new String(java.nio.file.Files.readAllBytes(ChannelFixtures.configFile(j).toPath()), java.nio.charset.StandardCharsets.UTF_8);
+        assertFalse(xml.contains("notificationChannelsShown"), "R1: notificationChannelsShown is never stored: " + excerpt(xml));
+    }
+
+    // ================================================================== R6: the per-type URLs after the refactor
+
+    /**
+     * T-13-126 (R6, guard): after the shared web methods moved to the channel descriptors' common
+     * base, every concrete type still answers under {@code descriptorByName/<FQCN>/}: POST
+     * {@code fillCredentialsIdItems} is a list box of the Secret text credentials, POST
+     * {@code checkCredentialsId} warns about the GLOBAL hook-a, POST {@code testChannel} reaches the
+     * receiver once and is ok; the generic type's signing variants answer too; a GET of the fill
+     * and check URLs is refused and a GET of {@code testChannel} is 405 (T-13-33, T-13-35, T-13-91,
+     * T-13-92 per type).
+     */
+    @Test
+    public void t_13_126_perTypeUrlsStillAnswer() throws Exception {
+        for (String type : TYPES) {
+            String base = "descriptorByName/" + type + "/";
+            WebResponse fill = postQuery(j, "admin", base + "fillCredentialsIdItems", "credentialsId=hook-a");
+            assertEquals(200, fill.getStatusCode(), type + ": fillCredentialsIdItems answers");
+            assertEquals(Set.of("hook-a", "hook-b", "sig-a"), listBoxValues(fill, type), type + ": the Secret text credentials");
+            WebResponse check = postQuery(j, "admin", base + "checkCredentialsId", "value=hook-a");
+            assertEquals(200, check.getStatusCode(), type + ": checkCredentialsId answers");
+            assertEquals("warning", validationKind(check), type + ": the GLOBAL hook-a warns: " + excerpt(check.getContentAsString()));
+            int before = receiver.hits(markerA).size();
+            WebResponse test = postQuery(j, "admin", base + "testChannel", "credentialsId=hook-a");
+            assertEquals("ok", validationKind(test), type + ": testChannel answers ok: " + excerpt(test.getContentAsString()));
+            assertEquals(before + 1, receiver.hits(markerA).size(), type + ": testChannel posts once");
+            for (String get : new String[] {"fillCredentialsIdItems", "checkCredentialsId"}) {
+                WebResponse r = getQuery(j, "admin", base + get, "credentialsId=hook-a&value=hook-a");
+                assertTrue(r.getStatusCode() >= 400, type + ": a GET of " + get + " is refused, got " + r.getStatusCode());
+            }
+            assertEquals(405, getQuery(j, "admin", base + "testChannel", "credentialsId=hook-a").getStatusCode(),
+                    type + ": a GET of testChannel is 405");
+        }
+        String base = "descriptorByName/" + GENERIC + "/";
+        WebResponse signingFill = postQuery(j, "admin", base + "fillSigningCredentialsIdItems", "signingCredentialsId=sig-a");
+        assertEquals(Set.of("hook-a", "hook-b", "sig-a"), listBoxValues(signingFill, "signing"), "generic: the signing list answers");
+        WebResponse signingCheck = postQuery(j, "admin", base + "checkSigningCredentialsId", "value=sig-a");
+        assertEquals("warning", validationKind(signingCheck), "generic: the signing check answers: " + excerpt(signingCheck.getContentAsString()));
+    }
+
+    // ---------------------------------------------------------------- UX-6 / UX-7 helpers
+
+    /** Two Secret text credentials whose description is empty and blank. */
+    private void describedExtras() throws Exception {
+        ChannelFixtures.secretText("plain-hook", receiver.url(markerA), CredentialsScope.GLOBAL, "");
+        ChannelFixtures.secretText("blank-hook", receiver.url(markerA), CredentialsScope.GLOBAL, "   ");
+    }
+
+    /** The options of a ListBoxModel answer, in order. */
+    private static List<Map<String, Object>> options(WebResponse response, String what) {
+        assertEquals(200, response.getStatusCode(), what + ": the list is served");
+        return optionsOf(response.getContentAsString(), what);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> optionsOf(String body, String what) {
+        Map<String, Object> json = ChannelFixtures.Json.object(body);
+        List<Object> values = ChannelFixtures.at(json, "values", List.class, what + " list box");
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Object v : values) {
+            out.add((Map<String, Object>) v);
+        }
+        return out;
+    }
+
+    /** value -> label of the options with a non-empty value. */
+    private static Map<String, String> nonEmpty(List<Map<String, Object>> options) {
+        Map<String, String> out = new LinkedHashMap<>();
+        for (Map<String, Object> o : options) {
+            Object value = o.get("value");
+            if (value != null && !String.valueOf(value).isEmpty()) {
+                out.put(String.valueOf(value), String.valueOf(o.get("name")));
+            }
+        }
+        return out;
+    }
+
+    /** value -> label, sorted by value, of the options with a non-empty value. */
+    private static Map<String, String> labels(List<Map<String, Object>> options) {
+        return new java.util.TreeMap<>(nonEmpty(options));
+    }
+
+    private static void assertGoneFirst(List<Map<String, Object>> options, String gone, String what) {
+        assertFalse(options.isEmpty(), what + ": the list is not empty");
+        Map<String, Object> first = options.get(0);
+        assertEquals(gone, first.get("value"), what + ": the stored id that names no credential is the first option: " + options);
+        assertEquals(gone + " (not found)", first.get("name"), what + ": it is labelled '<id> (not found)'");
+        assertEquals(Boolean.TRUE, first.get("selected"), what + ": and selected");
+        assertEquals(1, options.stream().filter(o -> gone.equals(o.get("value"))).count(), what + ": the gone id is offered once");
+        Map<String, String> rest = new java.util.TreeMap<>(nonEmpty(options));
+        rest.remove(gone);
+        assertEquals(new java.util.TreeMap<>(Map.of("hook-a", "hook-a (D-88 test hook-a)", "hook-b", "hook-b (D-88 test hook-b)",
+                "sig-a", "sig-a (D-88 test sig-a)")), rest, what + ": the credentials follow with their UX-6 labels");
+    }
+
+    private void assertOnlyCurrent(String user, String path, String parameter, String existing, String gone, String what) throws Exception {
+        WebResponse existingAnswer = postQuery(j, user, path, parameter + "=" + q(existing));
+        WebResponse goneAnswer = postQuery(j, user, path, parameter + "=" + q(gone));
+        assertEquals(200, existingAnswer.getStatusCode(), what + ": " + user + " gets an answer (" + existing + ")");
+        assertEquals(200, goneAnswer.getStatusCode(), what + ": " + user + " gets an answer (" + gone + ")");
+        String withExisting = existingAnswer.getContentAsString();
+        String withGone = goneAnswer.getContentAsString();
+        for (Map.Entry<String, String> answer : Map.of(existing, withExisting, gone, withGone).entrySet()) {
+            String body = answer.getValue();
+            assertEquals(Set.of(answer.getKey()), nonEmpty(optionsOf(body, what)).keySet(),
+                    what + ": " + user + " gets only the current value " + answer.getKey());
+            for (String leak : new String[] {"D-88 test", "(not found)", "hook-b", "plain-hook", "blank-hook", "userpass"}) {
+                assertFalse(body.contains(leak), what + ": " + user + " must not see '" + leak + "' (current " + answer.getKey() + "): "
+                        + body);
+            }
+        }
+        assertEquals(withExisting.replace(existing, "<id>"), withGone.replace(gone, "<id>"),
+                what + ": " + user + "'s answer must not tell an existing credential from a missing one");
+    }
+
+    /** Admin: blank ok, gone "not found", userpass "not a Secret text credential", GLOBAL "System", SYSTEM ok; others: ok. */
+    private void assertCheckOrder(String path, String globalId, String systemId, String what) throws Exception {
+        for (String blank : new String[] {"", "   "}) {
+            assertOk(postQuery(j, "admin", path, "value=" + q(blank)), what + ": a blank id ('" + blank + "')");
+        }
+        WebResponse gone = postQuery(j, "admin", path, "value=gone-hook");
+        assertEquals("warning", validationKind(gone), what + ": an id with no credential warns: " + excerpt(gone.getContentAsString()));
+        assertTrue(lower(visible(gone.getContentAsString())).contains("not found"), what + ": the warning says 'not found': "
+                + excerpt(visible(gone.getContentAsString())));
+        WebResponse wrong = postQuery(j, "admin", path, "value=userpass");
+        assertEquals("warning", validationKind(wrong), what + ": a credential of another type warns: " + excerpt(wrong.getContentAsString()));
+        assertTrue(lower(visible(wrong.getContentAsString())).contains("not a secret text credential"),
+                what + ": the warning says 'not a Secret text credential' (before the scope check): "
+                + excerpt(visible(wrong.getContentAsString())));
+        WebResponse global = postQuery(j, "admin", path, "value=" + q(globalId));
+        assertEquals("warning", validationKind(global), what + ": a GLOBAL Secret text warns (A4)");
+        assertTrue(visible(global.getContentAsString()).contains("System"), what + ": the A4 warning points at the System scope");
+        assertFalse(lower(visible(global.getContentAsString())).contains("not found"), what + ": an existing credential is not 'not found'");
+        assertOk(postQuery(j, "admin", path, "value=" + q(systemId)), what + ": a SYSTEM Secret text");
+        for (String user : new String[] {"manager", "reader"}) {
+            for (String id : new String[] {"gone-hook", "userpass", globalId}) {
+                WebResponse r = postQuery(j, user, path, "value=" + q(id));
+                assertOk(r, what + ": without Administer the check says nothing (" + user + ", " + id + ")");
+                String text = lower(visible(r.getContentAsString()));
+                assertFalse(text.contains("not found") || text.contains("secret text"), what + ": " + user + " learns nothing about "
+                        + id + ": " + excerpt(text));
+            }
+        }
     }
 
     // ---------------------------------------------------------------- helpers

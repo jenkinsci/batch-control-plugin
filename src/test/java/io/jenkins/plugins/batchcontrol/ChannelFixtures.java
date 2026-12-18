@@ -165,6 +165,13 @@ final class ChannelFixtures {
         store.save();
     }
 
+    /** Adds a Secret text credential with the given scope and description (UX-6 labels) to the system store. */
+    static void secretText(String id, String secret, CredentialsScope scope, String description) throws IOException {
+        SystemCredentialsProvider store = SystemCredentialsProvider.getInstance();
+        store.getCredentials().add(new StringCredentialsImpl(scope, id, description, Secret.fromString(secret)));
+        store.save();
+    }
+
     /** The channel-type class names, as used in {@code descriptorByName/<name>/...}. */
     static final String SLACK_TYPE = "io.jenkins.plugins.batchcontrol.ops.SlackChannel";
     static final String TEAMS_TYPE = "io.jenkins.plugins.batchcontrol.ops.TeamsChannel";
@@ -360,7 +367,12 @@ final class ChannelFixtures {
         final CountDownLatch gate = new CountDownLatch(1);
 
         Receiver() throws IOException {
-            server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+            this(0);
+        }
+
+        /** A receiver on a given port of 127.0.0.1 (0: any free port), for a row that binds a refused port later. */
+        Receiver(int port) throws IOException {
+            server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), port), 0);
             server.createContext("/", this::handle);
             server.setExecutor(pool);
             server.start();
@@ -1008,5 +1020,98 @@ final class ChannelFixtures {
 
     static String lower(String s) {
         return s == null ? "" : s.toLowerCase(Locale.ROOT);
+    }
+
+    /** Removes {@code key} from every object of a form document that holds it; returns whether one did. */
+    static boolean removeKey(JSONObject form, String key) {
+        boolean removed = false;
+        for (JSONObject holder = holderOf(form, key); holder != null; holder = holderOf(form, key)) {
+            holder.remove(key);
+            removed = true;
+        }
+        return removed;
+    }
+
+    // ------------------------------------------------------------------ the stored configuration (UX-9, R1)
+
+    /** The Batch Control configuration file in JENKINS_HOME. */
+    static File configFile(JenkinsRule j) {
+        return new File(j.jenkins.getRootDir(), BatchControlGlobalConfiguration.class.getName() + ".xml");
+    }
+
+    /**
+     * The element of the stored configuration file that holds the channel named {@code name}: a
+     * child of {@code notificationChannels} whose own {@code name} child reads {@code name}.
+     */
+    static org.w3c.dom.Element storedChannelElement(JenkinsRule j, String name) throws Exception {
+        File file = configFile(j);
+        assertTrue(file.isFile(), "fixture: the configuration file exists at " + file);
+        javax.xml.parsers.DocumentBuilderFactory f = javax.xml.parsers.DocumentBuilderFactory.newInstance();
+        f.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+        org.w3c.dom.Document doc = f.newDocumentBuilder().parse(file);
+        org.w3c.dom.NodeList lists = doc.getElementsByTagName("notificationChannels");
+        for (int k = 0; k < lists.getLength(); k++) {
+            for (org.w3c.dom.Node c = lists.item(k).getFirstChild(); c != null; c = c.getNextSibling()) {
+                if (c instanceof org.w3c.dom.Element) {
+                    org.w3c.dom.Element nameEl = child((org.w3c.dom.Element) c, "name");
+                    if (nameEl != null && name.equals(nameEl.getTextContent().trim())) {
+                        return (org.w3c.dom.Element) c;
+                    }
+                }
+            }
+        }
+        fail("fixture: the stored configuration holds no channel named " + name + ":\n"
+                + new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
+        return null;
+    }
+
+    /** The first direct child element of {@code parent} named {@code tag}, or null. */
+    static org.w3c.dom.Element child(org.w3c.dom.Element parent, String tag) {
+        for (org.w3c.dom.Node c = parent.getFirstChild(); c != null; c = c.getNextSibling()) {
+            if (c instanceof org.w3c.dom.Element && tag.equals(((org.w3c.dom.Element) c).getTagName())) {
+                return (org.w3c.dom.Element) c;
+            }
+        }
+        return null;
+    }
+
+    /** The texts of the element children of {@code events} (the stored event names, in order). */
+    static List<String> storedEventNames(org.w3c.dom.Element events) {
+        List<String> out = new ArrayList<>();
+        for (org.w3c.dom.Node c = events.getFirstChild(); c != null; c = c.getNextSibling()) {
+            if (c instanceof org.w3c.dom.Element) {
+                out.add(c.getTextContent().trim());
+            }
+        }
+        return out;
+    }
+
+    /** A JCasC export of the running configuration, as text. */
+    static String cascExport() throws Exception {
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        io.jenkins.plugins.casc.ConfigurationAsCode.get().export(out);
+        return out.toString(StandardCharsets.UTF_8);
+    }
+
+    /**
+     * The channels of a JCasC export ({@code unclassified: batchControl: notificationChannels}),
+     * by name: the attributes under the channel's symbol.
+     */
+    @SuppressWarnings("unchecked")
+    static Map<String, Map<String, Object>> exportedChannels(String yaml) {
+        Object root = new org.yaml.snakeyaml.Yaml().load(yaml);
+        Map<String, Map<String, Object>> out = new LinkedHashMap<>();
+        Object unclassified = root instanceof Map ? ((Map<String, Object>) root).get("unclassified") : null;
+        Object batchControl = unclassified instanceof Map ? ((Map<String, Object>) unclassified).get("batchControl") : null;
+        Object channels = batchControl instanceof Map ? ((Map<String, Object>) batchControl).get("notificationChannels") : null;
+        assertTrue(channels instanceof List, "fixture: the export carries unclassified.batchControl.notificationChannels:\n" + yaml);
+        for (Object entry : (List<Object>) channels) {
+            assertTrue(entry instanceof Map && ((Map<String, Object>) entry).size() == 1,
+                    "fixture: each exported channel is one symbol: " + entry);
+            Object attributes = ((Map<String, Object>) entry).values().iterator().next();
+            assertTrue(attributes instanceof Map, "fixture: an exported channel holds its attributes: " + entry);
+            out.put(String.valueOf(((Map<String, Object>) attributes).get("name")), (Map<String, Object>) attributes);
+        }
+        return out;
     }
 }

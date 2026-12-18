@@ -36,7 +36,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * is shown on an administrative monitor until it succeeds" (contract: {@code ChannelFailureMonitor};
  * the message names the channel and the last HTTP status or failure kind, never the URL; a
  * credential that no longer exists or has the wrong type, and a URL that is not http or https,
- * count as failed deliveries). Matrix rows T-13-73 .. T-13-75 (note 388).
+ * count as failed deliveries). Matrix rows T-13-73 .. T-13-75 (note 388); code-review fix R2 adds
+ * T-13-120 (a changed channel leaves the monitor, note 391).
  *
  * <p>The monitor is observed through {@code isActivated()} and through what an administrator sees
  * on {@code manage/}.
@@ -220,6 +221,43 @@ public class ChannelFailureMonitorTest {
         assertEquals(1, ChannelFixtures.storedChannels().size(), "premise: only healthy-ch is left");
         eventually("removing the channel clears its monitor entry", () -> !monitor().isActivated());
         assertFalse(manageText().contains("flaky-ch"), "manage/ must no longer name the removed channel");
+    }
+
+    /**
+     * T-13-120 (R2): a channel on the monitor (404 three times) stays there through an
+     * administrator's unchanged save (guard) and leaves it when a save changes its settings while
+     * keeping its name (its folder becomes {@code elsewhere}, so no later delivery can clear it):
+     * the monitor is no longer activated and {@code manage/} no longer names it.
+     */
+    @Test
+    public void t_13_120_changingAChannelClearsItsMonitorEntry() throws Exception {
+        String mFlaky = marker("flaky");
+        receiver.answerByDefault(mFlaky, Answer.status(404));
+        secretText("flaky-hook", receiver.url(mFlaky));
+        secretText("healthy-hook", receiver.url(marker("healthy")));
+        install(new GenericWebhookChannel("flaky-ch", "flaky-hook"), new GenericWebhookChannel("healthy-ch", "healthy-hook"));
+        for (int k = 0; k < 3; k++) {
+            submit();
+        }
+        eventually("three failed deliveries put the channel on the monitor", () -> monitor().isActivated());
+
+        assertTrue(ChannelFixtures.adminSaveWithChannels(j, items -> items).getWebResponse().getStatusCode() < 400,
+                "premise: the unchanged save goes through");
+        assertTrue(monitor().isActivated(), "guard: an unchanged save keeps the failing channel on the monitor");
+        assertTrue(manageText().contains("flaky-ch"), "guard: manage/ still names the failing channel");
+
+        assertTrue(ChannelFixtures.adminSaveWithChannels(j, items -> {
+            for (net.sf.json.JSONObject i : items) {
+                if ("flaky-ch".equals(i.optString("name"))) {
+                    i.put("folder", "elsewhere");
+                }
+            }
+            return items;
+        }).getWebResponse().getStatusCode() < 400, "premise: the save with the new folder goes through");
+        assertTrue(ChannelFixtures.storedChannels().get(0).contains("|name=flaky-ch|") && ChannelFixtures.storedChannels().get(0)
+                .contains("|folder=elsewhere|"), "premise: flaky-ch keeps its name with the new folder: " + ChannelFixtures.storedChannels());
+        eventually("changing the channel's settings clears its monitor entry", () -> !monitor().isActivated());
+        assertFalse(manageText().contains("flaky-ch"), "R2: manage/ must no longer name the changed channel");
     }
 
     /**

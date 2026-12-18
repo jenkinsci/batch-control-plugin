@@ -1,5 +1,6 @@
 package io.jenkins.plugins.batchcontrol;
 
+import io.jenkins.plugins.batchcontrol.config.BatchControlGlobalConfiguration;
 import io.jenkins.plugins.batchcontrol.ops.GenericWebhookChannel;
 import io.jenkins.plugins.batchcontrol.ops.GoogleChatChannel;
 import io.jenkins.plugins.batchcontrol.ops.NotificationEvent;
@@ -11,6 +12,7 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.jvnet.hudson.test.JenkinsRule;
@@ -23,13 +25,17 @@ import static io.jenkins.plugins.batchcontrol.ChannelFixtures.secretText;
 import static io.jenkins.plugins.batchcontrol.ChannelFixtures.storedChannels;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * SPEC item 13, first D-88 criterion, and the contract's JCasC line: the four channel types are
  * configured from YAML under {@code unclassified: batchControl: notificationChannels:} with their
  * symbols {@code slack}, {@code teams}, {@code googleChat} and {@code genericWebhook}, read back
- * with every value, and exported again. Matrix row T-13-27 (note 388).
+ * with every value, and exported again. Matrix row T-13-27 (note 388); the D-88 UX follow-up UX-9
+ * adds T-13-116 (a default subscription written out in YAML is stored and exported as never set,
+ * note 391).
  *
  * <p>Written from docs/SPEC.md item 13 (D-88), docs/DESIGN-CHAT-NOTIFICATIONS.md section 5 and the
  * frozen D-88 contract; no src/main knowledge.
@@ -105,5 +111,48 @@ public class ChannelCascTest {
             assertTrue(exported.contains(expected), "the export must carry " + expected + ":\n" + exported);
         }
         assertFalse(exported.contains(m), "the export must never carry the webhook URL in plain text");
+    }
+
+    /**
+     * T-13-116 (UX-9): a JCasC document lists casc-dflt's events as the eight default events in
+     * another order, and casc-grant's as [GRANT_EXPIRING]. casc-dflt's {@code getEvents()} is the
+     * default, the saved configuration has no {@code events} element for it and a JCasC export no
+     * {@code events}. Guard: casc-grant keeps [GRANT_EXPIRING] in all three.
+     */
+    @Test
+    public void t_13_116_jcascDefaultSubscriptionIsStoredAsNeverSet() throws Exception {
+        List<NotificationEvent> canonical = ChannelDefaultsTest.defaultEvents();
+        String yaml = String.join("\n",
+                "unclassified:",
+                "  batchControl:",
+                "    notificationChannels:",
+                "      - genericWebhook:",
+                "          name: \"casc-dflt\"",
+                "          credentialsId: \"casc-hook\"",
+                "          events: [EXPIRED, INVALIDATED, REQUEST_CREATED, CANCELLED, APPROVERS_CHANGED, REJECTED, APPROVED, EXPIRING]",
+                "      - genericWebhook:",
+                "          name: \"casc-grant\"",
+                "          credentialsId: \"casc-hook\"",
+                "          events: [GRANT_EXPIRING]",
+                "");
+        ConfigurationAsCode.get().configureWith(YamlSource.of(new ByteArrayInputStream(yaml.getBytes(StandardCharsets.UTF_8))));
+        BatchControlGlobalConfiguration cfg = BatchControlGlobalConfiguration.get();
+        assertEquals(2, cfg.getNotificationChannels().size(), "premise: the document configured two channels");
+        assertEquals(canonical, cfg.getNotificationChannels().get(0).getEvents(), "UX-9: the default written out reads as the default");
+        assertEquals(List.of(NotificationEvent.GRANT_EXPIRING), cfg.getNotificationChannels().get(1).getEvents(),
+                "guard: a chosen subscription is kept");
+        cfg.save();
+
+        assertNull(ChannelFixtures.child(ChannelFixtures.storedChannelElement(j, "casc-dflt"), "events"),
+                "UX-9: a default subscription set by JCasC is stored as never set");
+        org.w3c.dom.Element grant = ChannelFixtures.child(ChannelFixtures.storedChannelElement(j, "casc-grant"), "events");
+        assertNotNull(grant, "guard: a chosen subscription is stored");
+        assertEquals(List.of("GRANT_EXPIRING"), ChannelFixtures.storedEventNames(grant), "guard: stored exactly");
+
+        Map<String, Map<String, Object>> exported = ChannelFixtures.exportedChannels(ChannelFixtures.cascExport());
+        assertFalse(exported.get("casc-dflt").containsKey("events"), "UX-9: the export omits a default subscription: "
+                + exported.get("casc-dflt"));
+        assertEquals(List.of("GRANT_EXPIRING"), ChannelDefaultsTest.names(exported.get("casc-grant").get("events")),
+                "guard: the export keeps a chosen subscription");
     }
 }

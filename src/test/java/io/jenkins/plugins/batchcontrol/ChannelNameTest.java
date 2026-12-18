@@ -28,7 +28,9 @@ import static io.jenkins.plugins.batchcontrol.ChannelFixtures.install;
 import static io.jenkins.plugins.batchcontrol.ChannelFixtures.secretText;
 import static io.jenkins.plugins.batchcontrol.ChannelFixtures.settingsForm;
 import static io.jenkins.plugins.batchcontrol.ChannelFixtures.storedChannels;
+import static io.jenkins.plugins.batchcontrol.RenameRefusalFixtures.visible;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -39,8 +41,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * form and JCasC. Without this a healthy channel clears a failing namesake from the monitor and
  * SPEC item 13 criterion 5 is not met. Matrix rows T-13-83 .. T-13-85 (note 389).
  *
- * <p>Written from docs/SPEC.md item 13 (D-88), docs/reports/spec-review-d88.md B-1 and the
- * frozen D-88 contract with its amendments; no src/main knowledge.
+ * <p>The D-88 UX follow-up UX-3 (a) makes the refusal name both positions (1-based, page order)
+ * and the name, on the setter and on the form (T-13-106, T-13-107); code-review fix R4 gives the
+ * setter, and so JCasC, the form's other checks: a credentials id and a valid Slack
+ * {@code mentionGroupId} (T-13-123, T-13-124). Note 391.
+ *
+ * <p>Written from docs/SPEC.md item 13 (D-88), docs/reports/spec-review-d88.md B-1, the
+ * frozen D-88 contract with its amendments and the frozen UX follow-up contract (UX-3, R4); no
+ * src/main knowledge.
  */
 @WithJenkins
 public class ChannelNameTest {
@@ -141,6 +149,179 @@ public class ChannelNameTest {
             names.add(c.getName());
         }
         assertEquals(List.of("casc-one", "casc-two"), names, "guard: distinct names are applied");
+    }
+
+    // ================================================================== UX-3 (a): both positions are named
+
+    /** UX-3 (a): the frozen refusal text. */
+    static String duplicateText(int first, int second, String name) {
+        return "Chat and webhook notifications: channels " + first + " and " + second + " are both named '" + name
+                + "'. Each channel needs a name of its own.";
+    }
+
+    /**
+     * T-13-106 (UX-3 (a)): {@code setNotificationChannels} with five channels named ops-x,
+     * dup-ops, ops-z, dup-ops, dup-ops throws an {@code IllegalArgumentException} whose message is
+     * exactly "Chat and webhook notifications: channels 2 and 4 are both named 'dup-ops'. Each
+     * channel needs a name of its own." (the earlier one and the first later one); with
+     * {@code " ops-q "}, ops-r and {@code ops-q} it is "channels 1 and 3 ... 'ops-q'" (trimmed).
+     * Each leaves the stored list unchanged. Guard: a blank name is still refused with the
+     * blank-name text (it does not speak of two channels).
+     */
+    @Test
+    public void t_13_106_setterRefusalNamesBothPositions() throws Exception {
+        List<String> before = storedChannels();
+        IllegalArgumentException dup = assertThrows(IllegalArgumentException.class, () -> cfg.setNotificationChannels(list(
+                new SlackChannel("ops-x", "hook-a"), new TeamsChannel("dup-ops", "hook-b"), new GenericWebhookChannel("ops-z", "hook-a"),
+                new SlackChannel("dup-ops", "hook-a"), new GenericWebhookChannel("dup-ops", "hook-b"))), "a duplicate name is refused");
+        assertEquals(duplicateText(2, 4, "dup-ops"), dup.getMessage(), "UX-3 (a): the refusal names the earlier channel and the first"
+                + " later one with the name");
+        assertEquals(before, storedChannels(), "a refused list leaves the stored list unchanged");
+
+        IllegalArgumentException trimmed = assertThrows(IllegalArgumentException.class, () -> cfg.setNotificationChannels(list(
+                new SlackChannel(" ops-q ", "hook-a"), new TeamsChannel("ops-r", "hook-b"), new GenericWebhookChannel("ops-q", "hook-a"))),
+                "a duplicate after trimming is refused");
+        assertEquals(duplicateText(1, 3, "ops-q"), trimmed.getMessage(), "UX-3 (a): positions 1 and 3, the trimmed name");
+        assertEquals(before, storedChannels(), "a refused list leaves the stored list unchanged (trimmed)");
+
+        IllegalArgumentException blank = assertThrows(IllegalArgumentException.class,
+                () -> cfg.setNotificationChannels(list(new SlackChannel("ops-x", "hook-a"), new TeamsChannel("  ", "hook-b"))),
+                "guard: a blank name is still refused");
+        assertFalse(String.valueOf(blank.getMessage()).contains("both named"), "guard: the blank-name text is not the duplicate"
+                + " text: " + blank.getMessage());
+        assertEquals(before, storedChannels(), "a refused list leaves the stored list unchanged (blank)");
+    }
+
+    /**
+     * T-13-107 (UX-3 (a)): with ops-a .. ops-d stored, the administrator's save of the Batch
+     * Control page that renames the fourth to {@code ops-b} answers HTTP 400 and shows "Chat and
+     * webhook notifications: channels 2 and 4 are both named 'ops-b'. Each channel needs a name of
+     * its own."; renaming the third to {@code " ops-a "} shows "channels 1 and 3 ... 'ops-a'".
+     * The stored list is unchanged. Guard: renaming the fourth to ops-e is saved.
+     */
+    @Test
+    public void t_13_107_formRefusalNamesBothPositions() throws Exception {
+        install(new SlackChannel("ops-a", "hook-a"), new GenericWebhookChannel("ops-b", "hook-b"), new TeamsChannel("ops-c", "hook-a"),
+                new GenericWebhookChannel("ops-d", "hook-b"));
+        List<String> before = storedChannels();
+        String[][] cases = {{"ops-d", "ops-b", "2", "4", "ops-b"}, {"ops-c", " ops-a ", "1", "3", "ops-a"}};
+        for (String[] c : cases) {
+            JenkinsRule.WebClient wc = formClient(j, "admin");
+            HtmlForm form = settingsForm(j, wc, CONFIG_PAGE);
+            inputWithValue(form, "name", c[0]).setValue(c[1]);
+            Page answer = j.submit(form);
+            assertEquals(400, answer.getWebResponse().getStatusCode(), "renaming " + c[0] + " to '" + c[1] + "' must answer 400");
+            String text = visible(answer.getWebResponse().getContentAsString());
+            String expected = duplicateText(Integer.parseInt(c[2]), Integer.parseInt(c[3]), c[4]);
+            assertTrue(text.contains(expected), "UX-3 (a): the refused save shows '" + expected + "': "
+                    + ApproverFormFixtures.excerpt(text));
+            assertEquals(before, storedChannels(), "the refused save leaves the list unchanged (" + c[1] + ")");
+        }
+
+        JenkinsRule.WebClient wc = formClient(j, "admin");
+        HtmlForm form = settingsForm(j, wc, CONFIG_PAGE);
+        inputWithValue(form, "name", "ops-d").setValue("ops-e");
+        Page ok = j.submit(form);
+        assertTrue(ok.getWebResponse().getStatusCode() < 400, "guard: a distinct name is saved, got " + ok.getWebResponse().getStatusCode());
+        assertTrue(storedChannels().get(3).contains("|name=ops-e|"), "guard: the page binds the name field: " + storedChannels());
+    }
+
+    // ================================================================== R4: the setter checks what the form checks
+
+    /** {@code value} as a word of its own (so "here" is not found inside "there" or "where"). */
+    private static boolean namesWord(String text, String value) {
+        return text != null && java.util.regex.Pattern.compile("(?<![A-Za-z0-9])" + java.util.regex.Pattern.quote(value)
+                + "(?![A-Za-z0-9])").matcher(text).find();
+    }
+
+    /**
+     * T-13-123 (R4): {@code setNotificationChannels} throws an {@code IllegalArgumentException} for
+     * a channel without a credentials id (null, empty or blank) at position 2, whose message names
+     * the position, the channel ({@code no-cred}) and the word "credential", and for a Slack
+     * channel whose {@code mentionGroupId} is {@code here} (kept by its setter, no longer dropped),
+     * whose message names the channel and the value. The stored list is unchanged each time.
+     * Guard: the same channels with a credentials id and the group id {@code S0614TZR7} are
+     * accepted and the group id is kept.
+     */
+    @Test
+    public void t_13_123_setterRefusesAMissingCredentialAndABadGroupId() throws Exception {
+        List<String> before = storedChannels();
+        for (String missing : new String[] {null, "", "   "}) {
+            TeamsChannel noCred = new TeamsChannel("no-cred", missing);
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                    () -> cfg.setNotificationChannels(list(new SlackChannel("ok-1", "hook-a"), noCred)),
+                    "R4: a channel without a credentials id ('" + missing + "') must be refused");
+            String message = String.valueOf(e.getMessage());
+            assertTrue(message.toLowerCase(java.util.Locale.ROOT).contains("credential"), "R4: the message says credential: " + message);
+            assertTrue(message.contains("no-cred"), "R4: the message names the channel: " + message);
+            assertTrue(namesWord(message, "2"), "R4: the message names the channel's position (2): " + message);
+            assertEquals(before, storedChannels(), "a refused list leaves the stored list unchanged (credentials id '" + missing + "')");
+        }
+
+        SlackChannel mention = new SlackChannel("slack-mention", "hook-a");
+        mention.setMentionGroupId("here");
+        IllegalArgumentException bad = assertThrows(IllegalArgumentException.class, () -> cfg.setNotificationChannels(list(mention)),
+                "R4: a mentionGroupId that is not a user group id must be refused");
+        assertTrue(String.valueOf(bad.getMessage()).contains("slack-mention"), "R4: the message names the channel: " + bad.getMessage());
+        assertTrue(namesWord(bad.getMessage(), "here"), "R4: the message names the value 'here': " + bad.getMessage());
+        assertEquals(before, storedChannels(), "a refused list leaves the stored list unchanged (mentionGroupId)");
+
+        SlackChannel valid = new SlackChannel("slack-mention", "hook-a");
+        valid.setMentionGroupId("S0614TZR7");
+        cfg.setNotificationChannels(list(new SlackChannel("ok-1", "hook-a"), new TeamsChannel("no-cred", "hook-b"), valid));
+        assertEquals(3, cfg.getNotificationChannels().size(), "guard: the valid list is accepted");
+        assertEquals("S0614TZR7", ((SlackChannel) cfg.getNotificationChannels().get(2)).getMentionGroupId(), "guard: the group id is kept");
+    }
+
+    /**
+     * T-13-124 (R4): a JCasC document with a Teams channel without {@code credentialsId} fails with
+     * an error whose cause chain says "credential"; one with a Slack {@code mentionGroupId: here}
+     * fails with an error whose cause chain names {@code here}. The stored list is unchanged after
+     * each. Guard: the same document with a credentials id and {@code S0614TZR7} imports.
+     */
+    @Test
+    public void t_13_124_jcascRefusesAMissingCredentialAndABadGroupId() throws Exception {
+        List<String> before = storedChannels();
+        String noCred = String.join("\n",
+                "unclassified:",
+                "  batchControl:",
+                "    notificationChannels:",
+                "      - teams:",
+                "          name: \"casc-nocred\"",
+                "");
+        Exception missing = assertThrows(Exception.class, () -> apply(noCred), "R4: a channel without credentialsId must not import");
+        assertTrue(chainMatches(missing, m -> m.toLowerCase(java.util.Locale.ROOT).contains("credential")),
+                "R4: the JCasC error says credential: " + missing);
+        assertEquals(before, storedChannels(), "a failed import leaves the list unchanged (credentialsId)");
+
+        Exception here = assertThrows(Exception.class, () -> apply(mentionYaml("here")), "R4: mentionGroupId: here must not import");
+        assertTrue(chainMatches(here, m -> namesWord(m, "here")), "R4: the JCasC error names the value 'here': " + here);
+        assertEquals(before, storedChannels(), "a failed import leaves the list unchanged (mentionGroupId)");
+
+        apply(mentionYaml("S0614TZR7"));
+        assertEquals(1, cfg.getNotificationChannels().size(), "guard: the valid document imports");
+        assertEquals("S0614TZR7", ((SlackChannel) cfg.getNotificationChannels().get(0)).getMentionGroupId(), "guard: with its group id");
+    }
+
+    private static String mentionYaml(String groupId) {
+        return String.join("\n",
+                "unclassified:",
+                "  batchControl:",
+                "    notificationChannels:",
+                "      - slack:",
+                "          name: \"casc-mention\"",
+                "          credentialsId: \"hook-a\"",
+                "          mentionGroupId: \"" + groupId + "\"",
+                "");
+    }
+
+    private static boolean chainMatches(Throwable t, java.util.function.Predicate<String> test) {
+        for (Throwable c = t; c != null; c = c.getCause()) {
+            if (c.getMessage() != null && test.test(c.getMessage())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     // ---------------------------------------------------------------- helpers

@@ -26,6 +26,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import jenkins.model.Jenkins;
 import org.junit.jupiter.api.AfterEach;
@@ -53,12 +54,16 @@ import static io.jenkins.plugins.batchcontrol.ChannelFixtures.storedChannels;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * SPEC item 13, first D-88 criterion: the channel list, its per-channel defaults, and "the list is
  * empty by default and an empty list opens no connection, so an upgrade changes nothing". Matrix
- * rows T-13-24 .. T-13-26 (note 388).
+ * rows T-13-24 .. T-13-26 (note 388). The D-88 UX follow-up UX-9 (spec-review-d88 m-3) keeps a
+ * default subscription stored as "never set", so a later plugin version's new events reach it:
+ * T-13-115 (the form) and T-13-117 (the API, as a script uses it); the JCasC row is T-13-116 in
+ * {@link ChannelCascTest}. Note 391.
  *
  * <p>T-13-25 and its guard T-13-26 drive every {@link NotificationEvent} (all nine of SPEC 13) with
  * the plugin clock fixed and moved ({@code BatchClock}, {@code ExpiryPeriodicWork.doRun()}), so no
@@ -226,7 +231,158 @@ public class ChannelDefaultsTest {
         assertEquals(fired.size(), receiver.hits(m).size(), "nothing but the fired events may reach the channel");
     }
 
+    // ================================================================== UX-9 the default subscription stays the default
+
+    /**
+     * T-13-115 (UX-9): three channels stored with the default subscription; the administrator saves
+     * the Batch Control page with dflt-ch as rendered (its default boxes ticked, premise: the
+     * submitted item carries {@code events} naming the eight default events), pick-ch's events
+     * set to [APPROVED] and empty-ch's to an explicit empty list. Stored, dflt-ch has no
+     * {@code events} element and a JCasC export has no {@code events} for it, while
+     * {@code getEvents()} still returns the default. Guards: pick-ch is stored and exported with
+     * exactly [APPROVED], and empty-ch with an {@code events} element holding nothing and an empty
+     * {@code getEvents()}; all three survive a reload.
+     */
+    @Test
+    public void t_13_115_formSaveOfTheDefaultSubscriptionStoresNone() throws Exception {
+        List<NotificationEvent> canonical = defaultEvents();
+        secretText("ux9-hook", "http://127.0.0.1:9/hooks/ux9");
+        install(new GenericWebhookChannel("dflt-ch", "ux9-hook"), new GenericWebhookChannel("pick-ch", "ux9-hook"),
+                new GenericWebhookChannel("empty-ch", "ux9-hook"));
+        java.util.concurrent.atomic.AtomicReference<String> sentDefault = new java.util.concurrent.atomic.AtomicReference<>();
+        org.htmlunit.Page answer = ChannelFixtures.adminSaveWithChannels(j, items -> {
+            for (net.sf.json.JSONObject i : items) {
+                String name = i.optString("name");
+                if ("dflt-ch".equals(name)) {
+                    sentDefault.set(i.containsKey("events") ? String.valueOf(i.get("events")) : null);
+                } else if ("pick-ch".equals(name)) {
+                    i.put("events", net.sf.json.JSONArray.fromObject(List.of("APPROVED")));
+                } else if ("empty-ch".equals(name)) {
+                    i.put("events", new net.sf.json.JSONArray());
+                }
+            }
+            return items;
+        });
+        assertTrue(answer.getWebResponse().getStatusCode() < 400, "premise: the administrator's save goes through");
+        assertNotNull(sentDefault.get(), "premise: the form submits dflt-ch's event check boxes as 'events'");
+        for (NotificationEvent e : canonical) {
+            assertTrue(sentDefault.get().contains(e.name()), "premise: the form submits the ticked default " + e + ": " + sentDefault.get());
+        }
+
+        assertStoredSubscriptions(canonical);
+        cfg.load();
+        assertStoredSubscriptions(canonical);
+
+        Map<String, Map<String, Object>> exported = ChannelFixtures.exportedChannels(ChannelFixtures.cascExport());
+        assertFalse(exported.get("dflt-ch").containsKey("events"), "UX-9: a JCasC export omits a default subscription: "
+                + exported.get("dflt-ch"));
+        assertEquals(List.of("APPROVED"), names(exported.get("pick-ch").get("events")), "guard: the export keeps a chosen subscription");
+    }
+
+    /**
+     * T-13-117 (UX-9, the API as a script uses it): {@code setEvents} with the eight default
+     * events reversed and one of them twice stores nothing: right away and after a save and reload
+     * {@code getEvents()} equals a never-set channel's, and the stored configuration has no
+     * {@code events} element for it. Guards: every other choice keeps exactly its events, each
+     * once (the order is not pinned: the D-88 contract does not fix it): all nine events, the
+     * defaults without CANCELLED, and an explicit empty list (an {@code events} element holding
+     * nothing).
+     */
+    @Test
+    public void t_13_117_apiSetOfTheDefaultSubscriptionStoresNone() throws Exception {
+        List<NotificationEvent> canonical = defaultEvents();
+        List<NotificationEvent> shuffled = new ArrayList<>(canonical);
+        java.util.Collections.reverse(shuffled);
+        shuffled.add(shuffled.get(0));
+        List<NotificationEvent> nine = new ArrayList<>(Arrays.asList(NotificationEvent.values()));
+        java.util.Collections.reverse(nine);
+        List<NotificationEvent> seven = new ArrayList<>(canonical);
+        seven.remove(NotificationEvent.CANCELLED);
+        java.util.Collections.reverse(seven);
+
+        GenericWebhookChannel shuffledCh = new GenericWebhookChannel("shuffled-ch", "ux9-hook");
+        shuffledCh.setEvents(new ArrayList<>(shuffled));
+        assertEquals(canonical, shuffledCh.getEvents(), "UX-9: the default list in another order is the same as never set");
+        GenericWebhookChannel nineCh = new GenericWebhookChannel("nine-ch", "ux9-hook");
+        nineCh.setEvents(new ArrayList<>(nine));
+        GenericWebhookChannel sevenCh = new GenericWebhookChannel("seven-ch", "ux9-hook");
+        sevenCh.setEvents(new ArrayList<>(seven));
+        GenericWebhookChannel emptyCh = new GenericWebhookChannel("empty-ch", "ux9-hook");
+        emptyCh.setEvents(new ArrayList<>());
+        install(shuffledCh, nineCh, sevenCh, emptyCh);
+        cfg.load();
+
+        Map<String, List<NotificationEvent>> expected = new java.util.LinkedHashMap<>();
+        expected.put("shuffled-ch", canonical);
+        expected.put("nine-ch", nine);
+        expected.put("seven-ch", seven);
+        expected.put("empty-ch", List.of());
+        for (NotificationChannel c : cfg.getNotificationChannels()) {
+            if ("shuffled-ch".equals(c.getName())) {
+                assertEquals(canonical, c.getEvents(), "UX-9: getEvents() of the default set through the API, after a save and reload");
+            } else {
+                assertSameEvents(expected.get(c.getName()), c.getEvents(), c.getName() + ": getEvents() after a save and reload");
+            }
+        }
+        assertNull(ChannelFixtures.child(ChannelFixtures.storedChannelElement(j, "shuffled-ch"), "events"),
+                "UX-9: the default subscription set through the API is stored as never set");
+        for (String name : new String[] {"nine-ch", "seven-ch", "empty-ch"}) {
+            org.w3c.dom.Element events = ChannelFixtures.child(ChannelFixtures.storedChannelElement(j, name), "events");
+            assertNotNull(events, "guard: " + name + "'s choice is stored");
+            List<NotificationEvent> stored = new ArrayList<>();
+            for (String n : ChannelFixtures.storedEventNames(events)) {
+                stored.add(NotificationEvent.valueOf(n));
+            }
+            assertSameEvents(expected.get(name), stored, "guard: " + name + "'s choice is stored exactly");
+        }
+    }
+
     // ---------------------------------------------------------------- helpers
+
+    /** A never-set channel's subscription (premise: every event but GRANT_EXPIRING, each once). */
+    static List<NotificationEvent> defaultEvents() {
+        List<NotificationEvent> events = new GenericWebhookChannel("probe", "probe").getEvents();
+        assertEquals(EnumSet.complementOf(EnumSet.of(NotificationEvent.GRANT_EXPIRING)), EnumSet.copyOf(events),
+                "premise: the default subscription is every event but GRANT_EXPIRING");
+        assertEquals(8, events.size(), "premise: each default event once");
+        return events;
+    }
+
+    /** dflt-ch stores no events; pick-ch [APPROVED]; empty-ch an empty element. */
+    private void assertStoredSubscriptions(List<NotificationEvent> canonical) throws Exception {
+        org.w3c.dom.Element dflt = ChannelFixtures.storedChannelElement(j, "dflt-ch");
+        assertNull(ChannelFixtures.child(dflt, "events"), "UX-9: a channel saved by the form with the default boxes ticked stores no"
+                + " events element");
+        org.w3c.dom.Element pick = ChannelFixtures.child(ChannelFixtures.storedChannelElement(j, "pick-ch"), "events");
+        assertNotNull(pick, "guard: a chosen subscription is stored");
+        assertEquals(List.of("APPROVED"), ChannelFixtures.storedEventNames(pick), "guard: it is stored exactly");
+        org.w3c.dom.Element empty = ChannelFixtures.child(ChannelFixtures.storedChannelElement(j, "empty-ch"), "events");
+        assertNotNull(empty, "guard: an explicit empty subscription is stored, not taken for the default");
+        assertEquals(List.of(), ChannelFixtures.storedEventNames(empty), "guard: it holds no event");
+        Map<String, List<NotificationEvent>> events = new java.util.HashMap<>();
+        for (NotificationChannel c : cfg.getNotificationChannels()) {
+            events.put(c.getName(), c.getEvents());
+        }
+        assertEquals(canonical, events.get("dflt-ch"), "UX-9: getEvents() of the default subscription is unchanged");
+        assertEquals(List.of(NotificationEvent.APPROVED), events.get("pick-ch"), "guard: getEvents() of the chosen subscription");
+        assertEquals(List.of(), events.get("empty-ch"), "guard: getEvents() of the explicit empty subscription");
+    }
+
+    /** The same events, each once (order not compared). */
+    private static void assertSameEvents(List<NotificationEvent> expected, List<NotificationEvent> actual, String what) {
+        assertEquals(expected.size(), actual.size(), what + ": each event once: " + actual);
+        assertEquals(new java.util.TreeSet<>(expected), new java.util.TreeSet<>(actual), what + ": the events: " + actual);
+    }
+
+    /** The names in an exported event list. */
+    static List<String> names(Object exported) {
+        assertTrue(exported instanceof List, "the export lists events: " + exported);
+        List<String> out = new ArrayList<>();
+        for (Object o : (List<?>) exported) {
+            out.add(String.valueOf(o));
+        }
+        return out;
+    }
 
     /**
      * Fires all nine events, in this order, and returns (event, request id) pairs as fired:

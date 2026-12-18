@@ -64,7 +64,12 @@ import static org.junit.jupiter.api.Assertions.fail;
  * twice on connection failure, 429 or 5xx", with the contract's HTTP rules (any 2xx is success; a
  * 3xx is a failure; no retry on another 4xx; {@code Retry-After} in seconds or as an HTTP-date,
  * capped; one attempt while a channel is failing; a bounded queue of 1000 whose overflow is
- * dropped and logged). Matrix rows T-13-61 .. T-13-72 (note 388).
+ * dropped and logged). Matrix rows T-13-61 .. T-13-72 (note 388). Code-review fix R3 (note 391)
+ * narrows the retries to failures where nothing can have reached the receiver (a refused
+ * connection, a connect timeout, an unknown host) and to 429 and 5xx, as SPEC 13 says "a channel
+ * receives each subscribed event once": T-13-68 and T-13-69 now expect one attempt, T-13-122 shows
+ * the retries of a refused connection, T-13-125 the cap of R5, and T-13-119 and T-13-121 the
+ * queued deliveries of a changed or removed channel (R2).
  *
  * <p>Waits are shortened with the contract's tunables (connect 2 s, request 5 s unless a row says
  * otherwise, retries after 50 ms and 50 ms) and restored after each row. The plugin clock is not
@@ -116,12 +121,13 @@ public class ChannelDeliveryTest {
     }
 
     /**
-     * T-13-61: one channel's receiver stalls past the request timeout (10 s here, three attempts).
-     * Two requests submitted one after the other each return in under 4 s, and for each the other
-     * channel's delivery and the approver's e-mail arrive within 4 s of the submission, while
-     * the stalled channel still holds the first request. A request that waited for the stalled
-     * channel would take at least 10 s; a shared delivery thread would hold the second request's
-     * deliveries behind the stalled one for 30 s. A first submission before any channel exists
+     * T-13-61: one channel's receiver stalls past the request timeout (10 s here; one attempt since
+     * R3, three before, note 391). Two requests submitted one after the other each return in under
+     * 4 s, and for each the other channel's delivery and the approver's e-mail arrive within 4 s of
+     * the submission, while the stalled channel still holds the first request. A request that
+     * waited for the stalled channel would take at least 10 s; a shared delivery thread would hold
+     * the second request's deliveries behind the stalled one for at least 10 s. A first submission
+     * before any channel exists
      * takes the web client's and the mail's start-up cost out of the measured rounds (note 389:
      * the first full run measured 4.8 s for round 1 under four parallel forks).
      */
@@ -306,31 +312,109 @@ public class ChannelDeliveryTest {
     }
 
     /**
-     * T-13-68: a connection that closes without an answer (an IOException) is retried: three
-     * attempts, then the next delivery.
+     * T-13-68 (changed by R3, note 391; was "retried twice"): a connection that closes after the
+     * request was sent, without an answer, is an IOException after which the receiver may hold the
+     * request, so it is not retried: three such deliveries make one attempt each (a fourth scripted
+     * drop goes to the barrier), and the monitor names the channel with the failure kind
+     * "connection failed". A delivery retried after a drop would take two drops more.
      */
     @Test
-    public void t_13_68_connectionFailureIsRetriedTwice() throws Exception {
+    public void t_13_68_droppedConnectionIsNotRetried() throws Exception {
         String m = marker("drop");
-        receiver.script(m, Answer.drop(), Answer.drop(), Answer.drop());
+        receiver.script(m, Answer.drop(), Answer.drop(), Answer.drop(), Answer.drop());
         install(channel("dropped", m));
-        String id = submit();
+        List<String> ids = List.of(submit(), submit(), submit());
         String barrier = submit();
         receiver.await(m, barrier);
-        assertEquals(3, receiver.hits(m, id).size(), "a connection failure is retried twice");
+        for (String id : ids) {
+            assertEquals(1, receiver.hits(m, id).size(), "R3: a delivery whose connection dropped after sending is not retried: " + id
+                    + "; the receiver saw " + receiver.hits(m).size() + " requests");
+        }
+        eventually("three dropped deliveries put the channel on the monitor", () -> monitor().isActivated());
+        String text = manageText();
+        assertTrue(text.contains("dropped") && ChannelFixtures.lower(text).contains("connection failed"),
+                "R3: the failure kind of a dropped connection is unchanged, 'connection failed': " + ApproverFormFixtures.excerpt(text));
     }
 
-    /** T-13-69: a receiver that does not answer within the request timeout (1 s here) is retried: three attempts. */
+    /**
+     * T-13-69 (changed by R3, note 391; was "retried twice"): a receiver that accepts the request
+     * and does not answer within the request timeout (1 s here) is not retried: three such
+     * deliveries make one attempt each (a fourth scripted stall goes to the barrier), and the
+     * monitor names the channel with the failure kind "timed out".
+     */
     @Test
-    public void t_13_69_timeoutIsRetriedTwice() throws Exception {
+    public void t_13_69_requestTimeoutIsNotRetried() throws Exception {
         tunables.set("requestTimeoutSeconds", "1");
         String m = marker("timeout");
-        receiver.script(m, Answer.stalled(receiver.gate, 200), Answer.stalled(receiver.gate, 200), Answer.stalled(receiver.gate, 200));
+        receiver.script(m, Answer.stalled(receiver.gate, 200), Answer.stalled(receiver.gate, 200), Answer.stalled(receiver.gate, 200),
+                Answer.stalled(receiver.gate, 200));
         install(channel("slow", m));
-        String id = submit();
+        List<String> ids = List.of(submit(), submit(), submit());
         String barrier = submit();
         receiver.await(m, barrier);
-        assertEquals(3, receiver.hits(m, id).size(), "a timed-out request is retried twice");
+        for (String id : ids) {
+            assertEquals(1, receiver.hits(m, id).size(), "R3: a request timeout after connecting is not retried: " + id
+                    + "; the receiver saw " + receiver.hits(m).size() + " requests");
+        }
+        eventually("three timed-out deliveries put the channel on the monitor", () -> monitor().isActivated());
+        String text = manageText();
+        assertTrue(text.contains("slow") && ChannelFixtures.lower(text).contains("timed out"),
+                "R3: the failure kind of a request timeout is unchanged, 'timed out': " + ApproverFormFixtures.excerpt(text));
+    }
+
+    /**
+     * T-13-122 (R3): a refused connection (nothing was sent) is still retried twice. The channel's
+     * URL names a port with no listener; the retry delays are 4 s and 4 s. A second channel's
+     * delivery of the same event marks when the first attempt was made. A receiver is bound to the
+     * refused port 6 s after that, between the second attempt (about 4 s) and the third (about
+     * 8 s). It receives the delivery once, at least 7.5 s after the mark, so the first two
+     * attempts were refused and the third was made. The next delivery (the barrier) also reaches
+     * it, so the first one's attempts are over.
+     */
+    @Test
+    public void t_13_122_refusedConnectionIsRetriedTwice() throws Exception {
+        tunables.set("retryDelaysMillis", "4000,4000");
+        int port = ChannelFixtures.closedPort();
+        String mLate = marker("late");
+        String mMark = marker("mark");
+        secretText("refused-hook", "http://127.0.0.1:" + port + "/hooks/" + mLate);
+        install(new GenericWebhookChannel("refused-ch", "refused-hook"), channel("mark-ch", mMark));
+        String id = submit();
+        Hit mark = receiver.await(mMark, id);
+        long bindAt = mark.atMillis + 6000;
+        Thread.sleep(Math.max(0, bindAt - System.currentTimeMillis())); // a scheduled moment between the 2nd and 3rd attempt, not an expiry
+        try (ChannelFixtures.Receiver late = new ChannelFixtures.Receiver(port)) {
+            Hit third = late.await(mLate, id);
+            assertTrue(third.atMillis - mark.atMillis >= 7500, "R3: the delivery must reach the late receiver at its third attempt (about"
+                    + " 8 s after the first), not earlier; it came after " + (third.atMillis - mark.atMillis) + " ms");
+            String barrier = submit();
+            late.await(mLate, barrier);
+            assertEquals(1, late.hits(mLate, id).size(), "the third attempt succeeded and ended the delivery");
+        }
+    }
+
+    /**
+     * T-13-125 (R5): with {@code retryDelaysMillis} set to {@code 100,100,100,100} a delivery
+     * answered 503 is made exactly three times (at most two retries, the extra entries ignored),
+     * and a WARNING record names the property.
+     */
+    @Test
+    public void t_13_125_extraRetryDelaysAreIgnored() throws Exception {
+        tunables.set("retryDelaysMillis", "100,100,100,100");
+        String m = marker("capped");
+        receiver.script(m, Answer.status(503), Answer.status(503), Answer.status(503), Answer.status(503), Answer.status(503));
+        install(channel("capped-retries", m));
+        try (LogRecorder log = new LogRecorder().record("io.jenkins.plugins.batchcontrol", Level.ALL).capture(1000).quiet()) {
+            String id = submit();
+            receiver.awaitWhere(m, h -> h.body().contains(id), 3);
+            String barrier = submit();
+            receiver.await(m, barrier);
+            assertEquals(3, receiver.hits(m, id).size(), "R5: at most two retries whatever the tunable lists");
+            List<String> warnings = log.getRecords().stream().filter(r -> r.getLevel() == Level.WARNING).map(ChannelFixtures::flatten)
+                    .filter(t -> t.contains("retryDelaysMillis")).collect(Collectors.toList());
+            assertFalse(warnings.isEmpty(), "R5: the ignored entries are reported by a WARNING naming the property; records: "
+                    + log.getRecords().stream().map(ChannelFixtures::flatten).collect(Collectors.toList()));
+        }
     }
 
     /**
@@ -467,7 +551,132 @@ public class ChannelDeliveryTest {
         }
     }
 
+    /**
+     * T-13-119 (R2): flip-ch's receiver holds its first delivery and three more are queued when
+     * an administrator saves the Batch Control page with flip-ch's credential changed (the name
+     * kept). Once released, the old receiver has only the delivery that was in flight, and the new
+     * receiver gets nothing that was queued before the save: only the next request. Guards: that
+     * next request reaches the new receiver (the changed channel delivers), and the kept channel
+     * received all five.
+     */
+    @Test
+    public void t_13_119_changingAChannelDropsItsQueuedDeliveries() throws Exception {
+        tunables.set("requestTimeoutSeconds", "120");
+        String mOld = marker("old");
+        String mNew = marker("new");
+        String mKept = marker("kept");
+        CountDownLatch release = new CountDownLatch(1);
+        receiver.script(mOld, Answer.stalled(release, 200));
+        secretText("flip-new-hook", receiver.url(mNew));
+        install(channel("flip-ch", mOld), channel("kept-ch", mKept));
+        List<String> ids = new ArrayList<>();
+        try {
+            ids.add(submit());
+            receiver.await(mOld, ids.get(0)); // in flight and held
+            for (int k = 0; k < 3; k++) {
+                ids.add(submit());
+            }
+            receiver.await(mKept, ids.get(3)); // every event was handed to both channels
+            Page answer = ChannelFixtures.adminSaveWithChannels(j, items -> {
+                for (net.sf.json.JSONObject i : items) {
+                    if ("flip-ch".equals(i.optString("name"))) {
+                        i.put("credentialsId", "flip-new-hook");
+                    }
+                }
+                return items;
+            });
+            assertTrue(answer.getWebResponse().getStatusCode() < 400, "premise: the administrator's save goes through");
+            assertTrue(ChannelFixtures.storedChannels().get(0).contains("|name=flip-ch|credentialsId=flip-new-hook|"),
+                    "premise: flip-ch keeps its name with the new credential: " + ChannelFixtures.storedChannels());
+        } finally {
+            release.countDown();
+        }
+        String after = submit();
+        receiver.await(mNew, after);
+        receiver.await(mKept, after);
+        Thread.sleep(NotificationCapture.QUIET_PERIOD_MS); // bounded wait: a surviving queue would post at once after the release
+        assertEquals(List.of(ids.get(0)), requestIds(mOld), "R2: the old receiver gets only what was in flight; queued: " + ids.subList(1, 4));
+        assertEquals(List.of(after), requestIds(mNew), "R2: nothing queued before the save reaches the changed channel's new receiver");
+        for (String id : ids) {
+            assertEquals(1, receiver.hits(mKept, id).size(), "guard: the kept channel received " + id);
+        }
+    }
+
+    /**
+     * T-13-121 (R2): while gone-ch's receiver holds its first delivery, requests are created on
+     * another thread during the whole administrator's save that removes gone-ch. Once released,
+     * gone-ch's receiver has only the delivery that was in flight: no delivery queued for a channel
+     * that is no longer configured is posted, including one handed over while the save ran (the
+     * race is not forced; it is given the save's duration). Guards: requests were created while
+     * the save ran, and the kept channel received every request.
+     */
+    @Test
+    public void t_13_121_noDeliveryForARemovedChannelAfterTheSave() throws Exception {
+        tunables.set("requestTimeoutSeconds", "120");
+        String mGone = marker("gone");
+        String mKept = marker("kept");
+        CountDownLatch release = new CountDownLatch(1);
+        receiver.script(mGone, Answer.stalled(release, 200));
+        install(channel("gone-ch", mGone), channel("kept-ch", mKept));
+        String first = submit();
+        receiver.await(mGone, first); // in flight and held
+        List<String> created = Collections.synchronizedList(new ArrayList<>());
+        List<Long> createdAt = Collections.synchronizedList(new ArrayList<>());
+        java.util.concurrent.atomic.AtomicBoolean stop = new java.util.concurrent.atomic.AtomicBoolean();
+        Thread creator = new Thread(() -> {
+            for (int k = 0; k < 400 && !stop.get(); k++) {
+                created.add(createDirectly(10_000 + k));
+                createdAt.add(System.currentTimeMillis());
+                try {
+                    Thread.sleep(5); // pacing, so the requests spread over the save
+                } catch (InterruptedException e) {
+                    return;
+                }
+            }
+        }, "T-13-121 request creator");
+        long saveStart;
+        long saveEnd;
+        try {
+            creator.start();
+            saveStart = System.currentTimeMillis();
+            Page answer = ChannelFixtures.adminSaveWithChannels(j,
+                    items -> items.stream().filter(i -> !"gone-ch".equals(i.optString("name"))).collect(Collectors.toList()));
+            saveEnd = System.currentTimeMillis();
+            stop.set(true);
+            creator.join(30_000);
+            assertTrue(answer.getWebResponse().getStatusCode() < 400, "premise: the administrator's save goes through");
+            assertEquals(1, ChannelFixtures.storedChannels().size(), "premise: only kept-ch is left: " + ChannelFixtures.storedChannels());
+        } finally {
+            stop.set(true);
+            release.countDown();
+        }
+        assertTrue(createdAt.stream().anyMatch(t -> t >= saveStart && t <= saveEnd), "premise: requests were created while the save ran");
+        String barrier = submit();
+        receiver.await(mKept, barrier);
+        Thread.sleep(NotificationCapture.QUIET_PERIOD_MS); // bounded wait: a stray executor would post at once
+        assertEquals(List.of(first), requestIds(mGone), "R2: a removed channel posts nothing but the delivery that was in flight ("
+                + created.size() + " requests created around the save)");
+        for (String id : new ArrayList<>(created)) {
+            assertEquals(1, receiver.hits(mKept, id).size(), "guard: the kept channel received " + id);
+        }
+    }
+
     // ---------------------------------------------------------------- helpers
+
+    /** The {@code requestId}s the receiver got for {@code m}, in arrival order. */
+    private List<String> requestIds(String m) {
+        List<String> out = new ArrayList<>();
+        for (Hit h : receiver.hits(m)) {
+            out.add(String.valueOf(h.json().get("requestId")));
+        }
+        return out;
+    }
+
+    /** What the administrator sees on {@code manage/}. */
+    private String manageText() throws Exception {
+        JenkinsRule.WebClient wc = j.createWebClient().withThrowExceptionOnFailingStatusCode(false).login("admin");
+        return wc.goTo("manage/").asNormalizedText();
+    }
 
     /** A generic channel posting to {@code receiver.url(m)} through a new Secret text credential. */
     private GenericWebhookChannel channel(String name, String m) throws Exception {
