@@ -11,9 +11,11 @@ changes globally (configuration values, node labels, the strategy) in its cleanu
 as in r16..r29: "PASS {...}" / "FAIL {...}" per assertion (ci/shard.py fails a step on a FAIL line or a non-zero exit),
 "NOTE {...}" for an observation without a verdict. Every check names the SPEC item or decision it covers and pairs a
 positive assertion with a guard that fails if the feature were removed."""
+import hashlib
 import importlib.util
 import json
 import pathlib
+import re
 import subprocess
 import time
 
@@ -157,3 +159,76 @@ def at_clock(epoch_ms, fn):
 def monitor_text(user="admin"):
     """The text of /manage/ (the administrative monitors) as `user` sees it over REST."""
     return text_of(api(user, "/manage/").text)
+
+
+def current_month():
+    """The current month (YYYY-MM) in the plugin clock's zone, the month whose files the store appends to now."""
+    return gv(CLOCK + "return java.time.YearMonth.now(bc.clock()).toString()")
+
+
+def store_tree(dirs, since=None):
+    """{relative path: {size, lines, sha}} of every file directly in the store directories `dirs` (relative to
+    batch-control/), each file read once; `lines` counts the lines of a month file (*.jsonl), 0 for any other file.
+    With `since` (an earlier store_tree), every month file also carries `prefix`, the SHA-256 of its first bytes up to
+    its size in `since` (0 for a new file), and `tail`, its text from the start of the line that holds that byte to
+    the end, so appended_only() can tell an append from a rewrite and name the appended lines."""
+    sizes = {p: v["size"] for p, v in (since or {}).items() if p.endswith(".jsonl")}
+    return facts("""def root = new File(jenkins.model.Jenkins.get().rootDir, 'batch-control'); def out = [:]
+def since = new groovy.json.JsonSlurper().parseText('''""" + json.dumps(sizes) + """''')
+def track = """ + ("true" if since is not None else "false") + """
+def sha = { byte[] b, int n -> def md = java.security.MessageDigest.getInstance('SHA-256'); md.update(b, 0, n)
+  md.digest().encodeHex().toString() }
+""" + json.dumps(list(dirs)) + """.each { d -> def f = new File(root, d)
+  if (f.isDirectory()) f.listFiles().findAll { it.isFile() }.each { x ->
+    byte[] b = x.bytes; def p = d + '/' + x.name; def month = x.name.endsWith('.jsonl')
+    def v = [size: b.length, lines: month ? new String(b, 'UTF-8').readLines().size() : 0, sha: sha(b, b.length)]
+    if (track && month) { int n = Math.min((since[p] ?: 0) as int, b.length); int s = n
+      while (s > 0 && b[s - 1] != 10) s--
+      v.prefix = sha(b, n); v.tail = new String(b, s, b.length - s, 'UTF-8') }
+    out[p] = v } }
+return groovy.json.JsonOutput.toJson(out)""")
+
+
+MONTH_FILE = re.compile(r"(?:^|/)(\d{4}-\d{2})\.jsonl$")
+EMPTY_SHA = hashlib.sha256(b"").hexdigest()
+
+
+def appended_only(before, after, current, owned):
+    """Judges the month files (YYYY-MM.jsonl) of two store_tree() snapshots, `after` taken with since=`before`, across a
+    window in which the shared stack's own timers may append to the current month: batch-cron and fast build every
+    minute and each build appends its run record to runs/<current>.jsonl; a locked cron job's TRIGGER_BLOCKED record and
+    the expiry work's closing records go to changes/<current>.jsonl. A month file before `current` (YYYY-MM, the plugin
+    clock's month) must be byte for byte the same; one of `current` or later may only have grown: its earlier bytes
+    are an unchanged prefix of the new ones (no line removed, changed, truncated or rewritten) and no appended line is
+    `owned(line)`, i.e. written by the work under test rather than by a timer. A month file missing in `after` is not
+    judged here: every caller judges its deletions itself. Returns ({path: what is wrong}, {path: [appended lines]})."""
+    problems, appended = {}, {}
+    for p in sorted(set(before) | set(after)):
+        m = MONTH_FILE.search(p)
+        if not m or p not in after:
+            continue
+        b, a = before.get(p), after[p]
+        was = [b["size"], b["lines"]] if b else None
+        if m.group(1) < current:
+            if b is None or (a["size"], a["sha"]) != (b["size"], b["sha"]):
+                problems[p] = {"earlier month file not identical": [was, [a["size"], a["lines"]]]}
+            continue
+        if a["size"] < (b["size"] if b else 0) or a.get("prefix") != (b["sha"] if b else EMPTY_SHA):
+            problems[p] = {"rewritten, not appended to (its earlier bytes are not a prefix)": [was, [a["size"], a["lines"]]]}
+            continue
+        lines = [x for x in (a.get("tail") or "").splitlines() if x.strip()]
+        if lines:
+            appended[p] = lines
+        mine = [x for x in lines if owned(x)]
+        if mine:
+            problems[p] = {"appended lines written by the work under test": mine}
+    return problems, appended
+
+
+def run_record_stored(job, number):
+    """Whether the store holds the run record of `job` #number (in any month file of runs/)."""
+    return facts(f"""def d = new File(jenkins.model.Jenkins.get().rootDir, 'batch-control/runs'); def hit = false
+(d.listFiles() ?: []).findAll {{ it.name.endsWith('.jsonl') }}.each {{ f -> f.eachLine('UTF-8') {{ l ->
+  try {{ def m = new groovy.json.JsonSlurper().parseText(l)
+    if (m.jobFullName == {json.dumps(job)} && m.number == {int(number)}) hit = true }} catch (e) {{ }} }} }}
+return groovy.json.JsonOutput.toJson([stored: hit])""")["stored"]

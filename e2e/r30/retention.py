@@ -27,7 +27,9 @@ K  M-1 (clock fixed on the 15th): a rejected run request (a'), the administrator
    on the administrator's monitor as changed under window d.
 R  the administrator sets retentionMonths 1 on the Batch Control configuration page (one CONFIG_CHANGE record names
    24 -> 1); the daily work runs once. [SPEC 12] exactly the M-2 files go (runs, changes, incident index, the incident's
-   XML, the M-2 diff patches), every other file of runs/, changes/ and incidents/ stays with the same length; [SPEC 4]
+   XML, the M-2 diff patches); every M-1 file of runs/, changes/ and incidents/index/ stays byte for byte the same, and
+   every M file only grows: its earlier bytes stay a prefix and no appended line names an r30-ret job or a fixture's id
+   (the shared stack's timer jobs, batch-cron every minute, append their run records to runs/M meanwhile); [SPEC 4]
    exactly a, b, c (window and request) and e go; a', c', e', d (window and request) and every request of month M stay;
    one RETENTION record for the month (target M-2, the exact detail) and one for the entities ("Deleted 2 closed run
    requests, 1 closed grant requests and 1 ended grants (and 1 closed activation requests) last active before M-1:
@@ -36,7 +38,8 @@ S  the screens: M-2's changes and incidents pages say there is nothing, its hist
    zero, the deleted requests' pages are 404 and window c is no longer in the requester's grants lists; M-1's pages
    and summary are unchanged, the kept requests' pages open; the current month's Changes page lists both RETENTION
    records; [D-58a (5)] the monitor still lists r30-ret-kept as changed under window d.
-V  a second pass deletes nothing and writes no record. The administrator marks r30-ret-kept reviewed on the monitor;
+V  a second pass deletes nothing and writes no record (the month files judged as in R, every other file unchanged in
+   size). The administrator marks r30-ret-kept reviewed on the monitor;
    the next pass deletes window d and its request (one RETENTION record: 0 run requests, 1 grant request, 1 ended grant).
 W  the next step works: the requester's new run request on r30-ret-run is approved and runs once (EXECUTED).
 C  cleanup: retentionMonths 24 again, the plugin clock reset, pending r30-ret requests cancelled."""
@@ -66,15 +69,33 @@ return groovy.json.JsonOutput.toJson([zone: z.id, m: m.toString(), m1: m.minusMo
     .getMethod('get').invoke(null).listStoredMonths()*.toString()])""")
 
 
-def tree():
-    """{relative path: [bytes, lines]} of every file in the store directories retention touches (requests, windows,
-    activation requests, runs, changes and their diff patches, incidents and their index)."""
-    return lib.facts("""def root = new File(jenkins.model.Jenkins.get().rootDir, 'batch-control'); def out = [:]
-['requests/run', 'requests/grant', 'grants', 'activation-requests', 'runs', 'changes', 'changes/diff', 'incidents',
- 'incidents/index'].each { d -> def f = new File(root, d)
-  if (f.isDirectory()) f.listFiles().findAll { it.isFile() }.each { x ->
-    out[d + '/' + x.name] = [x.length(), x.name.endsWith('.jsonl') ? x.readLines('UTF-8').size() : 0] } }
-return groovy.json.JsonOutput.toJson(out)""")
+def tree(since=None):
+    """lib.store_tree() of every store directory retention touches (requests, windows, activation requests, runs,
+    changes and their diff patches, incidents and their index): size, lines and SHA-256 of each file; with `since`, what
+    each month file has gained since then."""
+    return lib.store_tree(["requests/run", "requests/grant", "grants", "activation-requests", "runs", "changes",
+                           "changes/diff", "incidents", "incidents/index"], since)
+
+
+def fixture_line(line):
+    """Whether a month-file line is about one of this driver's fixtures: an r30-ret job, or a request, window, activation
+    request or incident made here. Such a line appended during the retention work was written by it, never by a timer
+    job of the shared stack (batch-cron's run records name batch-cron)."""
+    o, k = S["old"], S["kept"]
+    ids = [o["a"][0], o["b"][0], o["c"][0], o["d"][0], o["e"][0], k["a"][0], k["c"][0], k["e"][0]]
+    return any(t in line for t in ["r30-ret-"] + [x for x in ids if x] + S["inc_old"] + S["inc_kept"])
+
+
+def kept_month_files(before, after):
+    """lib.appended_only() for retention: M-1 files byte-identical, month M files only appended to, and by none of
+    this driver's fixtures."""
+    return lib.appended_only(before, after, S["m"], fixture_line)
+
+
+def other_files_changed(before, after):
+    """The files other than month files whose (size, lines) differ between two trees, a file new or gone included."""
+    return sorted(p for p in set(before) | set(after) if not p.endswith(".jsonl")
+                  and [before.get(p, {}).get(x) for x in ("size", "lines")] != [after.get(p, {}).get(x) for x in ("size", "lines")])
 
 
 def summary(month):
@@ -192,6 +213,10 @@ def sec_O():
 def sec_K():
     S["kept"] = make_month("t1", "M-1")
     k, o = S["kept"], S["old"]
+    # The failing builds' run records (filed in month M by their real start) are written when core finalizes the
+    # build, a moment after its result shows: they must be in the snapshot, or they would count as appended later.
+    finalized = {j: lib.wait_until(lambda j=j, n=n: lib.run_record_stored(j, n), 30, 1)
+                 for j, n in ((FAIL_OLD, o["incident"][0]), (FAIL_KEPT, k["incident"][0]))}
     t = tree()
     S["before"] = t
     m1, m2 = S["m1"], S["m2"]
@@ -212,12 +237,13 @@ def sec_K():
     mon = lib.monitor_text()
     check("K", "M-1 made the same way; premises: every fixture is filed where the store keeps it (month files of M-2 and "
           "M-1 for runs, changes and incidents, one incident each, at least one M-2 diff patch, the request, window and "
-          "activation request files), window d lists r30-ret-kept as changed under it",
+          "activation request files, the failing builds' own run records), window d lists r30-ret-kept as changed under it",
           all(p in t for p in files.values()) and all(f"{d}/{m}.jsonl" in t for d in ("runs", "changes", "incidents/index")
                                                       for m in (m1, m2))
           and len(S["inc_old"]) == 1 and len(S["inc_kept"]) == 1 and patches and S["patches_kept"] and k["saved"] == 200
           and f"incidents/{S['inc_old'][0]}.xml" in t and f"incidents/{S['inc_kept'][0]}.xml" in t
-          and KEPT in (g.get("changedItems") or ""), made=k, files=files, patches=patches,
+          and all(finalized.values()) and KEPT in (g.get("changedItems") or ""), made=k, files=files, patches=patches,
+          finalized=finalized,
           incidents=(S["inc_old"], S["inc_kept"]), kept_patches=S["patches_kept"], changed=g.get("changedItems"),
           missing=sorted(p for p in files.values() if p not in t) + [f"{d}/{m}.jsonl" for d in ("runs", "changes", "incidents/index")
                                                                       for m in (m1, m2) if f"{d}/{m}.jsonl" not in t])
@@ -260,7 +286,7 @@ def sec_R():
           save=st, config=cfg, records=rec)
     mark = lib.now_ms()
     ran = run_retention()
-    after = tree()
+    after = tree(S["before"])
     S["after"] = after
     before, m1, m2 = S["before"], S["m1"], S["m2"]
     gone = sorted(set(before) - set(after))
@@ -272,14 +298,15 @@ def sec_R():
           "incident's XML, the M-2 diff patches) and the closed requests and ended window of M-2 (a, b, c and its request, "
           "e), nothing else", ran == "ran" and set(gone) == month_files | entity_files, gone=gone,
           missing=sorted((month_files | entity_files) - set(gone)), extra=sorted(set(gone) - month_files - entity_files))
-    kept_files = [p for p in before if p not in gone]
-    changed = {p: (before[p], after.get(p)) for p in kept_files
-               if p.endswith(".jsonl") and p != f"changes/{S['m']}.jsonl" and before[p] != after.get(p)}
-    check("R", "[SPEC 12] the kept month files are untouched: every runs/changes/incident file of M-1 and M (the current "
-          "month's change log aside, which gets the RETENTION records) has the same length and lines; the kept fixtures "
-          "(a', c' and its request, e', d and its request: D-58a (5)) are still stored",
+    changed, appended = kept_month_files(before, after)
+    check("R", "[SPEC 12] the kept month files are untouched: every runs/changes/incident file of M-1 is byte for byte "
+          "the same; every one of M only grew (its earlier bytes unchanged, so no line removed, changed or truncated) and "
+          "no appended line is about this driver's fixtures (the current month's change log gets the CONFIG_CHANGE and "
+          "RETENTION records, and a timer job of the shared stack such as batch-cron may append its run record "
+          "meanwhile: all named here); the kept "
+          "fixtures (a', c' and its request, e', d and its request: D-58a (5)) are still stored",
           not changed and all(f[k] in after for k in ("a'", "c'", "c'-request", "e'", "d", "d-request"))
-          and all(p in after for p in S["patches_kept"]), changed=changed)
+          and all(p in after for p in S["patches_kept"]), changed=changed, appended=appended)
     recs = lib.records(["RETENTION"], mark)
     want_month = f"Deleted the {m2} run records, change records and incidents: older than retentionMonths=1"
     want_entities = (f"Deleted 2 closed run requests, 1 closed grant requests and 1 ended grants (and 1 closed activation "
@@ -365,10 +392,15 @@ def sec_V():
     mark = lib.now_ms()
     before = tree()
     ran = run_retention()
-    after = tree()
+    after = tree(before)
     recs = lib.records(["RETENTION"], mark)
-    check("V", "a second pass deletes nothing and writes no record", ran == "ran" and before == after and not recs,
-          gone=sorted(set(before) - set(after)), records=recs)
+    gone = sorted(set(before) - set(after))
+    changed, appended = kept_month_files(before, after)
+    others = other_files_changed(before, after)
+    check("V", "a second pass deletes nothing and writes no record: no file gone, no RETENTION record, every other file "
+          "of the store directories as before; the month files as in R (M-1 identical, M only appended to and by none of "
+          "this driver's fixtures: a timer job's line is named)", ran == "ran" and not gone and not changed and not others
+          and not recs, gone=gone, changed=changed, other_files=others, appended=appended, records=recs)
     pressed = review_kept()
     lib.wait_until(lambda: lib.records(["GUARD_REVIEWED"], mark), 20, 1)
     g = lib.grant(S["old"]["d"][0])

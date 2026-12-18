@@ -11,8 +11,9 @@ A  arrangement: r30-many (20 string parameters P01..P20), r30-props (Pipeline wh
    property in list form), r30-up, r30-nag (exit 1) and the two jobs KA/KB (28 Hangul characters each, the first 27
    equal: their encoded names exceed 250 characters and share the first 180); none approval-required yet.
 V  [SPEC 4] PUT, DELETE and PATCH on every record section (requests, activations, grants, changes, incidents, history,
-   dashboard) answer 405 with Allow "GET, HEAD, POST" and change nothing (the change log and the request files are
-   the same before and after; the body is noted: it arrives empty); POST on the CSV and JSON exports answers 405 with Allow "GET, HEAD".
+   dashboard) answer 405 with Allow "GET, HEAD, POST" and change nothing (the request, activation and snapshot files
+   are the same before and after, the change log only gains what a timer of the shared stack appends meanwhile and no
+   record of the callers; the body is noted: it arrives empty); POST on the CSV and JSON exports answers 405 with Allow "GET, HEAD".
    Guard: GET of the same URLs answers 200, and the requester (no ViewHistory) gets no 405 for history (the permission
    check comes first, so the verb tells her nothing).
 L  [D-66] the requester opens an old prefill link /batch-control/grants/?scopeFullName=r30-props&actions=CONFIGURE&
@@ -40,6 +41,7 @@ R  [D-47, D-51] r30-nag #1 failed before approval was required; then approval is
 C  cleanup: the r30-* jobs of this driver deleted, the requester's pending requests cancelled."""
 import csv
 import io
+import json
 import re
 import sys
 import time
@@ -66,11 +68,18 @@ return groovy.json.JsonOutput.toJson(p == null ? [:] : [approvalRequired: p.appr
   blockUpstream: p.blockUpstream, jobApprovers: p.jobApprovers, allowedUpstreamJobs: p.allowedUpstreamJobs])""")
 
 
-def store_files():
-    return lib.facts("""def root = new File(jenkins.model.Jenkins.get().rootDir, 'batch-control'); def out = [:]
-['requests/run', 'requests/grant', 'activation-requests', 'changes', 'snapshots', 'activations'].each { d ->
-  def f = new File(root, d); if (f.isDirectory()) f.listFiles().findAll { it.isFile() }.each { out[d + '/' + it.name] = it.length() } }
-return groovy.json.JsonOutput.toJson(out)""")
+def store_files(since=None):
+    return lib.store_tree(["requests/run", "requests/grant", "activation-requests", "changes", "snapshots", "activations"],
+                          since)
+
+
+def by_caller(line):
+    """Whether a change-log line was written for one of the accounts that send the refused verbs (admin, approver-1):
+    what a verb that changed something would have recorded. A line that is not a record counts as theirs too."""
+    try:
+        return json.loads(line).get("user") in ("admin", A1)
+    except ValueError:
+        return True
 
 
 def sec_A():
@@ -93,6 +102,7 @@ def sec_A():
 
 # ---------------------------------------------------------------- V: verbs
 def sec_V():
+    month = lib.current_month()
     before = store_files()
     out = {}
     for sec in SECTIONS:
@@ -102,12 +112,18 @@ def sec_V():
             S.setdefault("body", lib.text_of(r.text)[:200])
     r = api("approver-1", "/batch-control/requests/", "DELETE")
     out["DELETE requests (approver-1)"] = (r.status_code, r.headers.get("Allow"))
-    after = store_files()
+    after = store_files(before)
     bad = {k: v for k, v in out.items() if v != (405, "GET, HEAD, POST")}
+    logs, appended = lib.appended_only(before, after, month, by_caller)
+    gone_logs = sorted(p for p in before if p.endswith(".jsonl") and p not in after)
+    changed = sorted(k for k in set(before) | set(after) if not k.endswith(".jsonl")
+                     and before.get(k, {}).get("size") != after.get(k, {}).get("size"))
     check("V", "[SPEC 4] PUT, DELETE and PATCH on every record section answer 405 with Allow 'GET, HEAD, POST' and change "
-          "nothing (every store file of requests, activations, snapshots and the change log unchanged)",
-          not bad and before == after, refused=len(out), unexpected=bad,
-          changed=sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k)))
+          "nothing: every store file of requests, activations and snapshots unchanged; every change log of an earlier "
+          "month byte for byte the same, the current month's only appended to (its earlier bytes unchanged) and by no "
+          "record of admin or approver-1 (a timer of the shared stack may append, e.g. a locked cron job's "
+          "TRIGGER_BLOCKED: named here)", not bad and not changed and not gone_logs and not logs, refused=len(out),
+          unexpected=bad, changed=changed, change_logs=logs, gone=gone_logs, appended=appended)
     note("V", "the body of the 405 (HttpVerbs sends 'Batch Control records are append-only; use the named POST "
          "endpoints' as the error message)", body=S["body"])
     exports = {}
