@@ -588,22 +588,49 @@ Batch Control therefore stores only a credential id and reads the URL from the
 credential store at each delivery. The URL is never shown, logged, or written
 to the Batch Control configuration or its change records.
 
-Go to **Manage Jenkins → Credentials → System → Global credentials
-(unrestricted)** and choose **Add Credentials**; the **System** page itself
-offers only **Add domain**. (The **Add Credentials** button on **Manage Jenkins
-→ Credentials** opens the same dialog in one step.) In the dialog, pick the kind
-**Secret text** and choose **Next**, then set the scope to **System**: the
-dialog starts at Global, and the "Global" in the domain's name "Global
-credentials (unrestricted)" is not the credential's scope. Paste the URL as the
-secret and give the credential an id. Use scope **System** for a generic
-webhook's signing secret too. Any job can bind and read a credential with scope
-Global, so anyone who may configure a job could post a fake "awaiting your
-decision" message into the approvers' channel or, with the signing secret, sign
-forged deliveries. The channel form warns when the chosen credential has scope
-Global. Only the Secret text credentials of the system store are offered;
-credentials kept in folders are not. The form lists a credential by its
-description, or by its id when it has none; the read-only table and the change
-record name the id.
+You can add the credential from the channel form while you add the channel
+([step 3](#3-add-the-channel)):
+
+1. Choose **Add** next to the **Webhook URL credential** list. The menu lists
+   the credential stores you may add to; under the heading **System**, choose
+   **Global**. This "Global" is the system store's domain, described as
+   "Credentials that should be available everywhere", not the credential's
+   scope, which the dialog asks for after the kind.
+2. In the dialog, pick the kind **Secret text** and choose **Next**.
+3. Set **Scope** to **System (Jenkins and nodes only)**. The dialog starts at
+   Global.
+4. Paste the URL as the **Secret**, give the credential an id (and a
+   description if you like) and choose **Create**.
+5. The dialog closes and the list now offers the new credential, but does not
+   select it: pick it in the list.
+
+You can also add it beforehand: on **Manage Jenkins → Credentials**, choose
+**Add Credentials** (or open **System → Global credentials (unrestricted)** and
+choose **Add Credentials** there; the **System** page itself offers only **Add
+domain**), and fill in the dialog in the same way: **Secret text**,
+**Next**, scope **System**, the URL, **Create**.
+
+Use scope **System** for a generic webhook's signing secret too; its field has
+the same **Add** button. Any job can bind and read a credential with scope
+Global, so anyone who may configure a job could post a fake "New request
+awaiting a decision" message into the approvers' channel or, with the signing
+secret, sign forged deliveries.
+
+The form checks a credential as soon as you choose it, one just created with
+**Add** included, and shows a warning under the field when:
+
+- it has scope Global;
+- no credential with that id exists in the system store, for example because it
+  was deleted;
+- it is not a Secret text credential.
+
+Only the Secret text credentials of the system store are offered; credentials
+kept in folders are not. The list names each credential by its id, followed by
+its description in parentheses when it has one, so the form, the read-only
+table and the change record name it the same way. A saved id that the list
+cannot offer, because its credential was deleted or is not Secret text, is
+shown first as `<id> (not found)`, and the warning says which of the two it
+is.
 
 To rotate a URL, change the credential's secret. The next delivery uses the new
 value; the channel itself needs no change.
@@ -617,22 +644,36 @@ webhook**. Each field has inline help.
 | Field | Default | Meaning |
 |---|---|---|
 | Name | required | A label, for example `ops-approvals`, shown in the Jenkins log, the test result and the failure warning. A save or JCasC import with a channel without a name, or with two channels of the same name, is refused. Names are compared after trimming spaces, and case-sensitively, so `Ops` and `ops` are two different channels. |
-| Webhook URL credential | required | The Secret text credential from step 2. |
-| User group to mention (Slack only) | empty | A Slack user group id: `S` followed by uppercase letters and digits, for example `S0614TZR7`. Every message mentions the group, so its members are notified. The group's handle (`@ops-approvers`) does not work here. User groups need a paid Slack plan. |
+| Webhook URL credential | required | The Secret text credential from step 2. A save or JCasC import with a channel without one is refused. |
+| User group to mention (Slack only) | empty | A Slack user group id: `S` followed by 1 to 19 uppercase letters and digits, for example `S0614TZR7`. Every message mentions the group, so its members are notified. The group's handle (`@ops-approvers`) does not work here, and a save or JCasC import with a value that is not a user group id is refused. User groups need a paid Slack plan. |
 | Signing secret credential (generic webhook only) | empty: unsigned | A Secret text whose value signs every delivery ([Receiving the generic webhook](#receiving-the-generic-webhook)). If it cannot be found, the delivery fails rather than going out unsigned. |
 | Folder | empty: every request | Only requests under this folder, by full name (`payments`, `payments/nightly`): a run request matches when its job is the folder or below it, a change request when its scope is. The folder is matched by name, so update the field when the folder is renamed or moved. |
-| Events | every event except **Change window ends soon** | The events posted to the channel, below. With no box checked the channel receives nothing. |
+| Events | every event except **Change window ends soon** | The events posted to the channel, below. With no box checked the channel receives nothing. A channel left at the default keeps following it: when a later version of Batch Control adds an event to the default, the channel receives it too. Any other choice is kept exactly as checked, and a new event is not added to it. |
 | Include the request's reason and details | off | Adds the reason the requester typed and the detail lines (a change request's actions and duration, why a request ended). Everyone in the chat channel reads them, so turn it on only for a private channel whose members may read them. |
+
+A refused save shows the page again with what you entered and says why at the
+top. For a duplicate name it names both channels by their position in the list,
+counted from 1, for example "Chat and webhook notifications: channels 2 and 7
+are both named 'ops-approvals'. Each channel needs a name of its own." While you
+edit the list, each channel whose name another channel in it also has shows
+"Another channel in this list has the same name." under its Name field, both of
+them included, so you need not compare the names by hand. The mark follows the
+comparison above: `Ops` and `ops` are not marked.
 
 To find a Slack user group's id, open the group in Slack and copy its id from
 the group's menu (the wording differs between Slack versions), or list the ids
 with Slack's `usergroups.list` API method. Mentioning the whole channel or a
 single person is not offered.
 
+The table below names the events by the titles a channel shows, on its check
+boxes and in its messages. A channel is read by several people, so two of these
+titles differ from those of the e-mail to an approver, "New request awaiting
+your decision" and "Request routed to you".
+
 | Event (checkbox) | JCasC name | Posted when |
 |---|---|---|
-| New request awaiting your decision | `REQUEST_CREATED` | A run, change, activation or hold request is created |
-| Request routed to you | `APPROVERS_CHANGED` | The requester changes the approvers of a pending request |
+| New request awaiting a decision | `REQUEST_CREATED` | A run, change, activation or hold request is created |
+| Request routed to new approvers | `APPROVERS_CHANGED` | The requester changes the approvers of a pending request |
 | Request approved | `APPROVED` | An approver approves the request |
 | Request rejected | `REJECTED` | An approver rejects the request |
 | Pending request expires soon | `EXPIRING` | A pending request reaches its timeout within **Notify before expiry (minutes)** |
@@ -688,8 +729,13 @@ notificationChannels:`, one entry per channel with the symbol `slack`, `teams`,
 `googleChat` or `genericWebhook`. The fields are `name`, `credentialsId`,
 `folder`, `events` (the JCasC names above; leave it out for the default),
 `includeReason`, `mentionGroupId` (Slack) and `signingCredentialsId` (generic
-webhook). An import with a channel without a name, or with two channels of the
-same name, fails and leaves the list unchanged.
+webhook). An `events` list that holds exactly the default events, in any order,
+is stored as the default, and an export leaves `events` out for such a channel,
+so it receives an event a later version adds to the default ([step
+3](#3-add-the-channel)). The form's checks apply to an import too: an import
+fails and leaves the list unchanged when a channel has no name, two channels
+have the same name, a channel has no `credentialsId`, or a Slack channel's
+`mentionGroupId` is not a user group id. The error names the channel.
 
 The example below is a fragment to add to your existing JCasC file, not a file
 to apply on its own. JCasC applies the whole configuration every time, on an
@@ -842,21 +888,34 @@ def is_authentic(secret: str, headers, body: bytes) -> bool:
 `secret` is the signing credential's value exactly as stored. Answer with a
 `2xx` once the delivery is accepted, a duplicate `deliveryId` included;
 anything else counts as a failure, and a `429` or `5xx` makes Batch Control
-send it again.
+send it again. Answer within 10 seconds, and do slow work after answering: a
+delivery that gets no answer in time counts as failed and is not sent again,
+because the receiver may already have taken it ([When a delivery
+fails](#when-a-delivery-fails)).
 
 ### When a delivery fails
 
 - Each channel sends on its own background thread, in order, so a slow or
   failing endpoint never delays a request, the e-mail or another channel.
-- Any `2xx` answer counts as delivered. A connection failure, a timeout (5
-  seconds to connect, 10 for the answer), a `429` or a `5xx` is retried at most
-  twice, after 2 and 10 seconds; a `429`'s `Retry-After` is honoured up to 30
-  seconds. Any other answer, a `3xx` or another `4xx`, is not retried.
+- Any `2xx` answer counts as delivered. A delivery is retried at most twice,
+  after 2 and 10 seconds, and only when the message cannot have been posted
+  yet or the receiver asks for it again: a refused connection, a connection not
+  made within 5 seconds, a host name that cannot be resolved, a `429` (its
+  `Retry-After` is honoured up to 30 seconds) or a `5xx`.
+- No answer within 10 seconds after the request was sent, or another
+  connection error once the request may have reached the receiver (a dropped
+  connection, for example), is not retried: the platform may already have
+  posted the message, and sending it again would post it twice. That message
+  is lost and counts as a failed delivery
+  ([Limitations](LIMITATIONS.md#chat-and-webhook-notifications) item 71). Any
+  other answer, a `3xx` or another `4xx`, is not retried either.
 - After three failed deliveries in a row to a channel (a delivery is one
   message with its retries), **Manage Jenkins** shows administrators a warning
   that names the channel, when the failures began, how many deliveries failed
   and the last HTTP status or failure kind, with a **Review channels** button.
-  While the channel is listed, each message gets one attempt without retries.
+  The time is given in the Jenkins server's time zone, which it names, like the
+  times on the other Batch Control pages. While the channel is listed, each
+  message gets one attempt without retries.
   The channel's next successful delivery clears the warning. A missing
   credential, a credential that is not Secret text or is empty, and a URL that
   is not `http` or `https` count as failed deliveries.
@@ -871,7 +930,10 @@ send it again.
 - The timeouts and the retry delays are system properties:
   `io.jenkins.plugins.batchcontrol.ops.WebhookPoster.connectTimeoutSeconds`
   (default 5), `.requestTimeoutSeconds` (10), `.retryDelaysMillis`
-  (`2000,10000`) and `.retryAfterCapSeconds` (30).
+  (`2000,10000`) and `.retryAfterCapSeconds` (30). They apply to every channel.
+  `.retryDelaysMillis` sets the delays of the two retries; a delivery is never
+  retried more than twice, so entries after the second are ignored, with one
+  `WARNING` in the log naming the property.
 
 ![The warning on Manage Jenkins: Batch Control: these chat and webhook channels failed their last deliveries, so approvers may not hear about requests through them. Each stays listed until a message to it is delivered again. A frame surrounds the channel's line: Channel r31-fail: not delivered since 2026-12-17 19:49:43 UTC (3 deliveries in a row). Last failure: HTTP 500. Below it: Check that the channel's credential still exists, is Secret text and holds the current webhook URL, then use Send test message on the channel. A Review channels button and a close button (×) are on the right.](images/chat-channel-warning.png)
 
@@ -880,8 +942,10 @@ most 1,000) are kept in memory and do not survive a restart
 ([Limitations](LIMITATIONS.md#chat-and-webhook-notifications)).
 
 Saving a change to a channel takes effect with the next event. Removing or
-renaming a channel drops the messages still queued for it and clears its
-warning; a message already being sent finishes.
+renaming a channel, or saving a change to any of its settings under the same
+name, drops the messages still queued for it and clears its warning; a message
+already being sent finishes. Saving the page without changing a channel leaves
+its queue and its warning alone.
 
 ## Limitations
 

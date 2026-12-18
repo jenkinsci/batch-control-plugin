@@ -1307,7 +1307,8 @@ channels ([user guide](USER-GUIDE.md#chat-and-webhook-notifications), D-88).
     are dropped (their number is logged), a delivery in progress is
     interrupted, and nothing is sent again after the restart. The messages
     queued for a channel are also dropped when an administrator removes or
-    renames the channel; one already being sent then finishes. The requests
+    renames the channel, or saves a change to any of its settings under the
+    same name; one already being sent then finishes. The requests
     themselves are not affected, and approvers still find them under
     **Batch Control**.
 66. **Each channel's queue holds at most 1,000 messages.** When an endpoint
@@ -1340,14 +1341,38 @@ channels ([user guide](USER-GUIDE.md#chat-and-webhook-notifications), D-88).
     refused, but the comparison respects case after trimming spaces, so
     `Ops` and `ops` are two different channels. They are delivered and
     tracked separately; only the log and the failure warning, which name
-    channels, then tell them apart by case alone. Choose names that differ by
-    more than case.
+    channels, then tell them apart by case alone. The configuration page's
+    mark for a name another channel also has follows the same comparison, so
+    it does not mark them either. Choose names that differ by more than case.
 70. **A channel's folder filter is matched by name.** The filter compares
     the request's job full name or change scope with the folder's full name
     as typed. When the folder is renamed or moved, its requests no longer
     match and the channel stops receiving them, and a new folder created
     under the old name takes its place in the filter. Update the channel's
     **Folder** field when you rename or move the folder.
+71. **A message whose request may have reached the receiver is not sent
+    again.** A delivery is retried, at most twice, only when the message
+    cannot have been posted yet or the receiver asks for it again: a refused
+    connection, a connection not made within the connect timeout (5 seconds),
+    a host name that cannot be resolved, an HTTP 429 or a 5xx. When no answer
+    arrives within the request timeout (10 seconds) after the request was
+    sent, or the connection fails in another way once the request may have
+    reached the receiver (a dropped connection, for example), Batch Control
+    cannot tell whether the message was posted, and sending it again could
+    post it twice. It therefore makes no further attempt: the message is
+    lost, logged at `WARNING` as `timed out` or `connection failed`, and
+    counted as a failed delivery toward the failure warning (item 64). The
+    choice favours each subscribed event reaching a channel once over every
+    event reaching it. A receiver that answers slowly, such as a relay that
+    does its work before answering, therefore loses messages: a generic
+    webhook receiver should answer first and work afterwards. The request
+    timeout is the system property
+    `io.jenkins.plugins.batchcontrol.ops.WebhookPoster.requestTimeoutSeconds`,
+    which applies to every channel. The retry delays,
+    `io.jenkins.plugins.batchcontrol.ops.WebhookPoster.retryDelaysMillis`
+    (`2000,10000`), use at most their first two entries: a delivery is never
+    retried more than twice, and further entries are ignored with one
+    `WARNING` naming the property (SPEC 13, D-88).
 
 ## Activation and other plugins' buttons
 
