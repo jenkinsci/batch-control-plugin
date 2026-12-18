@@ -31,6 +31,7 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import jenkins.model.Jenkins;
+import jenkins.security.ExtendedReadRedaction;
 import org.kohsuke.accmod.Restricted;
 import org.kohsuke.accmod.restrictions.NoExternalUse;
 
@@ -46,6 +47,10 @@ import org.kohsuke.accmod.restrictions.NoExternalUse;
  * <p>Both diff sides are masked with {@link SecretMasker} BEFORE diffing, so no hunk can ever
  * carry a secret. When only secret payloads changed (both sides mask to the same text), a
  * masked-change note is stored instead of an empty diff.
+ *
+ * <p>Every registered {@link ExtendedReadRedaction} is applied to both sides before they are
+ * masked, so values other plugins redact from {@code config.xml} are masked too (SPEC item 9,
+ * section 6). If one fails, the CONFIGURE record is written without a diff.
  *
  * <p>Both sides are compared and diffed in their {@link ConfigNormalizer normalised} form, so a
  * save that changes no user-editable configuration (an unchanged job saved after a plugin
@@ -298,9 +303,21 @@ public class ConfigSnapshotListener extends SaveableListener {
                 saveSnapshot(store, fullName, newXml);
                 return;
             }
-            // Mask BOTH sides before diffing so no hunk can ever carry a secret.
-            String maskedOld = SecretMasker.mask(normalizedOld);
-            String maskedNew = SecretMasker.mask(normalizedNew);
+            // Mask BOTH sides before diffing so no hunk can ever carry a secret. The registered
+            // ExtendedReadRedactions run first, on the raw values their patterns match (SPEC 9, section 6).
+            String maskedOld;
+            String maskedNew;
+            try {
+                maskedOld = SecretMasker.mask(ExtendedReadRedaction.applyAll(normalizedOld));
+                maskedNew = SecretMasker.mask(ExtendedReadRedaction.applyAll(normalizedNew));
+            } catch (RuntimeException e) {
+                // A diff that could not be redacted is never stored; the change is recorded all the same.
+                LOGGER.log(Level.WARNING, "Cannot redact the configuration of '" + fullName
+                        + "'; the configuration change is recorded without a diff", e);
+                saveSnapshot(store, fullName, newXml);
+                append(store, item, fullName, null, NO_REDACTION_DETAIL);
+                return;
+            }
             String diff;
             if (maskedOld.equals(maskedNew)) {
                 diff = "Only secret values changed; secrets are stored as "
@@ -561,6 +578,10 @@ public class ConfigSnapshotListener extends SaveableListener {
     /** The note of a CONFIGURE record written without a diff (T-GAP-385). */
     static final String NO_DIFF_DETAIL = "No diff: the previous configuration of this item could not be read"
             + " from its snapshot.";
+
+    /** The note of a CONFIGURE record whose configuration could not be redacted (SPEC item 9, section 6). */
+    static final String NO_REDACTION_DETAIL = "No diff: the secret values in the configuration of this item could"
+            + " not be redacted.";
 
     /** The note of a CONFIGURE record of a save that found no snapshot of its item (SPEC item 9). */
     static final String NO_BASELINE_DETAIL = "No diff: no earlier configuration of this item was recorded.";
