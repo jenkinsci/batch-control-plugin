@@ -70,8 +70,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * SPEC item 7 (D-21: a rename or move of the target job ends its PENDING and APPROVED run requests
  * INVALIDATED; #38, D-87: so does a deletion) and the state machine of SPEC section 4
  * ({@code PENDING | APPROVED -> INVALIDATED}, {@code APPROVED -> EXECUTED}) under one timing: the
- * invalidation happens while an executor is starting the approved run. Matrix rows T-07-20..24,
- * note 387 (issue #206, decided by the maintainer on 2026-12-18: abort the starting run).
+ * invalidation happens while an executor is starting the approved run. Matrix rows T-07-20..26,
+ * notes 387 and 388 (issue #206, decided by the maintainer on 2026-12-18: abort the starting run).
+ * T-07-25 adds SPEC 1: with both switches off nothing is stopped.
  *
  * <p>The decision: when a rename, move or delete invalidates an open run request whose run an
  * executor has already taken, the plugin interrupts that executor; the build ends ABORTED with a
@@ -96,7 +97,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * queued and run exactly once).
  *
  * <p>Written from docs/SPEC.md items 4 and 7 and section 4, docs/TEST-MATRIX.md (T-07-09, T-07-12,
- * T-07-13, T-07-19, T-RT-22 and notes 297, 306, 383, 385), docs/ARCHITECTURE.md sections 2 and 5,
+ * T-07-13, T-07-14, T-07-19, T-RT-22 and notes 297, 306, 383, 385), docs/ARCHITECTURE.md sections 2 and 5,
  * issue #206 and its decision, and core 2.568.3's {@code Executor#run}, {@code Executor#interrupt},
  * {@code Run#execute}, {@code Build.BuildExecution}, {@code AbstractItem#renameTo},
  * {@code Job#checkRename}, {@code Items#move} and {@code ItemDeletion#cancelBuildsInProgress} (no
@@ -153,7 +154,7 @@ public class RequestInvalidationWhileExecutorStartsTest {
 
             @Override
             public String getDisplayName() {
-                return "Gap-held project (T-07-20..24)";
+                return "Gap-held project (T-07-20..26)";
             }
         }
     }
@@ -372,25 +373,7 @@ public class RequestInvalidationWhileExecutorStartsTest {
         ExecutorStartHold.release();
         j.waitUntilNoActivity();
         assertHoldEndedByReleaseOrInterruption();
-
-        String outcome = outcome(build, id);
-        System.out.println("T-07-22 observation (#206): " + outcome);
-        RunRequest after = RunRequestService.get().load(id);
-        assertEquals(RequestStatus.INVALIDATED, after.getStatus(), "SPEC 7 (#38): deleting the job invalidates the request,"
-                + " APPROVED when the deletion began; its run had not fired onStarted (" + outcome + ")");
-        assertNull(after.getExecutedRunId(), "the invalidated request names no run (" + outcome + ")");
-        assertFalse(build.isBuilding(), "the build that was starting has ended (" + outcome + ")");
-        assertNotNull(build.getResult(), "the build that was starting has a result (" + outcome + ")");
-        assertNotEquals(Result.SUCCESS, build.getResult(),
-                "#206 / #38: no build of the invalidated request completes SUCCESS (" + outcome + ")");
-        assertEquals(Result.ABORTED, build.getResult(), "#206: the run an executor was starting when the deletion"
-                + " invalidated its request ends ABORTED (" + outcome + ")");
-        assertTrue(StepMarker.performed().isEmpty(),
-                "#206: an invalidated approval never executes: the build's steps did not run (" + outcome + ")");
-        assertNotNull(invalidationCause(build), "#206: a cause of the build's interruption names the invalidation (a"
-                + " CauseOfInterruption other than core's user abort whose short description mentions \"invalidat\") ("
-                + outcome + ")");
-        assertNoMarkedItem(id);
+        assertDeletedJobsStartingRunAborted(build, id, "the job");
     }
 
     /**
@@ -488,11 +471,105 @@ public class RequestInvalidationWhileExecutorStartsTest {
         assertNull(after.getExecutedRunId(), "the invalidated request names no run");
     }
 
+    /**
+     * T-07-25 (SPEC 1: with both switches off Jenkins behaves as before, builds included; SPEC 6
+     * D-27; issue #206, guard): as T-07-20 for {@code off-gap} up to the queued approved run; then
+     * run control is turned off (change control is already off; premise: both off, the approved run
+     * still waits in the queue). An executor is added, its start of the run is held in the gap and
+     * the administrator renames the job to {@code off-gap-renamed}. With both switches off the
+     * rename does not stop the run: right after the rename the executor is still held; the test,
+     * not an interruption, ends the hold; build #1 completes SUCCESS, its step ran exactly once, it
+     * has no {@code InterruptedBuildAction}; one build, next build number 2. SPEC does not say
+     * whether D-21 applies to a request while run control is off, so the row asserts nothing about
+     * the request and prints its status (note 388).
+     */
+    @Test
+    public void t_07_25_withBothSwitchesOffARenameWhileAnExecutorStartsTheApprovedRunStopsNothing() throws Exception {
+        GapHeldProject job = controlledJob("off-gap");
+        j.jenkins.setNumExecutors(0);
+        String id = approvedRunWaitingInTheQueue(job);
+        long itemId = markedItem(id).getId();
+
+        BatchControlGlobalConfiguration cfg = BatchControlGlobalConfiguration.get();
+        cfg.setRunControlEnabled(false);
+        cfg.save();
+        assertFalse(BatchControlGlobalConfiguration.get().isRunControlEnabled(), "premise: run control is off");
+        assertFalse(BatchControlGlobalConfiguration.get().isChangeControlEnabled(), "premise: change control is off");
+        assertTrue(queued(itemId), "premise: the approved run still waits in the queue once run control is off");
+
+        ExecutorStartHold.armUntilReleased("off-gap", itemId);
+        GapHeldBuild build = catchTheStartingBuild(job, itemId);
+        assertInTheGap(itemId, "renamed");
+        String requestBeforeRename = String.valueOf(status(id));
+
+        as("admin", () -> {
+            job.renameTo("off-gap-renamed");
+            return null;
+        });
+        assertEquals("off-gap-renamed", job.getFullName(), "premise: the job is renamed");
+        String requestAfterRename = String.valueOf(status(id));
+        assertTrue(ExecutorStartHold.holding(), "SPEC 1: with both switches off the rename leaves the executor that is"
+                + " starting the run alone: " + ExecutorStartHold.observed());
+
+        ExecutorStartHold.release();
+        j.waitUntilNoActivity();
+        String outcome = outcome(build, id) + "; request before the rename " + requestBeforeRename + ", right after it "
+                + requestAfterRename;
+        System.out.println("T-07-25 observation (#206, both switches off): " + outcome);
+        assertEquals(Boolean.TRUE, ExecutorStartHold.releasedByTest(), "the test, not an interruption, ended the hold (" + outcome + ")");
+        assertEquals(Boolean.FALSE, ExecutorStartHold.interruptedWhileHeld(), "nothing interrupted the held executor (" + outcome + ")");
+        assertEquals(Result.SUCCESS, build.getResult(),
+                "SPEC 1: with both switches off a rename does not stop a run, as in Jenkins without the plugin (" + outcome + ")");
+        assertEquals(1, StepMarker.performed().size(), "the build's step ran exactly once (" + outcome + ")");
+        assertNull(build.getAction(InterruptedBuildAction.class), "nothing interrupted the build (" + outcome + ")");
+        assertEquals(1, job.getBuilds().size(), "one build: " + job.getBuilds());
+        assertEquals(2, job.getNextBuildNumber(), "no second build number was consumed");
+    }
+
+    /**
+     * T-07-26 (SPEC 7 #38 / D-87: deleting a folder above the job ends its open run requests
+     * INVALIDATED, SPEC 4 / 4절; issue #206): as T-07-22, but the approval-required job is
+     * {@code fold-gap/j} and the administrator deletes the folder {@code fold-gap} while the
+     * executor is held in the gap. Core's deletion of the folder interrupts the builds of every item
+     * inside it and waits for them before it deletes the job (note 388). Then, as T-07-22: the
+     * request, APPROVED when the deletion began, ends INVALIDATED with no {@code executedRunId}; the
+     * build has ended ABORTED (not SUCCESS), its step did not run, and a cause of its interruption
+     * names the invalidation; no queue item carries the marker. Same fixture guards.
+     */
+    @Test
+    public void t_07_26_deletingTheFolderWhileAnExecutorStartsTheApprovedRunInvalidatesItAndAbortsItsBuild() throws Exception {
+        Folder folder = j.jenkins.createProject(Folder.class, "fold-gap");
+        GapHeldProject job = controlledJob(folder.createProject(GapHeldProject.class, "j"));
+        j.jenkins.setNumExecutors(0);
+        String id = approvedRunWaitingInTheQueue(job);
+        long itemId = markedItem(id).getId();
+
+        ExecutorStartHold.armUntilReleased("fold-gap/j", itemId);
+        GapHeldBuild build = catchTheStartingBuild(job, itemId);
+        assertInTheGap(itemId, "deleted with its folder");
+
+        as("admin", () -> {
+            folder.delete();
+            return null;
+        });
+        assertNull(j.jenkins.getItemByFullName("fold-gap"), "premise: the folder is deleted");
+        assertNull(j.jenkins.getItemByFullName("fold-gap/j"), "premise: the job is gone with its folder");
+
+        ExecutorStartHold.release();
+        j.waitUntilNoActivity();
+        assertHoldEndedByReleaseOrInterruption();
+        assertDeletedJobsStartingRunAborted(build, id, "the folder above the job");
+    }
+
     // ---------------------------------------------------------------- helpers
 
-    /** An approval-required {@link GapHeldProject} with a string parameter TARGET and {@link StepMarker} as its only step. */
+    /** An approval-required top-level {@link GapHeldProject}, as {@link #controlledJob(GapHeldProject)}. */
     private GapHeldProject controlledJob(String name) throws IOException {
-        GapHeldProject job = j.jenkins.createProject(GapHeldProject.class, name);
+        return controlledJob(j.jenkins.createProject(GapHeldProject.class, name));
+    }
+
+    /** Makes {@code job} approval-required with a string parameter TARGET and {@link StepMarker} as its only step. */
+    private static GapHeldProject controlledJob(GapHeldProject job) throws IOException {
         job.addProperty(new ParametersDefinitionProperty(new StringParameterDefinition("TARGET", "default-target")));
         job.getBuildersList().add(new StepMarker());
         setBatchControl(job, new BatchControlJobProperty(true));
@@ -568,6 +645,34 @@ public class RequestInvalidationWhileExecutorStartsTest {
         assertEquals(1, job.getBuilds().size(), "no second build: " + job.getBuilds());
         assertEquals(2, job.getNextBuildNumber(), "no second build number was consumed");
         assertNoMarkedItem(id);
+    }
+
+    /**
+     * The outcome for a run whose request the deletion of {@code deleted} invalidated while its
+     * executor was starting it (T-07-22, T-07-26): the request, APPROVED when the deletion began,
+     * is INVALIDATED; the build ABORTED without running its step, with a cause naming the
+     * invalidation next to core's own.
+     */
+    private static void assertDeletedJobsStartingRunAborted(GapHeldBuild build, String id, String deleted) {
+        String outcome = outcome(build, id);
+        System.out.println("T-07 observation (#206, deleting " + deleted + "): " + outcome);
+        RunRequest after = RunRequestService.get().load(id);
+        assertEquals(RequestStatus.INVALIDATED, after.getStatus(), "SPEC 7 (#38): deleting " + deleted + " invalidates the"
+                + " request, APPROVED when the deletion began; its run had not fired onStarted (" + outcome + ")");
+        assertNull(after.getExecutedRunId(), "the invalidated request names no run (" + outcome + ")");
+        assertFalse(build.isBuilding(), "the build that was starting has ended (" + outcome + ")");
+        assertNotNull(build.getResult(), "the build that was starting has a result (" + outcome + ")");
+        assertNotEquals(Result.SUCCESS, build.getResult(),
+                "#206 / #38: no build of the invalidated request completes SUCCESS (" + outcome + ")");
+        assertEquals(Result.ABORTED, build.getResult(), "#206: the run an executor was starting when deleting " + deleted
+                + " invalidated its request ends ABORTED (" + outcome + ")");
+        assertTrue(StepMarker.performed().isEmpty(),
+                "#206: an invalidated approval never executes: the build's steps did not run (" + outcome + ")");
+        assertNotNull(invalidationCause(build), "#206: a cause of the build's interruption names the invalidation (a"
+                + " CauseOfInterruption other than core's user abort whose short description mentions \"invalidat\") ("
+                + outcome + ")");
+        assertFalse(Arrays.stream(Jenkins.get().getQueue().getItems()).anyMatch(item -> carriesMarker(item, id)),
+                "no queue item carrying the request's marker is left");
     }
 
     /** A cause of interruption of {@code build} that is not core's user abort and whose short description names the invalidation, or null. */
