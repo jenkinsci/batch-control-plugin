@@ -16,8 +16,9 @@ import org.kohsuke.accmod.restrictions.NoExternalUse;
 
 /**
  * Restart durability (SPEC item 4): after every startup, APPROVED requests that never
- * executed are re-submitted exactly once (idempotent via the consumption ticket and the
- * queue-item/existing-build checks in the policy service).
+ * executed are re-submitted exactly once (idempotent via the consumption ticket and the policy
+ * service's checks, under the queue lock, for the request's marker on a queue item, on an
+ * executor's current work unit or on an existing build).
  *
  * <p>Runs after {@link InitMilestone#JOB_CONFIG_ADAPTED}. Jenkins core restores its queue in an
  * initializer of the same band ({@code Queue.init}), in undefined order with this one, and that

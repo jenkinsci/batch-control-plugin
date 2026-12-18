@@ -51,6 +51,11 @@
   - Local `mvn clean verify` on 31 channel, configuration, notification, mail and dependency classes: 158/0, SpotBugs 0.
   - e2e `r31-channels`: 105/0 on 1202e0b3, 71/34 on dabfb1ca.
   - The full suite and the e2e groups run on the fork's CI.
+- CI fixes on PR #210 (no assertion changed):
+  - T-13-72 (JDK 21, Linux and Windows): the fixture's 180 s stall cap ran out on a slow runner. The receiver now holds until the test releases it (f4dcbe7b, note 393).
+  - e2e `r31-channels` section D: a driver race with core's fade-out removal (9095dacc).
+  - T-13-84 (JDK 25, Linux): the guard save answered 400, and the reason was not logged. Not reproduced in about 55 local saves, including a JVM slowed about 5x. note 393's credential-list await could never fail; it is replaced by a check before each submit that the page matches its markup as served, and a refused save now names its reason (7c7271e4, note 394). The cause is still open; a recurrence will name it.
+  - Merged `main` (#203, #204): `STATUS.md` and `TEST-MATRIX.md` conflicted; both sides kept.
 - Not covered:
   - real Slack, Teams and Google Chat (unchanged; a free Slack workspace would allow a Slack check);
   - R4, R5 and R7 have no e2e red check (JUnit only).
@@ -79,6 +84,25 @@
 - Not covered: rendering and link behaviour on real Slack, Teams and Google Chat (security-41 S-41-10); the platforms' current menu labels in the USER-GUIDE.
 - Waiting: owner's view on the UX notes (event labels written for e-mail, `c:select` with an "Add" button, UTC time in the warning, the stored default subscription when a new event is added) and on ARCHITECTURE §2 still saying one executor (spec-review m-8).
 - Open requests: none.
+## 2026-12-18 — #203, #204: a run that an executor is starting counts as taken
+- Found in a code review of #202. Core's `Executor.run` creates the build under the queue lock but copies the item's actions, the approval marker among them, onto it only after the lock. In that gap the run is on no queue item and on no marked build.
+  - #203: the startup recovery submitted such a run again.
+  - #204 (found by core-dev while fixing #203): the approved-run timeout ended it, so the build ran while its request said EXPIRED.
+- Delegated:
+  - test-author ← the red tests:
+    - T-RT-22, note 383: a test job type holds the restored item's executor in `getEstimatedDuration()` until Jenkins has completed its startup. Red 4 of 4 on main (two builds); green with the hold off.
+    - T-07-19, note 384: the same hold, and the expiry runs while it holds. Red 3 of 3 (EXPIRED, an EXPIRED mail to the requester); green with the hold off.
+  - core-dev ← the fixes. `RunRequestService.takenMarkerRequestIds` reads the queue and then every executor's current work unit, the one-off executors included. The recovery, the expiry, the invalidations and the release of a refused claim use it. A request found there is never submitted again, never expired, and its files are kept.
+- Results (local, JDK 25):
+  - T-RT-22 and T-07-19 green 3 of 3 each.
+  - 67 restart, recovery, expiry, invalidation and queue-gate classes (355 tests) green.
+  - JDK 21 and Windows are left to CI.
+- Also from that review:
+  - #206: a rename, move or delete still ends such a request INVALIDATED while its build runs. That needs a SPEC item 4 / D-21 decision.
+  - The timer deferral findings: the pass holds the queue lock on a live Jenkins, the ten-minute give-up, and an approval racing the pass. The `ItemListener#onLoaded()` proposal below would remove them.
+- Waiting on the human:
+  - the decision on #206;
+  - the decision on that proposal (an ARCHITECTURE §2 change).
 
 ## 2026-12-17 — Upstream jobs are entry points: tests and docs (community question)
 - Asked on community.jenkins.io (topic 37730, post #2): is a person's run of an unprotected upstream Pipeline that calls a protected job told apart from the same upstream's timer run, including multi-hop chains? Measured: no. The gate judges the submission's own cause (D-47) and only the job directly above (D-16), plus activation (D-46); `getUpstreamCauses()` is not read. Existing behaviour, now pinned and documented; no code change.
