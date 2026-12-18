@@ -626,8 +626,8 @@ The form checks a credential as soon as you choose it, one just created with
 
 Only the Secret text credentials of the system store are offered; credentials
 kept in folders are not. The list names each credential by its id, followed by
-its description in parentheses when it has one, so the form, the read-only
-table and the change record name it the same way. A saved id that the list
+its description in parentheses when it has one, so the form leads with the id
+that the read-only table and the change record show. A saved id that the list
 cannot offer, because its credential was deleted or is not Secret text, is
 shown first as `<id> (not found)`, and the warning says which of the two it
 is.
@@ -695,7 +695,7 @@ delivered.") or why nothing was sent: `credential not found`, `not a Secret
 text credential`, `empty credential`, `unsupported URL`, `connection failed` or
 `timed out`. It never shows the platform's response.
 
-![A Slack channel in the Chat and webhook notifications list as an administrator sees it: Name r31-slack; Webhook URL credential, a list showing the credential by its description, e2e-31 r31-slack-url; User group to mention S0614TZR7; Folder r31-pay; the nine Events checkboxes, all checked except Change window ends soon; and Include the request's reason and details, unchecked. One frame surrounds the chosen credential; another surrounds the result shown next to the Send test message button: HTTP 200: the test message was delivered.](images/chat-channel.png)
+![A Slack channel in the Chat and webhook notifications list as an administrator sees it: Name r31-slack; Webhook URL credential, a list showing the credential by its id and description, r31-slack-url (e2e-31 r31-slack-url), with an Add button beside it; User group to mention S0614TZR7; Folder r31-pay; the nine Events checkboxes, all checked except Change window ends soon; and Include the request's reason and details, unchecked. One frame surrounds the chosen credential; another surrounds the result shown next to the Send test message button: HTTP 200: the test message was delivered.](images/chat-channel.png)
 
 For Teams, success reads "accepted by Teams": Workflows answers `202` before it
 posts the card, so if nothing appears in the channel, look at the flow's run
@@ -935,7 +935,7 @@ fails](#when-a-delivery-fails)).
   retried more than twice, so entries after the second are ignored, with one
   `WARNING` in the log naming the property.
 
-![The warning on Manage Jenkins: Batch Control: these chat and webhook channels failed their last deliveries, so approvers may not hear about requests through them. Each stays listed until a message to it is delivered again. A frame surrounds the channel's line: Channel r31-fail: not delivered since 2026-12-17 19:49:43 UTC (3 deliveries in a row). Last failure: HTTP 500. Below it: Check that the channel's credential still exists, is Secret text and holds the current webhook URL, then use Send test message on the channel. A Review channels button and a close button (×) are on the right.](images/chat-channel-warning.png)
+![The warning on Manage Jenkins: Batch Control: these chat and webhook channels failed their last deliveries, so approvers may not hear about requests through them. Each stays listed until a message to it is delivered again. A frame surrounds the channel's line: Channel r31-fail: not delivered since 2026-12-18 11:31:01 KST (3 deliveries in a row). Last failure: HTTP 500. Below it: Check that the channel's credential still exists, is Secret text and holds the current webhook URL, then use Send test message on the channel. A Review channels button and a close button (×) are on the right.](images/chat-channel-warning.png)
 
 The failure warning and the messages still waiting in a channel's queue (at
 most 1,000) are kept in memory and do not survive a restart
