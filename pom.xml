@@ -73,6 +73,17 @@
         <type>pom</type>
         <scope>import</scope>
       </dependency>
+      <dependency>
+        <!-- D-89: the PostgreSQL server binaries embedded-postgres starts in the record export
+             tests (https://github.com/zonkyio/embedded-postgres, "Postgres version"). 15 is the
+             oldest PostgreSQL major still supported (until 2027-11), so the tests catch SQL that
+             needs a newer server; the e2e unit runs a current server. Test scope only. -->
+        <groupId>io.zonky.test.postgres</groupId>
+        <artifactId>embedded-postgres-binaries-bom</artifactId>
+        <version>15.20.0</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
     </dependencies>
   </dependencyManagement>
 
@@ -187,6 +198,16 @@
       <groupId>org.jenkins-ci.plugins</groupId>
       <artifactId>plain-credentials</artifactId>
     </dependency>
+    <dependency>
+      <!-- BOM-managed. D-89: a database record export target writes PostgreSQL with the JDBC
+           driver (org.postgresql:postgresql) that the PostgreSQL API plugin bundles; Batch Control
+           bundles no driver. Optional, as in Pipeline Maven Integration: the database kind is
+           offered only while that plugin is installed, so code that touches org.postgresql.* must
+           load only then (docs/DESIGN-RECORD-EXPORT.md, section 8). -->
+      <groupId>io.jenkins.plugins</groupId>
+      <artifactId>postgresql-api</artifactId>
+      <optional>true</optional>
+    </dependency>
 
     <!-- Test-only dependencies for plugin interaction tests. -->
     <!-- BOM-managed (versions supplied by io.jenkins.tools.bom:bom-2.568.x via bom-weekly). -->
@@ -267,6 +288,59 @@
       <groupId>org.jenkins-ci.plugins</groupId>
       <artifactId>customize-build-now</artifactId>
       <version>53.v64eb_d7d017d2</version>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <!-- D-89: the record export tests start a real PostgreSQL from embedded binaries, not a
+           container: the Windows CI agents and the ci.jenkins.io container agents have no Docker
+           (docs/DESIGN-RECORD-EXPORT.md, section 15). Not BOM-managed; latest 2.x release.
+           The JDBC driver is excluded so that the tests use the one postgresql-api bundles,
+           as Jenkins does at runtime (embedded-postgres 2.2.3 asks for 42.7.14). commons-lang3
+           is excluded so that the tests keep the version the commons-lang3-api plugin supplies;
+           as a nearer node it would otherwise replace that version and widen it to compile scope. -->
+      <groupId>io.zonky.test</groupId>
+      <artifactId>embedded-postgres</artifactId>
+      <version>2.2.3</version>
+      <scope>test</scope>
+      <exclusions>
+        <exclusion>
+          <groupId>org.postgresql</groupId>
+          <artifactId>postgresql</artifactId>
+        </exclusion>
+        <exclusion>
+          <groupId>org.apache.commons</groupId>
+          <artifactId>commons-lang3</artifactId>
+        </exclusion>
+      </exclusions>
+    </dependency>
+    <!-- The server binaries per platform, versions from embedded-postgres-binaries-bom above.
+         embedded-postgres picks the one matching the running OS and architecture: macOS on
+         Apple Silicon and Intel (local), Linux amd64 (GitHub Actions), Linux arm64 (in case a
+         ci.jenkins.io container agent is arm64) and Windows amd64 (GitHub Actions and
+         ci.jenkins.io). -->
+    <dependency>
+      <groupId>io.zonky.test.postgres</groupId>
+      <artifactId>embedded-postgres-binaries-linux-amd64</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>io.zonky.test.postgres</groupId>
+      <artifactId>embedded-postgres-binaries-linux-arm64v8</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>io.zonky.test.postgres</groupId>
+      <artifactId>embedded-postgres-binaries-darwin-arm64v8</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>io.zonky.test.postgres</groupId>
+      <artifactId>embedded-postgres-binaries-darwin-amd64</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>io.zonky.test.postgres</groupId>
+      <artifactId>embedded-postgres-binaries-windows-amd64</artifactId>
       <scope>test</scope>
     </dependency>
   </dependencies>
