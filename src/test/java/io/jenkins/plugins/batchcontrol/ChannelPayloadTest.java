@@ -13,6 +13,7 @@ import io.jenkins.plugins.batchcontrol.model.RequestStatus;
 import io.jenkins.plugins.batchcontrol.ops.GenericWebhookChannel;
 import io.jenkins.plugins.batchcontrol.ops.GoogleChatChannel;
 import io.jenkins.plugins.batchcontrol.ops.NotificationChannel;
+import io.jenkins.plugins.batchcontrol.ops.NotificationEvent;
 import io.jenkins.plugins.batchcontrol.ops.SlackChannel;
 import io.jenkins.plugins.batchcontrol.ops.TeamsChannel;
 import io.jenkins.plugins.batchcontrol.policy.RunRequestService;
@@ -40,6 +41,7 @@ import org.jvnet.hudson.test.junit.jupiter.WithJenkins;
 
 import static io.jenkins.plugins.batchcontrol.ApproverFormFixtures.assertSuccess;
 import static io.jenkins.plugins.batchcontrol.ApproverFormFixtures.cancelRunRequest;
+import static io.jenkins.plugins.batchcontrol.ApproverFormFixtures.changeRunApprovers;
 import static io.jenkins.plugins.batchcontrol.ApproverFormFixtures.decideRun;
 import static io.jenkins.plugins.batchcontrol.ApproverFormFixtures.submitGrantOk;
 import static io.jenkins.plugins.batchcontrol.ApproverFormFixtures.submitRunOk;
@@ -53,14 +55,19 @@ import static io.jenkins.plugins.batchcontrol.ChannelFixtures.install;
 import static io.jenkins.plugins.batchcontrol.ChannelFixtures.marker;
 import static io.jenkins.plugins.batchcontrol.ChannelFixtures.secretText;
 import static io.jenkins.plugins.batchcontrol.ChannelFixtures.strings;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.CHAT_FALLBACK_PREFIX;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.CHAT_PLATFORMS;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.GENERIC_KEYS;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.chatCard;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.chatDecoratedTexts;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.chatFallbackText;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.chatFixedLabels;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.chatNoRawLineBreaks;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.chatOnlyInDecoratedText;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.chatOpenLinks;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.inUserText;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.occurrences;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.showBreaks;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.slackFallbackEscaped;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.slackLinks;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.slackMrkdwnClean;
@@ -68,6 +75,7 @@ import static io.jenkins.plugins.batchcontrol.ChannelPayloads.slackNoBroadcast;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.slackOnlyInPlainText;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.slackStructure;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.teamsCard;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.teamsContentUrlNull;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.teamsOnlyInTextRuns;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.teamsOpenUrls;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.textValues;
@@ -84,7 +92,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * signature, and the content rules of the third criterion: the message names the job or scope,
  * the requester, the designated approvers, the decider or canceller, the D-38a notices and the
  * link; the reason and details only with {@code includeReason}. Matrix rows T-13-28 .. T-13-32 and
- * T-13-51 .. T-13-56 (note 397).
+ * T-13-51 .. T-13-56 (note 397). The payload conformance rows T-13-127 .. T-13-132 (note 406) pin
+ * the published formats: the Teams {@code contentUrl} null (PC-1), the Google Chat
+ * {@code fallbackText} of plugin strings only (PC-2) and {@code <br>} for line breaks in card text,
+ * after the escaping (PC-3).
  *
  * <p>Users have display names that differ from their ids ({@code u1} "Una Requester", {@code a1}
  * "Alma Approver", {@code a2} "Abel Approver", {@code nb} "Nora NoBuild"), so a row can tell a
@@ -92,7 +103,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * is {@value ChannelFixtures#CONFIGURED_URL}.
  *
  * <p>Written from docs/SPEC.md item 13 (D-88) and D-38a, docs/DESIGN-CHAT-NOTIFICATIONS.md sections
- * 6 and 7 and the frozen D-88 contract; no src/main knowledge.
+ * 6 and 7, the frozen D-88 contract and the frozen payload conformance contract (2026-12-19); no
+ * src/main knowledge.
  */
 @WithJenkins
 public class ChannelPayloadTest {
@@ -597,7 +609,239 @@ public class ChannelPayloadTest {
         }
     }
 
+    // ================================================================== payload conformance (note 406)
+
+    /**
+     * T-13-127 (PC-1): every Teams delivery carries {@code "contentUrl": null} in
+     * {@code attachments[0]}: the REQUEST_CREATED and the APPROVED message of one request each have
+     * the key, with the JSON value null. Guard: each is still the Workflows message with one
+     * Adaptive Card 1.4 attachment, and that attachment has exactly the keys {@code contentType},
+     * {@code contentUrl} and {@code content} (nothing else in the envelope changes).
+     */
+    @Test
+    public void t_13_127_teamsDeliveriesSendContentUrlNull() throws Exception {
+        install(new TeamsChannel("ops-teams", "teams-hook"));
+        String id = submitRunOk(j, "u1", job, "month-end close", "a1", "a2");
+        receiver.await(mTeams, id);
+        assertSuccess(decideRun(j, "a2", id, "approve", "ok"), "fixture: a2 approves");
+        List<Hit> hits = receiver.awaitWhere(mTeams, h -> h.body().contains(id), 2);
+        String[] events = {"REQUEST_CREATED", "APPROVED"};
+        for (int k = 0; k < events.length; k++) {
+            String what = "Teams " + events[k];
+            Map<String, Object> p = hits.get(k).json();
+            teamsCard(p, what);
+            teamsContentUrlNull(p, what);
+            assertTeamsAttachmentKeys(p, what);
+        }
+        j.waitUntilNoActivity();
+    }
+
+    /**
+     * T-13-128 (PC-1): the administrator's Teams "Send test message" posts one sample whose
+     * {@code attachments[0]} carries {@code contentUrl} with the JSON value null. Guard: as
+     * T-13-127 (the Workflows message, one Adaptive Card 1.4, exactly the three attachment keys).
+     */
+    @Test
+    public void t_13_128_teamsTestMessageSendsContentUrlNull() throws Exception {
+        String what = "Teams test message";
+        Map<String, Object> sample = testMessage(ChannelFixtures.TEAMS_TYPE, mTeams, "teams-hook");
+        teamsCard(sample, what);
+        teamsContentUrlNull(sample, what);
+        assertTeamsAttachmentKeys(sample, what);
+    }
+
+    /**
+     * T-13-129 (PC-2, criterion 4): every Google Chat body has a top-level {@code fallbackText} of
+     * exactly {@code Batch Control: <channel title>} and still no top-level {@code text}:
+     * REQUEST_CREATED, APPROVERS_CHANGED and CANCELLED of one request. User-controlled text that
+     * carries {@code <users/all>} and a URL (the reason, the display names of u1, a1 and a2, and
+     * the job's display name; the job's own name carries a host name, as Jenkins refuses {@code <},
+     * {@code >}, {@code /} and {@code :} in item names) never reaches it, nor does the request id.
+     * Guards: the value is {@code Batch Control: } followed by the card's own header subtitle; each
+     * body names the job, the requester, the approver and the reason, in decoratedText only, so
+     * the user text was there to leak.
+     */
+    @Test
+    public void t_13_129_googleChatFallbackTextHoldsPluginStringsOnly() throws Exception {
+        User.getById("u1", true).setFullName("PCREQ" + PC_HOSTILE + "u");
+        User.getById("a1", true).setFullName("PCAPA" + PC_HOSTILE + "a");
+        User.getById("a2", true).setFullName("PCAPB" + PC_HOSTILE + "b");
+        FreeStyleProject hostile = j.createFreeStyleProject("PCJOB-www.evil.example");
+        hostile.setDisplayName("PCJOBDN" + PC_HOSTILE + "j");
+        setBatchControl(hostile, new BatchControlJobProperty(true));
+        GoogleChatChannel chat = new GoogleChatChannel("ops-chat", "chat-hook");
+        chat.setIncludeReason(true);
+        install(chat);
+
+        String id = submitRunOk(j, "u1", hostile, "PCRSN" + PC_HOSTILE + "r", "a1");
+        Map<String, Object> created = receiver.await(mChat, id).json();
+        assertSuccess(changeRunApprovers(j, "u1", id, "a2"), "fixture: u1 routes the request to a2");
+        Map<String, Object> routed = receiver.awaitWhere(mChat, h -> h.body().contains(id), 2).get(1).json();
+        cancelRunRequest("u1", id);
+        assertEquals(RequestStatus.CANCELLED, RunRequestService.get().load(id).getStatus(), "premise: u1 cancelled the request");
+        Map<String, Object> cancelled = receiver.awaitWhere(mChat, h -> h.body().contains(id), 3).get(2).json();
+
+        assertChatFallback(created, "REQUEST_CREATED", ChannelUxTest.CHANNEL_REQUEST_CREATED, id,
+                List.of("PCJOB", "PCREQ", "PCAPA", "PCRSN"));
+        assertChatFallback(routed, "APPROVERS_CHANGED", ChannelUxTest.CHANNEL_APPROVERS_CHANGED, id,
+                List.of("PCJOB", "PCREQ", "PCAPB", "PCRSN"));
+        assertChatFallback(cancelled, "CANCELLED", NotificationEvent.CANCELLED.getChannelTitle(), id,
+                List.of("PCJOB", "PCREQ", "PCAPB", "PCRSN"));
+    }
+
+    /**
+     * T-13-130 (PC-2, PC-3): the administrator's Google Chat "Send test message" posts one sample
+     * whose {@code fallbackText} is exactly {@code Batch Control: } followed by the title the test
+     * card shows in its header subtitle (not blank), with no top-level {@code text}; it holds
+     * neither of the sample's ids nor a URL; no decoratedText.text holds a raw line break. Guard:
+     * the sample names {@code sample-requester} and {@code sample-approver} (T-13-95), so they
+     * were there to leak.
+     */
+    @Test
+    public void t_13_130_googleChatTestMessageFallbackText() throws Exception {
+        String what = "Google Chat test message";
+        Map<String, Object> sample = testMessage(ChannelFixtures.CHAT_TYPE, mChat, "chat-hook");
+        Map<String, Object> card = chatCard(sample, what);
+        @SuppressWarnings("unchecked")
+        String subtitle = String.valueOf(((Map<String, Object>) card.get("header")).get("subtitle"));
+        assertFalse(subtitle.isBlank(), what + ": premise: the test card shows a title in its header subtitle");
+        for (String id : new String[] {"sample-requester", "sample-approver"}) {
+            assertFalse(containing(strings(sample), id).isEmpty(), what + ": guard: the sample names " + id + "; strings: "
+                    + strings(sample));
+        }
+
+        String fallback = chatFallbackText(sample, what);
+        for (String forbidden : new String[] {"sample-requester", "sample-approver", "://"}) {
+            assertFalse(fallback.contains(forbidden), what + ": fallbackText holds plugin strings only, found '" + forbidden
+                    + "' in: " + fallback);
+        }
+        assertEquals(CHAT_FALLBACK_PREFIX + subtitle, fallback, what + ": fallbackText is 'Batch Control: ' and the test card's title");
+        chatNoRawLineBreaks(sample, what);
+    }
+
+    /**
+     * T-13-131 (PC-3): a reason with the three kinds of line break, {@code \n}, {@code \r\n} and
+     * {@code \r}, reaches Google Chat with each turned into one {@code <br>}: the decoratedText
+     * carrying it holds {@code PCLINE one<br>two<br>three<br>four}. No decoratedText.text of the
+     * body holds {@code \n} or {@code \r}, and apart from {@code <br>} none holds {@code <} or
+     * {@code >}. Premise: the generic {@code reason} of the same request is the text verbatim, so
+     * the request kept the three line breaks.
+     */
+    @Test
+    public void t_13_131_googleChatLineBreaksBecomeBr() throws Exception {
+        installChatAndGenericWithReason();
+        String reason = "PCLINE one\ntwo\r\nthree\rfour";
+        String id = createThroughService(reason);
+        assertEquals(reason, receiver.await(mGeneric, id).json().get("reason"),
+                "premise: the request keeps its three line breaks (the generic reason is verbatim)");
+
+        String what = "Google Chat";
+        Map<String, Object> p = receiver.await(mChat, id).json();
+        chatCard(p, what);
+        chatOnlyInDecoratedText(p, "PCLINE", what);
+        for (ChannelFixtures.Str s : containing(chatDecoratedTexts(p), "PCLINE")) {
+            assertTrue(s.value.contains("PCLINE one<br>two<br>three<br>four"), what + ": each line break (\\n, \\r\\n, \\r) of the"
+                    + " reason must be one <br> (PC-3), at " + s.path + ": " + showBreaks(s.value));
+        }
+        chatNoRawLineBreaks(p, what);
+    }
+
+    /**
+     * T-13-132 (PC-3, criterion 4): the line breaks become {@code <br>} after the HTML escaping, so
+     * a {@code <br>} the requester typed still arrives escaped: the reason
+     * {@code PCBR before<br>after\nnext} reaches Google Chat as
+     * {@code PCBR before&lt;br&gt;after<br>next}. This fails if the conversion is missing, and if
+     * it runs before the escaping (then the line break arrives as {@code &lt;br&gt;}). No
+     * decoratedText.text holds {@code \n} or {@code \r}. Premise: the generic {@code reason} is the
+     * text verbatim.
+     */
+    @Test
+    public void t_13_132_googleChatTypedBrStaysEscaped() throws Exception {
+        installChatAndGenericWithReason();
+        String reason = "PCBR before<br>after\nnext";
+        String id = createThroughService(reason);
+        assertEquals(reason, receiver.await(mGeneric, id).json().get("reason"), "premise: the generic reason is verbatim");
+
+        String what = "Google Chat";
+        Map<String, Object> p = receiver.await(mChat, id).json();
+        chatCard(p, what);
+        chatOnlyInDecoratedText(p, "PCBR", what);
+        for (ChannelFixtures.Str s : containing(chatDecoratedTexts(p), "PCBR")) {
+            assertTrue(s.value.contains("PCBR before&lt;br&gt;after<br>next"), what + ": a typed <br> must arrive escaped and only"
+                    + " the line break may become <br> (PC-3: converted after the escaping), at " + s.path + ": " + showBreaks(s.value));
+        }
+        chatNoRawLineBreaks(p, what);
+    }
+
     // ---------------------------------------------------------------- helpers
+
+    /** User-controlled text of the PC-2 row: a mention that would ping everyone, then a URL (its last segment follows). */
+    private static final String PC_HOSTILE = " <users/all> https://evil.example/";
+
+    /** {@code attachments[0]} of a Teams message has exactly the keys contentType, contentUrl and content. */
+    @SuppressWarnings("unchecked")
+    private static void assertTeamsAttachmentKeys(Map<String, Object> p, String what) {
+        Map<String, Object> attachment = (Map<String, Object>) at(p, "attachments", List.class, what).get(0);
+        assertEquals(Set.of("contentType", "contentUrl", "content"), new HashSet<>(attachment.keySet()),
+                what + ": guard: attachments[0] has exactly contentType, contentUrl and content");
+    }
+
+    /**
+     * The administrator's "Send test message" of {@code type} with {@code credentialsId}: answered
+     * 200 and posted once to {@code m}. Returns the posted sample.
+     */
+    private Map<String, Object> testMessage(String type, String m, String credentialsId) throws Exception {
+        int before = receiver.hits(m).size();
+        WebResponse test = ChannelFixtures.postQuery(j, "admin", "descriptorByName/" + type + "/testChannel",
+                "credentialsId=" + credentialsId);
+        assertEquals(200, test.getStatusCode(), "premise: the administrator's test of " + type + " is served");
+        List<Hit> after = receiver.await(m, before + 1);
+        assertEquals(before + 1, after.size(), "premise: the test of " + type + " sends exactly one message");
+        Hit hit = after.get(before);
+        assertJsonPost(hit, type + " test message");
+        return hit.json();
+    }
+
+    /**
+     * PC-2 on one Google Chat body: premises first (the card, and each user token named in
+     * decoratedText only), then the fallbackText: no user token, mention, URL or request id in it,
+     * exactly {@code Batch Control: <title>}, and the same as the prefix and the header subtitle.
+     */
+    @SuppressWarnings("unchecked")
+    private static void assertChatFallback(Map<String, Object> p, String event, String title, String id, List<String> tokens) {
+        String what = "Google Chat " + event;
+        Map<String, Object> card = chatCard(p, what);
+        for (String token : tokens) {
+            chatOnlyInDecoratedText(p, token, what + " (premise: the user text is in the body)");
+        }
+        chatFixedLabels(p, tokens, what);
+
+        String fallback = chatFallbackText(p, what);
+        List<String> forbidden = new java.util.ArrayList<>(tokens);
+        forbidden.addAll(List.of("PCJOBDN", "users", "://", "evil", id));
+        for (String f : forbidden) {
+            assertFalse(fallback.contains(f), what + ": fallbackText holds plugin strings only (PC-2), found '" + f + "' in: " + fallback);
+        }
+        assertEquals(CHAT_FALLBACK_PREFIX + title, fallback, what + ": fallbackText is exactly 'Batch Control: <channel title>'");
+        assertEquals(CHAT_FALLBACK_PREFIX + ((Map<String, Object>) card.get("header")).get("subtitle"), fallback,
+                what + ": guard: fallbackText names the card's own title (the header subtitle)");
+    }
+
+    /** A Google Chat and a generic channel, both with includeReason. */
+    private void installChatAndGenericWithReason() throws Exception {
+        GoogleChatChannel chat = new GoogleChatChannel("ops-chat", "chat-hook");
+        chat.setIncludeReason(true);
+        GenericWebhookChannel generic = new GenericWebhookChannel("ops-generic", "generic-hook");
+        generic.setIncludeReason(true);
+        install(chat, generic);
+    }
+
+    /** u1 creates a run request on {@code job} for [a1] through the service, so the reason is passed as is. */
+    private String createThroughService(String reason) throws Exception {
+        try (ACLContext ignored = ACL.as2(User.getById("u1", true).impersonate2())) {
+            return RunRequestService.get().create(job, new java.util.LinkedHashMap<>(), reason, "a1").getId();
+        }
+    }
 
     /** Slack, Teams and Google Chat channels on their own receivers. */
     private void installChatPlatforms() throws Exception {

@@ -16,6 +16,7 @@ import static io.jenkins.plugins.batchcontrol.ChannelFixtures.objects;
 import static io.jenkins.plugins.batchcontrol.ChannelFixtures.strings;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -314,5 +315,77 @@ final class ChannelPayloads {
             }
         }
         return false;
+    }
+
+    // ------------------------------------------------------------------ payload conformance (note 406)
+
+    /** PC-2: the Google Chat {@code fallbackText} is this prefix followed by the channel title. */
+    static final String CHAT_FALLBACK_PREFIX = "Batch Control: ";
+
+    /**
+     * PC-1: {@code attachments[0]} of a Teams message carries the key {@code contentUrl} with the
+     * JSON value null (Microsoft's AdaptiveCardItemSchema: "Required: yes \u2014 Value should always be
+     * null"). The strict reader maps only the literal {@code null} to Java null, so an absent key,
+     * the string {@code "null"} and an empty string all fail.
+     */
+    @SuppressWarnings("unchecked")
+    static void teamsContentUrlNull(Map<String, Object> p, String what) {
+        List<Object> attachments = at(p, "attachments", List.class, what);
+        assertFalse(attachments.isEmpty(), what + ": premise: the message has an attachment");
+        assertTrue(attachments.get(0) instanceof Map, what + ": attachments[0] must be an object: " + attachments.get(0));
+        Map<String, Object> attachment = (Map<String, Object>) attachments.get(0);
+        assertTrue(attachment.containsKey("contentUrl"), what + ": attachments[0] must carry the key contentUrl (PC-1: the Teams"
+                + " webhook schema requires it); its keys are " + attachment.keySet());
+        Object value = attachment.get("contentUrl");
+        assertNull(value, what + ": attachments[0].contentUrl must be the JSON null (PC-1), was "
+                + (value instanceof String ? "the string \"" + value + "\"" : String.valueOf(value)));
+    }
+
+    /**
+     * PC-2: the top-level {@code fallbackText} of a Google Chat body, asserted to be a string; and,
+     * as D-88 requires, no top-level {@code text} beside it.
+     */
+    static String chatFallbackText(Map<String, Object> p, String what) {
+        assertFalse(p.containsKey("text"), what + ": still no top-level text (D-88: <users/all> would ping there)");
+        assertTrue(p.containsKey("fallbackText"), what + ": the body must carry a top-level fallbackText (PC-2); its top-level"
+                + " keys are " + p.keySet());
+        return at(p, "fallbackText", String.class, what);
+    }
+
+    /** The {@code decoratedText.text} strings of a Google Chat body. */
+    @SuppressWarnings("unchecked")
+    static List<Str> chatDecoratedTexts(Map<String, Object> p) {
+        List<Str> out = new ArrayList<>();
+        for (Str s : strings(p)) {
+            Map<String, Object> parent = s.parent();
+            Object holder = s.ancestor(1);
+            if ("text".equals(s.key) && parent != null && holder instanceof Map
+                    && ((Map<String, Object>) holder).get("decoratedText") == parent) {
+                out.add(s);
+            }
+        }
+        return out;
+    }
+
+    /**
+     * PC-3: no {@code decoratedText.text} of a Google Chat body holds a raw line break ({@code \n}
+     * or {@code \r}); once every {@code <br>} is taken out, none holds {@code <} or {@code >} (the
+     * HTML escaping still covers everything else). Premise: the body has decoratedText widgets.
+     */
+    static void chatNoRawLineBreaks(Map<String, Object> p, String what) {
+        List<Str> texts = chatDecoratedTexts(p);
+        assertFalse(texts.isEmpty(), what + ": premise: the card has decoratedText widgets; strings: " + strings(p));
+        for (Str s : texts) {
+            assertFalse(s.value.indexOf('\n') >= 0 || s.value.indexOf('\r') >= 0, what + ": no line break may be left in"
+                    + " decoratedText.text (PC-3: each is sent as <br>), at " + s.path + ": " + showBreaks(s.value));
+            String rest = s.value.replace("<br>", "");
+            assertFalse(rest.contains("<") || rest.contains(">"), what + ": apart from <br>, decoratedText.text must stay"
+                    + " HTML-escaped, at " + s.path + ": " + showBreaks(s.value));
+        }
+    }
+
+    /** {@code value} with its line breaks written as {@code \r} and {@code \n}, for a readable failure message. */
+    static String showBreaks(String value) {
+        return value.replace("\r", "\\r").replace("\n", "\\n");
     }
 }
