@@ -244,6 +244,13 @@ FAILURE, UNSTABLE 결과는 사람 개입 없이 오류 건으로 자동 등록�
 **14. REST API와 외부 연동**
 요청·결재·이력 조회를 API로 제공해 사내 결재 시스템과 연동할 수 있게 합니다.
 전역 설정은 JCasC, 승인 이벤트는 Audit Log 플러그인으로 내보낼 수 있게 합니다.
+- Acceptance: with a record export target configured, every run record and change record, and every change of a run, grant or activation request, grant, activation state or incident, reaches the receiver as an event with a stable `eventId`, across restarts and receiver outages; request decisions carry the status transition. With no target no outbox is written and no connection is made, so an upgrade changes nothing. (D-89)
+- Acceptance: a new target receives every retained record by default; with a later start point it receives no record appended before that point and still receives the current state of every open entity. (D-89)
+- Acceptance: a receiver that answers anything but 2xx gets the same events again; a receiver that is down never delays or fails a store write or a queue decision. (D-89)
+- Acceptance: no exported event contains a typed parameter value, a configuration snapshot or an unmasked sensitive value; a diff or console tail is exported only when the target enables it. (D-89)
+- Acceptance: retention does not delete a month or a closed entity that a target has not acknowledged, and Manage Jenkins names the target that holds it. (D-89)
+- Acceptance: only `Overall/Administer` adds, changes, removes, tests or resends a target; a target without a signing secret, or with a URL that is neither `https` nor `http` to a loopback address, is refused; the URL and secrets never appear in logs, records or screens. (D-89)
+- Acceptance: the official receiver, given the same events again, in any batch order and with duplicates, leaves the same rows in the tables of the shipped DDL. (D-89)
 
 **15. 다단계 결재선**
 단일 결재자 구조를 순차 결재선으로 확장합니다.

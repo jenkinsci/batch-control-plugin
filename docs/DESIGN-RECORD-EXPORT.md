@@ -1,8 +1,8 @@
 # Design: exporting records to an external store
 
-Status: **proposal, not adopted.** It is drafted from the owner's answers of
-2026-12-18 and 2026-12-19 (section 3). Section 14 is the draft decision and SPEC
-text for the owner to adopt or edit. The decision number D-89 assumes that #210
+Status: **adopted as D-89 (2026-12-19).** It is drafted from the owner's
+answers of 2026-12-18 and 2026-12-19 (section 3). Section 14 is the decision and
+SPEC text as recorded. The decision number D-89 assumes that #210
 records D-88 first. Code waits for #210, because it reuses #210's HTTP delivery.
 
 ## 1. What was asked
@@ -507,10 +507,10 @@ repository does.
   after a gap.
 - **Exporting retention deletes.** That contradicts the long-retention purpose.
 
-## 14. Draft decision and SPEC text
+## 14. Decision and SPEC text
 
 **D-89 | Records can be exported to an external receiver without loss (owner
-decision, proposed)** |
+decision, 2026-12-19)** |
 
 - **Targets.** An administrator can add record export targets, separate from the
   D-88 notification channels. Each target has:

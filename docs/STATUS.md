@@ -13,6 +13,15 @@
 
 ---
 
+## 2026-12-19 — D-89: record export to an external receiver (design only)
+- Asked by the owner: keep a copy of the records in a database, "a kind of CDC". Designed with the owner over four AskUserQuestion rounds and two follow-ups: `docs/DESIGN-RECORD-EXPORT.md`.
+- Recorded: D-89 in DECISIONS, seven acceptance criteria under SPEC item 14. Path ownership: `receiver/**` to core-dev, `receiver/src/test/**` to test-author.
+- Fixed receiving tables (13 `bc_*` tables, a versioned PostgreSQL DDL, an official receiver in `receiver/`), as Spring Batch fixes its job repository tables.
+- Nothing delegated yet. The code reuses #210's HTTP delivery and starts after #210 is merged; D-89 assumes #210 records D-88 first.
+- Waiting on the human: the merge of #210 (merge hold since 2026-12-18).
+
+---
+
 ## 2026-12-19 — CI flakes: T-13-84's unsettled form (note 407) and def07's core page error
 - Seen on fork PR #72 (head 0d0a05f8); a rerun of the same commit was green. Neither failure touches the payload change.
   - T-13-84, JDK 25 shard "chat and webhook channels": `fixture: manage/batch-control-configuration/ did not settle within 60 s: [a prototype container (.to-be-removed) is still in the form]`. This is its third CI failure (notes 402, 403).
