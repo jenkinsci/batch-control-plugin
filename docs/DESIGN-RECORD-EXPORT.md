@@ -2,9 +2,8 @@
 
 Status: **adopted as D-89 (2026-12-19).** It is drafted from the owner's
 answers of 2026-12-18 and 2026-12-19 (section 3). Section 14 is the decision and
-SPEC text as recorded. The decision number D-89 assumes that #210 records D-88
-first. The owner put the code after #210; the webhook kind reuses #210's HTTP
-delivery.
+SPEC text as recorded. The owner put the code after #210 (D-88), which was merged
+on 2026-12-19; the webhook kind reuses its HTTP delivery.
 
 ## 1. What was asked
 
@@ -221,7 +220,8 @@ them in this body:
   for stream and outbox events, and `null` for snapshots. With `at` it gives
   the total order that the tables need (section 11). A snapshot's `at` is the
   time the entity was read.
-- `data` holds the exported fields of the entity, named as in section 11.
+- `data` holds the exported fields of the entity under their model names, in
+  camelCase. The columns of section 11 are the same names in snake case.
 
 **Masking.** `data` uses the textual forms that the plugin already shows:
 
@@ -680,12 +680,9 @@ Rejected: section 13.
 
 ## 15. Work plan, once adopted
 
-The code starts after #210 is merged.
-
 1. **test-author:** matrix rows and red tests, against a PostgreSQL the test
-   starts and a loopback webhook receiver. Whether that PostgreSQL is embedded
-   binaries or a Testcontainers container is a PoC point, since the Windows CI
-   agent has no Docker. The tests cover:
+   starts from embedded binaries (no Docker, so the Windows CI agent runs them
+   too) and a loopback webhook receiver. The tests cover:
    - restart through `JenkinsSessionRule`;
    - the `Store` method table and the model field table, by reflection;
    - the crash window, by failing the outbox append;

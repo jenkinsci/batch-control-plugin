@@ -13,14 +13,17 @@
 
 ---
 
-## 2026-12-19 — D-89: record export to an external receiver (design only)
+## 2026-12-19 — D-89 implementation started (record export, both kinds)
+- Owner request (after the design): build it, test it with Docker in many scenarios, and write a guide that makes it easy to use.
+- Frozen names for every agent: scratchpad `export-contract.md` (packages `ops.export` and `store.ExportingStore`, form and JCasC fields, the four web methods, `RecordExporter`/`ExportStatus`, the DDL path `ops/sql/postgresql/V1__tables.sql`, timing properties). Matrix rows `T-14-01..`, notes from 408.
+- Order, one writing agent at a time: release-manager (pom: optional `postgresql-api`, embedded PostgreSQL for tests) → test-author (red) → core-dev → ui-dev → gate → e2e-tester (`compose.export.yml`, PostgreSQL with TLS and a webhook receiver) → security-reviewer and spec-guardian → release-manager (USER-GUIDE, LIMITATIONS).
+- Deferred request: ARCHITECTURE §5 (storage) should list `export/outbox/` and `export/targets/` (human-only file).
+
+## 2026-12-19 — D-89: record export to an external store (design only)
 - Asked by the owner: keep a copy of the records in a database, "a kind of CDC". Designed with the owner over four AskUserQuestion rounds and two follow-ups: `docs/DESIGN-RECORD-EXPORT.md`.
 - Recorded: D-89 in DECISIONS, nine acceptance criteria under SPEC item 14. Path ownership: the DDL resources `ops/sql/` to core-dev.
 - Two kinds of target: a PostgreSQL database that Jenkins writes directly (as Pipeline Maven Integration does), into 13 fixed `bc_*` tables with a versioned DDL, as Spring Batch fixes its job repository tables; and a signed webhook. A first version with an official receiving server was dropped the same day.
-- Nothing delegated yet. The code starts after #210 is merged (the webhook kind reuses its HTTP delivery); D-89 assumes #210 records D-88 first.
-- Waiting on the human: the merge of #210 (merge hold since 2026-12-18).
-
----
+- The code waited for #210 (D-88), whose HTTP delivery the webhook kind reuses. #210 was merged on 2026-12-19, so D-88 precedes D-89 in DECISIONS.
 
 ## 2026-12-19 — CI flakes: T-13-84's unsettled form (note 407) and def07's core page error
 - Seen on fork PR #72 (head 0d0a05f8); a rerun of the same commit was green. Neither failure touches the payload change.
