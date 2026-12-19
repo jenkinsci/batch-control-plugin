@@ -15,9 +15,9 @@
 
 ## 2026-12-19 — D-89: record export to an external receiver (design only)
 - Asked by the owner: keep a copy of the records in a database, "a kind of CDC". Designed with the owner over four AskUserQuestion rounds and two follow-ups: `docs/DESIGN-RECORD-EXPORT.md`.
-- Recorded: D-89 in DECISIONS, seven acceptance criteria under SPEC item 14. Path ownership: `receiver/**` to core-dev, `receiver/src/test/**` to test-author.
-- Fixed receiving tables (13 `bc_*` tables, a versioned PostgreSQL DDL, an official receiver in `receiver/`), as Spring Batch fixes its job repository tables.
-- Nothing delegated yet. The code reuses #210's HTTP delivery and starts after #210 is merged; D-89 assumes #210 records D-88 first.
+- Recorded: D-89 in DECISIONS, nine acceptance criteria under SPEC item 14. Path ownership: the DDL resources `ops/sql/` to core-dev.
+- Two kinds of target: a PostgreSQL database that Jenkins writes directly (as Pipeline Maven Integration does), into 13 fixed `bc_*` tables with a versioned DDL, as Spring Batch fixes its job repository tables; and a signed webhook. A first version with an official receiving server was dropped the same day.
+- Nothing delegated yet. The code starts after #210 is merged (the webhook kind reuses its HTTP delivery); D-89 assumes #210 records D-88 first.
 - Waiting on the human: the merge of #210 (merge hold since 2026-12-18).
 
 ---

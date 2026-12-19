@@ -2,8 +2,9 @@
 
 Status: **adopted as D-89 (2026-12-19).** It is drafted from the owner's
 answers of 2026-12-18 and 2026-12-19 (section 3). Section 14 is the decision and
-SPEC text as recorded. The decision number D-89 assumes that #210
-records D-88 first. Code waits for #210, because it reuses #210's HTTP delivery.
+SPEC text as recorded. The decision number D-89 assumes that #210 records D-88
+first. The owner put the code after #210; the webhook kind reuses #210's HTTP
+delivery.
 
 ## 1. What was asked
 
@@ -31,7 +32,7 @@ that names `FileStore`.
 values is an approval, a rejection, an expiry or an execution. Those facts live
 only in the request file (`status`, `decidedBy`, `decidedAt`,
 `approverChanges`). A copy of the two JSONL streams alone would not say who
-approved what.
+approved what. That is why request changes are exported as their own category.
 
 **What already leaves Jenkins:**
 
@@ -44,35 +45,44 @@ approved what.
 `$JENKINS_HOME`. SPEC item 14 names external integration (a REST API, Audit
 Log events) on the roadmap, but not this.
 
+**Prior art in Jenkins plugins:**
+
+- Pipeline Maven Integration writes to a database directly. It owns its tables
+  and their migrations, and takes the driver from a separate plugin (MySQL or
+  PostgreSQL). This design follows it.
+- The Notification and Statistics Gatherer plugins post JSON to a URL and leave
+  the receiving side to the user. The webhook kind below is that pattern.
+- No plugin was found that ships its own receiving server.
+
 ## 3. The decisions that shape it
 
-The owner's answers (AskUserQuestion, four rounds, and three follow-ups):
+The owner's answers (AskUserQuestion, four rounds, and follow-ups):
 
 | Question | Answer |
 |---|---|
 | Purpose | An external audit copy that an administrator cannot rewrite by editing files, and retention longer than Jenkins keeps. Not analytics, not multi-controller aggregation. |
 | Data | All four categories can be exported: run records, change records, request state changes, and the other entities. Each target chooses which ones it receives. |
-| Sink | A webhook first. A JDBC target is not part of this proposal. |
-| Loss | None. Delivery is at-least-once and receivers deduplicate. |
+| Sink | **A PostgreSQL database, written by Jenkins directly** (changed on 2026-12-19 from "a webhook first", after the owner asked how the receiver would be provided). A generic webhook stays as a second kind of target for other sinks. |
+| Loss | None. Delivery is at-least-once, and the tables ignore duplicates. |
 | Capture point | The `Store` boundary, not service-layer events. |
 | Event shape | The entity after the change, plus the status transition (for example `PENDING→APPROVED`). |
 | First connection | Everything still retained is sent, and an administrator can resend a period later. |
-| Start point of a new target | Added after the owner asked whether past records can be left out, and confirmed on 2026-12-19. Chosen when the target is created: everything retained (the default), from a month, or from now. Open entities are always sent (section 9). |
-| Retention deletes | Not exported. The existing `RETENTION` change record tells the receiver. |
-| Relation to D-88 | A separate "record export" target. Only the HTTP code is shared. |
-| Receiver down, retention due | Retention waits for unsent records and Manage Jenkins shows a warning. |
+| Start point of a new target | Chosen when the target is created: everything retained (the default), from a month, or from now. Open entities are always sent (section 9). |
+| Retention deletes | Not exported. The existing `RETENTION` change record says which month went. |
+| Relation to D-88 | A separate "record export" target. The webhook kind shares only the HTTP code. |
+| Target down, retention due | Retention waits for unsent records and Manage Jenkins shows a warning. |
 | Config diffs | Chosen per target, off by default. |
-| Order of work | This design and the decision proposal now; code after #210 is merged. |
-| Signing secret | Required. |
+| Order of work | This design and the decision now; code after #210 is merged. |
+| Signing secret (webhook) | Required. |
 | A category added to an existing target | Sent from then on. Resend fills the past. |
-| A receiver gone for good | No "skip to now" action. Removing the target releases its retention hold. |
-| URL scheme | `https` only. `http` is accepted only for a loopback address. |
+| A target gone for good | No "skip to now" action. Removing the target releases its retention hold. |
+| Transport | Encrypted only: `https` for a webhook (round 4), and the same rule as TLS for a database. Plain text only to a loopback address. |
 | Recording a resend | `CONFIG_CHANGE`, naming the target and the month. |
 | Order across streams | Exact within a stream, best effort across streams (merged by `at`). |
 | A lost cursor | Sends again from the oldest retained month, never applies the start point again, and warns. |
 | A reused position | The `eventId` includes a hash of the line, so a different line is never taken for a duplicate. |
 | Retry now | An administrator can send a failing target's pending batch without waiting for the backoff. |
-| Receiving tables | Fixed by the plugin project, as Spring Batch fixes its job repository tables: a versioned DDL, the rules from events to rows, and an official receiver (section 11). PostgreSQL first. |
+| Tables | Fixed by the plugin, as Spring Batch fixes its job repository tables: a versioned DDL and the rules that turn events into rows (section 11). PostgreSQL first. |
 
 **Fixed without asking:**
 
@@ -82,32 +92,37 @@ The owner's answers (AskUserQuestion, four rounds, and three follow-ups):
   `*.values.xml` and configuration snapshots are never exported.
 - Only `Overall/Administer` configures targets.
 - With no target, nothing is written and nothing is sent.
-- Every request carries the Jenkins instance id.
+- Every event carries the Jenkins instance id.
 
 ## 4. Model
 
 ```
- Store write ──▶ runs/*.jsonl ────────┐
-             ──▶ changes/*.jsonl ─────┼──▶ per-target sender ──POST (signed)──▶ receiver ──▶ DB
-             ──▶ export/outbox/*.jsonl┘    (one cursor per stream;              (commits, then 2xx)
-                  (entities only)          advances only on 2xx)
+ Store write ──▶ runs/*.jsonl ────────┐                      ┌─ database target ──SQL (TLS)──▶ PostgreSQL bc_* tables
+             ──▶ changes/*.jsonl ─────┼──▶ per-target writer ─┤   (one transaction per batch)
+             ──▶ export/outbox/*.jsonl┘   (one cursor per     └─ webhook target ──POST (signed, https)──▶ user's receiver
+                  (entities only)          stream; advances
+                                           only on success)
 ```
 
 - **Streams.** There are three:
   - `runs` and `changes` are the existing JSONL files.
   - `entities` is a new outbox journal, `export/outbox/YYYY-MM.jsonl`, written
     only while at least one target exists.
+- **Target kinds.** A database target applies each batch to the tables of
+  section 11 in one transaction. A webhook target posts the batch as JSON
+  (section 6). Everything else in this design is the same for both.
 - **Cursor.** Each target keeps one cursor per stream: the month and the byte
   offset of the next unread line. It is stored in
   `export/targets/<encoded name>.xml`, atomically, after each acknowledged
   batch, with the hash of the last acknowledged line of each stream. A crash
-  after the acknowledgement but before the write resends that batch, and the
-  receiver drops the duplicates. A lost or mismatched cursor is section 9.
-- **Stable positions.** A line never moves. The files are append-only, and only whole
-  months are ever deleted, so `(stream, month, offset)` names a line for good.
-  A position is reused only when a file is replaced from outside, for example
-  by restoring a backup of `$JENKINS_HOME`. The hash in the `eventId` (section
-  6) keeps a different line at a reused position from passing for a duplicate.
+  after the acknowledgement but before the write sends that batch again, and
+  the duplicates are ignored. A lost or mismatched cursor is section 9.
+- **Stable positions.** A line never moves. The files are append-only, and only
+  whole months are ever deleted, so `(stream, month, offset)` names a line for
+  good. A position is reused only when a file is replaced from outside, for
+  example by restoring a backup of `$JENKINS_HOME`. The hash in the `eventId`
+  (section 6) keeps a different line at a reused position from passing for a
+  duplicate.
 
 ## 5. Capture at the `Store` boundary
 
@@ -118,7 +133,7 @@ activation schema marker, case-matching helpers, reads). A test lists the
 methods of `Store` by reflection and fails on one that is not in the table, so a
 new write method cannot bypass export.
 
-**Append-only streams** need nothing on the write path. The sender reads the
+**Append-only streams** need nothing on the write path. The writer reads the
 files, and only lines that end with a line break count as complete.
 
 **Entities.** After the delegate's save has returned, so the file is already in
@@ -162,7 +177,9 @@ Deletions by retention are not exported (section 10).
 
 ## 6. Events
 
-**Request body:**
+Both kinds of target use the same events. A database target stores each one in
+`bc_event.payload` and applies it to the other tables. A webhook target posts
+them in this body:
 
 ```json
 {
@@ -190,7 +207,7 @@ Deletions by retention are not exported (section 10).
     different line at a reused position gets another.
   - `snapshot/<entity>/<key>/<hash>` for snapshot events (section 9).
 
-  A receiver keys on `(source.instanceId, eventId)`.
+  Duplicates are recognised by `(source.instanceId, eventId)`.
 - `category` is what a target selects: `RUN`, `CHANGE`, `REQUEST` (run, grant
   and activation requests) or `ENTITY` (grants, activation states, incidents).
 - `op` is one of:
@@ -204,6 +221,7 @@ Deletions by retention are not exported (section 10).
   for stream and outbox events, and `null` for snapshots. With `at` it gives
   the total order that the tables need (section 11). A snapshot's `at` is the
   time the entity was read.
+- `data` holds the exported fields of the entity, named as in section 11.
 
 **Masking.** `data` uses the textual forms that the plugin already shows:
 
@@ -225,50 +243,65 @@ Nothing else in an event can grow that large.
 
 ## 7. Delivery
 
+**For every target:**
+
 - **Thread.** Each target has one thread, separate from the D-88 channel
   threads. It reads the three streams from their cursors and merges them by
   `at`. Order within a stream is exact. Order across streams is best effort,
   and LIMITATIONS says so. An exact global order would need one sequence
   number across all writes.
-- **Batch.** At most 100 events or a 1 MiB body.
-- **HTTP.** D-88's poster is reused:
-  - the Jenkins proxy, no redirects, the same timeouts;
-  - `X-Batch-Control-Event: export`, `X-Batch-Control-Delivery: <uuid>`;
-  - `X-Batch-Control-Timestamp` and `X-Batch-Control-Signature: sha256=<HMAC-SHA256(secret, timestamp + "." + body)>`.
-- **Acknowledgement.** Any 2xx means that every event in the batch is stored.
-  The cursors move past the batch and are saved.
-- **Retry.** Anything else (connection error, timeout, 3xx, 4xx, 5xx) sends the
-  same batch again after a backoff of 2 s, 10 s, 1 min, then every 5 min,
-  without limit. A 429 honours `Retry-After`, up to that cap. Retry now
-  (section 8) cuts the wait short.
-  - Unlike D-88 (R3), a retry may deliver a batch twice. That is the
-    at-least-once contract.
+- **Batch.** At most 100 events, or a 1 MiB body for a webhook.
+- **Acknowledgement.** A batch counts as delivered only when the target
+  confirms it (below). The cursors then move past the batch and are saved.
+- **Retry.** Any other outcome sends the same batch again after a backoff of
+  2 s, 10 s, 1 min, then every 5 min, without limit. Retry now (section 8) cuts
+  the wait short. Unlike D-88 (R3), a retry may deliver a batch twice. That is
+  the at-least-once contract, and duplicates are ignored.
 - **Warning.** Manage Jenkins warns, naming the target, when:
   - three batches in a row have failed;
   - the oldest unsent event is older than one hour;
-  - retention is held for the target (section 10).
+  - retention is held for the target (section 10);
+  - the target lost its position (section 9).
 - **Shutdown and start.** The thread stops, and the cursors reflect the last
   acknowledgement. Sending resumes at startup.
-- **Isolation.** The sender reads files without taking store locks, as the
-  History readers do. A dead receiver costs the store and the queue gate
+- **Isolation.** The writer reads files without taking store locks, as the
+  History readers do. A target that is down costs the store and the queue gate
   nothing.
+
+**A database target:**
+
+- One connection per target, opened by the target's thread and opened again
+  after a failure. Connect timeout 10 s; statement timeout 30 s.
+- A batch is one transaction that applies the mapping rules of section 11. The
+  commit is the acknowledgement. Any error rolls the transaction back.
+- Only prepared statements are used. Table and schema names are fixed or
+  validated identifiers (section 8); no event value is ever part of SQL text.
+- At connect, the writer checks `bc_schema_version`. Missing tables are created
+  and older ones migrated, when the role may do so (section 11). A version newer
+  than the plugin knows stops the target with a status naming both versions.
+
+**A webhook target:**
+
+- D-88's poster is reused: the Jenkins proxy, no redirects, the same timeouts.
+- Headers: `X-Batch-Control-Event: export`, `X-Batch-Control-Delivery: <uuid>`,
+  `X-Batch-Control-Timestamp`, and
+  `X-Batch-Control-Signature: sha256=<HMAC-SHA256(secret, timestamp + "." + body)>`.
+- Any 2xx is the acknowledgement: the receiver promises that every event in the
+  batch is stored. A 429 honours `Retry-After`, up to the backoff cap.
+- What the receiver does with the events is up to it. A receiver that wants the
+  same tables applies the rules of section 11.
 
 ## 8. Configuration
 
 **Location:** an entry, "Record export", in the "Incidents and retention" group
 of the Batch Control configuration, apart from the notification channels. The
 configuration keeps its five groups (#18, owner decision 2026-10-15). Targets
-are a list of blocks, one per target, like the D-88 channels.
+are a list of blocks, one per target, like the D-88 channels. "Add target"
+offers the two kinds.
 
-**A target has:**
+**Every target has:**
 
 - **Name:** unique, ASCII. It names the cursor file.
-- **URL:** a Secret text credential, as in D-88. It must be `https`; `http` is
-  accepted only for a loopback address. The events carry requesters, approvers
-  and parameters, so they are not sent in the clear.
-- **Signing secret:** a Secret text credential, **required**, unlike D-88. The
-  copy is only an audit record if the receiver can tell that a request came from
-  this Jenkins.
 - **Categories:** runs, changes, requests, other entities. All are on by
   default.
 - **Include diffs and console tails:** off by default.
@@ -276,8 +309,29 @@ are a list of blocks, one per target, like the D-88 channels.
   It is set only when the target is created (section 9).
 - **Enabled:** a paused target keeps its cursor and keeps holding retention.
 
-**Permissions.** `Overall/Administer` adds, changes, removes and resends. A
-`BatchControl/Manage` holder sees the list read-only, as in D-88.
+**A database target also has:**
+
+- **Host, port and database.** The plugin builds the JDBC URL itself. There is
+  no free-form URL and no extra driver properties, because some PostgreSQL
+  driver properties load classes or write files.
+- **Schema:** default `batch_control`, a lower-case identifier.
+- **TLS mode:** `verify-full` (default), `verify-ca` or `require`. A connection
+  without TLS is accepted only to a loopback address.
+- **Credential:** a Username with password credential.
+- The kind is offered only while the PostgreSQL API plugin, which carries the
+  driver, is installed. It is an optional dependency, as in Pipeline Maven
+  Integration.
+
+**A webhook target also has:**
+
+- **URL:** a Secret text credential, as in D-88. It must be `https`; `http` is
+  accepted only for a loopback address.
+- **Signing secret:** a Secret text credential, **required**, unlike D-88. The
+  copy is only an audit record if the receiver can tell that a request came from
+  this Jenkins.
+
+**Permissions.** `Overall/Administer` adds, changes, removes, tests, retries and
+resends. A `BatchControl/Manage` holder sees the list read-only, as in D-88.
 
 **Status.** A saved target's block starts with one status line:
 
@@ -285,20 +339,22 @@ are a list of blocks, one per target, like the D-88 channels.
 - **Sending past records:** a backfill or resend in progress, with the month
   reached and the snapshot count.
 - **Not delivered:** since when, how many batches in a row, the last failure
-  (an HTTP status or a fixed failure kind), the age of the oldest unsent event,
-  and the months it holds from retention.
+  (an HTTP status, an SQL state, or a fixed failure kind), the age of the
+  oldest unsent event, and the months it holds from retention.
 - **Paused:** with the months it holds, if any.
 
 A new block says that nothing is sent until the configuration is saved. The
-status never shows the URL or a secret. Below "Retention period", a line names
-the months retention keeps and the targets that hold them.
+status never shows a password, a URL or a secret. Below "Retention period", a
+line names the months retention keeps and the targets that hold them.
 
 **Actions in a target's block** (all POST, `Overall/Administer`, crumb):
 
-- **Send test batch:** signs and sends a batch with no events, with
-  `X-Batch-Control-Event: export-test`, using the credentials chosen in the
-  block, saved or not. It shows only the HTTP status or a fixed failure kind, as
-  D-88's test button does. The official receiver answers 2xx and stores nothing.
+- **Test connection** (database): connects with the values in the block, saved
+  or not, and reports the TLS mode, the table version and whether the role may
+  write. It writes nothing.
+- **Send test batch** (webhook): signs and sends a batch with no events, with
+  `X-Batch-Control-Event: export-test`. It shows only the HTTP status or a fixed
+  failure kind, as D-88's test button does.
 - **Retry now:** shown while the target is not delivering. It sends the
   pending batch at once instead of waiting for the backoff. It changes nothing
   else and is not recorded.
@@ -314,7 +370,8 @@ target writes `CONFIG_CHANGE` (D-52) with field names only.
 
 **Changing an existing target:**
 
-- Changing the URL, the secret or the categories keeps the cursors.
+- Changing the connection, the URL, a credential or the categories keeps the
+  cursors.
 - A newly selected category starts at the target's current position. Resend
   fills the past.
 
@@ -330,7 +387,7 @@ target writes `CONFIG_CHANGE` (D-52) with field names only.
 
 - **Open entities are always sent.** Open means a pending request, a grant that
   has not ended, any activation state, or an open incident. Without them the
-  receiver would not know about a pending request or an active grant until it
+  target would not know about a pending request or an active grant until it
   next changed. "Last activity" is the time retention already uses: a request's
   last activity, a grant's end.
 - **Entities:** the snapshot pass sends a `SNAPSHOT` event for each entity in
@@ -359,7 +416,7 @@ start point (for example "from now") could then skip records it has not sent.
 2. Manage Jenkins warns, naming the target and the month it sends from again,
    and the plugin logs it. No change record is written, since no one changed
    the configuration.
-3. The receiver drops what it already has.
+3. Events the target already has are ignored.
 
 A cursor that no longer matches its file is handled the same way, for that
 stream only, from the beginning of the cursor's month: the file is shorter than
@@ -374,7 +431,7 @@ the offset, or the line before the offset has another hash. That happens when
 3. It is recorded as a `CONFIG_CHANGE` naming the target and M. No new
    `ChangeType` is added.
 
-The receiver drops what it already has.
+Events the target already has are ignored.
 
 ## 10. Retention
 
@@ -389,29 +446,29 @@ The receiver drops what it already has.
   they are older than the retention period.
 - **Releasing a hold.** Removing a target releases its hold at the next
   retention run. Pausing it does not.
-- **What the receiver sees.** Deletes by retention are not exported. The
+- **What the target sees.** Deletes by retention are not exported. The
   `RETENTION` change record (a `CHANGE` event) names the month that went.
-- **Disk.** Growth is bounded by how long the receiver stays down, and the
+- **Disk.** Growth is bounded by how long the target stays down, and the
   warning is the control. There is no "skip to now" action: an administrator who
   accepts a gap removes the target, and reconnects later as a new target with a
   backfill.
 
-## 11. The tables and the official receiver
+## 11. The tables
 
 The tables are part of the contract, as Spring Batch fixes the tables of its job
-repository. The plugin project ships the DDL, the rules that turn events into
-rows, and a receiver that applies them. Other receivers (a Logstash or Vector
-HTTP input, a cloud function) still work as long as 2xx means "stored", but the
-tables below mean the same thing wherever they exist.
+repository. A database target writes them. A webhook receiver that wants the
+same tables applies the same rules.
 
 **What is fixed:**
 
-- **DDL.** PostgreSQL first, in `receiver/sql/schema-postgresql.sql`. Another
-  database gets its own script later, with the same tables and columns.
+- **DDL.** PostgreSQL first. The plugin carries the scripts (core-dev's
+  `ops/sql/` resources) and applies them; USER-GUIDE prints them for a database
+  administrator who creates the tables by hand. Another database gets its own
+  scripts later, with the same tables and columns.
 - **Version.** `bc_schema_version` holds the table version, starting at 1. Each
   change ships a migration script. Within event `schema` 1 a change only adds
-  (a table, or a nullable column). The receiver refuses to start against a
-  version it does not know.
+  (a table, or a nullable column). A writer never uses tables of a version it
+  does not know, and never migrates down.
 - **Names.** Every table starts with `bc_`, and every column is the snake-case
   name of the exported field. Every table has `instance_id`, so one database
   can hold several controllers.
@@ -420,7 +477,7 @@ tables below mean the same thing wherever they exist.
 
 | Table | Kind | One row per | Key |
 |---|---|---|---|
-| `bc_event` | raw, insert only | event received | `(instance_id, event_id)` |
+| `bc_event` | raw, insert only | event written | `(instance_id, event_id)` |
 | `bc_source` | current | controller | `instance_id` |
 | `bc_run` | history | run record | `(instance_id, run_id)` |
 | `bc_change` | history | change record | `(instance_id, change_id)` |
@@ -438,10 +495,10 @@ tables below mean the same thing wherever they exist.
 
 | Table | Columns |
 |---|---|
-| `bc_event` | `event_id`, `stream`, `stream_month`, `stream_offset`, `category`, `entity`, `entity_key`, `op`, `transition_from`, `transition_to`, `recovered`, `at`, `payload jsonb`, `received_at` |
+| `bc_event` | `event_id`, `stream`, `stream_month`, `stream_offset`, `category`, `entity`, `entity_key`, `op`, `transition_from`, `transition_to`, `recovered`, `at`, `payload jsonb`, `written_at` |
 | `bc_source` | `root_url`, `first_seen_at`, `last_seen_at` |
 | `bc_run` | `run_id`, `job_full_name`, `build_number`, `cause_type`, `result`, `started_at`, `duration_ms`, `started_by`, `parameters jsonb`, `aborted_by`, `run_request_id`, `appended_at`, `event_id` |
-| `bc_change` | `change_id`, `change_type`, `target`, `changed_by`, `at`, `grant_id`, `detail`, `has_diff`, `diff` (only if the target sends diffs), `diff_truncated`, `event_id` |
+| `bc_change` | `change_id`, `change_type`, `target`, `changed_by`, `at`, `grant_id`, `detail`, `has_diff`, `diff` (only if the target includes diffs), `diff_truncated`, `event_id` |
 | `bc_request_transition` | `event_id`, `request_kind` (`RUN`, `GRANT`, `ACTIVATION`), `request_id`, `from_status`, `to_status`, `actor`, `at`, `recovered` |
 | `bc_incident_transition` | `incident_id`, `status`, `actor`, `at`, `comment` |
 | `bc_run_request` | `id`, `job_full_name`, `requester`, `reason`, `parameters jsonb`, `approvers text[]`, `status`, `created_at`, `decided_by`, `decided_at`, `decision_comment`, `self_approved`, `approver_changes jsonb`, `incident_id`, `queued_at`, `executed_run_id`, `executed_at`, `invalidation_reason` |
@@ -449,7 +506,7 @@ tables below mean the same thing wherever they exist.
 | `bc_activation_request` | `id`, `job_full_name`, `action`, `requester`, `reason`, `approvers text[]`, `status`, `created_at`, `decided_by`, `decided_at`, `decision_comment`, `self_approved`, `approver_changes jsonb` |
 | `bc_grant` | `id`, `grant_request_id`, `holder`, `scope_type`, `scope_full_name`, `item_kind`, `actions text[]`, `create_name_pattern`, `granted_at`, `expires_at`, `revoked_at`, `revoked_by`, `revoked_reason`, `created_items text[]`, `changed_items text[]` |
 | `bc_activation_state` | `job_full_name`, `activated`, `activated_by`, `activated_at`, `request_id`, `deactivated_by`, `deactivated_at`, `previous_key` |
-| `bc_incident` | `id`, `run_id`, `job_full_name`, `result`, `status`, `parameters jsonb`, `rerun_request_ids text[]`, `resolved_by_run_id`, `created_at`, `run_started_at`, `log_tail` (only if the target sends console tails) |
+| `bc_incident` | `id`, `run_id`, `job_full_name`, `result`, `status`, `parameters jsonb`, `rerun_request_ids text[]`, `resolved_by_run_id`, `created_at`, `run_started_at`, `log_tail` (only if the target includes console tails) |
 
 Every current table also has `last_event_id`, `last_event_at` and `deleted_at`.
 Times are `timestamptz`. Parameters are the masked text the plugin shows.
@@ -460,8 +517,8 @@ are not exported. The code keeps one table of every model field, as exported
 (with its column) or internal, and a test fails on a field in neither, as for
 the `Store` methods (section 5).
 
-**Mapping rules.** The receiver applies them in the same transaction as the
-`bc_event` insert:
+**Mapping rules.** They are applied in the same transaction as the `bc_event`
+insert:
 
 1. A duplicate `(instance_id, event_id)` changes nothing.
 2. `APPEND` inserts a `bc_run` or `bc_change` row.
@@ -478,41 +535,38 @@ the `Store` methods (section 5).
 5. Nothing is ever deleted. Retention in Jenkins shows up only as a `RETENTION`
    row in `bc_change`.
 
-Because of rule 3, replaying the same events, in any batch order and with
+Because of rule 3, writing the same events again, in any batch order and with
 duplicates, leaves the same rows.
 
-**Privileges.** The receiver's role has `INSERT` on `bc_event` and the history
-tables, and `INSERT` and `UPDATE` on the current tables. No role used by the
-receiver has `DELETE`. A reviewer who doubts a current row reads the `bc_event`
-rows behind it.
-
-**The official receiver** is a small Java program in this repository
-(`receiver/`), not part of the `.hpi`. For each request it:
-
-1. verifies the signature, and refuses a timestamp more than five minutes old;
-2. applies the batch in one transaction, by the mapping rules;
-3. answers 2xx only after the commit, and anything else otherwise, so Jenkins
-   retries.
-
-It checks `bc_schema_version` at startup. The e2e unit runs it against a
-PostgreSQL container, so what is shipped is what is tested.
-
-**Later: a JDBC target.** With the tables fixed, a JDBC target (section 13)
-would write the same tables from Jenkins directly, as Spring Batch's job
-repository does.
+**Privileges.** The role Jenkins writes with needs `INSERT` on `bc_event` and
+the history tables, and `INSERT` and `UPDATE` on the current tables. It never
+needs `DELETE`. Creating or migrating tables needs more; USER-GUIDE recommends
+that a database administrator does that with a separate owner role, so the
+writing role keeps only these rights. A reviewer who doubts a current row reads
+the `bc_event` rows behind it.
 
 ## 12. Points for the security review
 
-- **Credentials.** The URL and the signing secret are credentials. They are
-  never logged, recorded or shown (as in D-88).
+- **Credentials.** The database password, the webhook URL and the signing
+  secret are credentials. They are never logged, recorded or shown (as in
+  D-88).
 - **Who sees the data.** What a `ViewHistory` holder can see leaves Jenkins
   permissions entirely. Only `Overall/Administer` can set that up. Diffs and
   console tails, whose masking is best effort, are opt-in.
-- **SSRF.** The configuration is administrator-only, redirects are never
-  followed, and the Jenkins proxy is used, as in D-88.
-- **Transport.** Only `https` URLs are accepted, except for a loopback address,
-  and every request is signed.
-- **Resend** is a POST with `Overall/Administer` and a crumb.
+- **What the copy protects against.** Past rows cannot be changed through the
+  writing role, since it has no `UPDATE` on `bc_event` or the history tables and
+  no `DELETE` at all. A Jenkins administrator can read the credential, as with
+  any credential, and so could add rows; the copy does not protect against
+  that, and LIMITATIONS says so.
+- **SQL.** Prepared statements only. The schema name is a validated
+  identifier. No free-form JDBC URL or driver property.
+- **SSRF.** The configuration is administrator-only. A webhook follows no
+  redirects and uses the Jenkins proxy, as in D-88. A database connection goes
+  only to the configured host and port.
+- **Transport.** TLS for a database and `https` for a webhook, except to a
+  loopback address. Every webhook request is signed.
+- **Actions.** Test connection, Send test batch, Retry now and Resend are POST
+  with `Overall/Administer` and a crumb.
 - **Disk.** A retention hold can grow the disk. The warning names the target.
 - **Store behaviour is unchanged.** The decorator never makes a save fail, roll
   back or wait on the network. The only addition to an entity save is one forced
@@ -524,42 +578,50 @@ repository does.
   reads the store on every submission, so a database outage would either stop
   every batch or open the gate. Every `Store` method would have to be
   re-implemented with identical semantics.
-- **A JDBC target now.** Jenkins would hold database credentials, and each
-  database family needs a driver plugin. It is deferred: the same streams,
-  outbox and cursors, and the same tables, can feed a JDBC target later.
-- **Tables left to each receiver** (one raw event table as a mere example).
-  Every installation would answer "who approved this" with different SQL, and
-  nothing would test it. The owner chose fixed tables.
+- **An official receiving server** (the first version of this design, on
+  2026-12-19): a webhook received by a program the plugin project ships, which
+  writes the tables. No Jenkins plugin ships such a server, users would run,
+  update and secure one more program, and it needs a distribution channel the
+  update center does not offer. Writing the tables from Jenkins, as Pipeline
+  Maven Integration does, removes all three.
+- **A webhook only** (the owner's first answer, changed on 2026-12-19). It
+  leaves every user to write a receiver and their own tables.
+- **A free-form JDBC URL.** PostgreSQL driver properties can load classes or
+  write files. The plugin builds the URL from host, port, database and TLS mode.
+- **Tables left to each receiver.** Every installation would answer "who
+  approved this" with different SQL, and nothing would test it.
 - **The D-88 channels.** They are lossy on purpose (bounded queue, R3).
 - **A log shipper tailing the JSONL files** (no code). It would make the
   internal file format a public contract, and it misses request decisions.
 - **Service-layer domain events.** The names would be richer, but every new
   state path would have to remember to emit them. The `Store` boundary is
   enforced by a test.
-- **Transitions without the after-image.** A receiver could not rebuild state
+- **Transitions without the after-image.** A target could not rebuild state
   after a gap.
 - **Exporting retention deletes.** That contradicts the long-retention purpose.
 
 ## 14. Decision and SPEC text
 
-**D-89 | Records can be exported to an external receiver without loss (owner
-decision, 2026-12-19)** |
+**D-89 | Records can be exported without loss to a database whose tables the
+plugin fixes, or to a webhook (owner decision, 2026-12-19)** |
 
-- **Targets.** An administrator can add record export targets, separate from the
-  D-88 notification channels. Each target has:
-  - an `https` URL (`http` only for a loopback address) and a required signing
-    secret, both credentials;
-  - the categories it receives (run records, change records, request state
-    changes, other entities);
-  - whether diffs and console tails are included (off by default).
+- **Targets.** An administrator can add record export targets, separate from
+  the D-88 notification channels, of two kinds:
+  - a PostgreSQL database that Jenkins writes directly, over TLS (plain only to
+    a loopback address), with a Username with password credential;
+  - a webhook with an `https` URL (`http` only to a loopback address) and a
+    required signing secret, both credentials.
+
+  Each target has the categories it receives, whether diffs and console tails
+  are included (off by default), and a start point chosen when it is created.
 - **Capture.** Every store write is captured at the `Store` boundary:
   - append-only records through their own files;
   - entities through an outbox appended after each save, reconciled at startup.
-- **Delivery.** Events go out in signed batches. A batch counts as delivered only
-  on a 2xx, and it is retried without limit otherwise, so delivery is
-  at-least-once with stable event ids. An event id includes a hash of the
-  record, so a reused position never makes a new record pass for a duplicate.
-  An administrator can retry at once.
+- **Delivery.** A batch counts as delivered only when the database commits it or
+  the webhook answers 2xx, and it is retried without limit otherwise, so
+  delivery is at-least-once. An event id includes a hash of the record, so a
+  reused position never makes a new record pass for a duplicate. An
+  administrator can retry at once.
 - **Lost position.** A target whose cursor is lost or no longer matches its
   files sends again from the oldest retained month. It never skips.
 - **Backfill.** A new target receives everything retained by default. The
@@ -568,9 +630,8 @@ decision, 2026-12-19)** |
   later.
 - **Retention.** Retention does not delete what a target has not received yet,
   and does not export its own deletes.
-- **Tables.** The plugin project fixes the receiving tables: a versioned
-  PostgreSQL DDL, the rules that turn events into rows, and an official
-  receiver that applies them.
+- **Tables.** The plugin fixes the tables: a versioned PostgreSQL DDL and the
+  rules that turn events into rows.
 - **No change by default.** With no target, nothing changes.
 
 Rejected: section 13.
@@ -580,8 +641,8 @@ Rejected: section 13.
 - **Completeness:**
   - With a target configured, every run record and change record, and every
     change of a run, grant or activation request, grant, activation state or
-    incident, reaches the receiver as an event with a stable `eventId`. This
-    holds across restarts and receiver outages.
+    incident, reaches the target as an event with a stable `eventId`. This
+    holds across restarts and target outages.
   - Request decisions carry the status transition.
 - **Nothing when off:** with no target, no outbox is written and no connection
   is made.
@@ -590,8 +651,9 @@ Rejected: section 13.
   - With a later start point, it receives no record appended before that
     point, and still receives the current state of every open entity.
 - **Delivery:**
-  - A receiver that answers anything but 2xx gets the same events again.
-  - A receiver that is down never delays or fails a store write or a queue
+  - A batch the database does not commit, or the webhook does not answer with
+    2xx, is sent again.
+  - A target that is down never delays or fails a store write or a queue
     decision.
 - **Content:**
   - No exported event contains a typed parameter value, a configuration
@@ -603,62 +665,71 @@ Rejected: section 13.
 - **Administration:**
   - Only `Overall/Administer` adds, changes, removes, tests, retries or
     resends a target.
-  - A target without a signing secret, or with a URL that is neither `https`
-    nor `http` to a loopback address, is refused.
-  - The URL and secrets never appear in logs, records or screens.
+  - A database target without TLS to a host that is not a loopback address is
+    refused. A webhook target without a signing secret, or with a URL that is
+    neither `https` nor `http` to a loopback address, is refused.
+  - Passwords, URLs and secrets never appear in logs, records or screens.
 - **Lost position:**
   - A configured target whose cursor is missing or no longer matches its files
     sends again from the oldest retained month, skips nothing, holds retention
     meanwhile, and Manage Jenkins says so.
   - A different record at a position used before gets a different `eventId`.
-- **Tables:** the official receiver, given the same events again, in any batch
-  order and with duplicates, leaves the same rows in the tables of section 11.
+- **Tables:** a database target creates the tables of the shipped DDL when they
+  are missing and it may, refuses tables of a newer version, and, given the same
+  events again in any batch order and with duplicates, leaves the same rows.
 
 ## 15. Work plan, once adopted
 
 The code starts after #210 is merged.
 
-1. **test-author:** matrix rows and red tests. They use a loopback receiver and
-   cover:
+1. **test-author:** matrix rows and red tests, against a PostgreSQL the test
+   starts and a loopback webhook receiver. Whether that PostgreSQL is embedded
+   binaries or a Testcontainers container is a PoC point, since the Windows CI
+   agent has no Docker. The tests cover:
    - restart through `JenkinsSessionRule`;
-   - the `Store` method table by reflection;
+   - the `Store` method table and the model field table, by reflection;
    - the crash window, by failing the outbox append;
    - the retention hold;
    - masking, and the diff option;
-   - the three start points;
+   - the three start points, and a lost cursor;
+   - the mapping rules, by writing the same events twice in another order;
    - no target means no files;
-   - queue gate timing with a dead receiver.
+   - queue gate timing with a target that is down.
 2. **core-dev:**
    - `ExportingStore`, the outbox and reconciliation;
-   - the target model and JCasC;
-   - the sender on D-88's HTTP code;
+   - the target model (both kinds) and JCasC;
+   - the database writer, the DDL scripts and migrations;
+   - the webhook writer on D-88's HTTP code;
    - the retention hold and the monitor.
-3. **ui-dev:** the Record export entry and its blocks, the status line, the
-   Send test batch and Resend actions, the resend dialog, the remove
-   confirmation, the retention line, the two monitor messages, the read-only
-   table for `BatchControl/Manage`, and the help.
-4. **The receiver and the DDL** (`receiver/**`, a path with no owner yet:
-   `Request: CLAUDE.md` path table). The DDL, the migration rule, the official
-   receiver and its tests.
-5. **release-manager:** a USER-GUIDE section with the receiver and the tables,
-   and LIMITATIONS items (crash window, cross-stream order, best-effort diff
-   masking, disk growth while held, a lost cursor sending again from the
-   oldest retained month).
-6. **e2e-tester:** a new unit, `e2e/compose.export.yml`: Jenkins, the official
-   receiver and PostgreSQL. It checks the rows with SQL:
+3. **ui-dev:** the Record export entry and its blocks for both kinds, the status
+   line, the Test connection, Send test batch, Retry now and Resend actions, the
+   resend dialog, the remove confirmation, the retention line, the monitor
+   messages, the read-only table for `BatchControl/Manage`, and the help.
+4. **release-manager:** the optional dependency on the PostgreSQL API plugin;
+   a USER-GUIDE section with the DDL, the roles and the tables; LIMITATIONS
+   items (crash window, cross-stream order, best-effort diff masking, disk
+   growth while held, a lost cursor sending again from the oldest retained
+   month, what the copy does not protect against).
+5. **e2e-tester:** a new unit, `e2e/compose.export.yml`: Jenkins and PostgreSQL
+   with TLS, plus a small webhook receiver kept in `e2e/`. It checks the rows
+   with SQL:
    - an approval gives a `bc_request_transition` row with its actor;
-   - a receiver stopped and started again loses nothing and duplicates
+   - a database stopped and started again loses nothing and duplicates
      nothing;
-   - Jenkins killed while sending loses nothing;
-   - a wrong signing secret is refused and retried;
+   - Jenkins killed while writing loses nothing;
+   - a role without `UPDATE` is reported by Test connection;
+   - a wrong webhook signing secret is refused and retried;
    - each start point, and the diff option.
-7. **security-reviewer and spec-guardian.**
+6. **security-reviewer and spec-guardian.**
+
+Path ownership: the DDL scripts are resources under
+`src/main/resources/io/jenkins/plugins/batchcontrol/ops/sql/`, which the
+CLAUDE.md table gives to core-dev.
 
 ## 16. Open points
 
-None. The fourth round (section 3) settled the six points the first draft
-left open: the signing secret, a category added later, a "skip to now"
-action, the URL scheme, how a resend is recorded, and the order across
-streams. The start point of a new target (section 9) and fixed receiving
-tables (section 11), and the lost cursor, the hash in the event id and Retry
-now (sections 6, 8 and 9) were decided after it.
+None. The fourth round settled the signing secret, a category added later, a
+"skip to now" action, the URL scheme, how a resend is recorded, and the order
+across streams. The follow-ups settled the start point, the fixed tables, the
+lost cursor, the hash in the event id, Retry now, and, last, writing the
+database from Jenkins instead of shipping a receiver.
