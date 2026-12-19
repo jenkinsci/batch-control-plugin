@@ -510,7 +510,8 @@ public final class RecordExporter {
         }
         try (DirectoryStream<Path> s = Files.newDirectoryStream(dir, "*.jsonl")) {
             for (Path p : s) {
-                YearMonth m = ExportingStore.monthOfFile(p.getFileName().toString());
+                Path fileName = p.getFileName();
+                YearMonth m = fileName == null ? null : ExportingStore.monthOfFile(fileName.toString());
                 if (m != null && Files.isRegularFile(p)) {
                     files.put(m, p);
                 }
@@ -1095,7 +1096,8 @@ public final class RecordExporter {
             lastFailure = r.failure();
             List<Long> delays = retryDelaysMillis();
             long cap = delays.get(delays.size() - 1);
-            long delay = r.retryAfterMillis() != null ? Math.min(r.retryAfterMillis(), cap) : delays.get(Math.min(n - 1, delays.size() - 1));
+            Long retryAfter = r.retryAfterMillis();
+            long delay = retryAfter != null ? Math.min(retryAfter, cap) : delays.get(Math.min(n - 1, delays.size() - 1));
             nextAttemptNanos = System.nanoTime() + delay * 1_000_000L;
         }
 
@@ -1244,7 +1246,9 @@ public final class RecordExporter {
             }
             while (b.events.size() < size) {
                 String pick = null;
+                Deque<Item> from = null;
                 Item head = null;
+                Instant headAt = null;
                 boolean blocked = false;
                 for (Map.Entry<String, Deque<Item>> s : buffers.entrySet()) {
                     Item h = s.getValue().peekFirst();
@@ -1254,17 +1258,22 @@ public final class RecordExporter {
                         }
                         continue;
                     }
-                    if (h.at() == null) {
+                    Instant at = h.at();
+                    if (at == null) {
                         pick = s.getKey();
+                        from = s.getValue();
                         head = h;
+                        headAt = null;
                         break;
                     }
-                    if (head == null || h.at().isBefore(head.at())) {
+                    if (head == null || (headAt != null && at.isBefore(headAt))) {
                         pick = s.getKey();
+                        from = s.getValue();
                         head = h;
+                        headAt = at;
                     }
                 }
-                if (head == null || (blocked && head.at() != null)) {
+                if (head == null || from == null || (blocked && headAt != null)) {
                     break;
                 }
                 Map<String, Object> e = head.event();
@@ -1276,7 +1285,7 @@ public final class RecordExporter {
                     bytes += eventBytes;
                     b.events.add(e);
                 }
-                buffers.get(pick).pollFirst();
+                from.pollFirst();
                 b.advance.computeIfAbsent(pick, k -> new HashMap<>())
                         .put(head.line().month(), new ExportCursor.Pos(head.line().end(), head.hash()));
             }

@@ -390,20 +390,73 @@ final class DatabaseWriter implements BatchWriter {
         return out;
     }
 
+    // ------------------------------------------------------------------ statements
+    //
+    // The statements are built from the plugin's own identifiers only: the schema, checked against
+    // DatabaseExportTarget.SCHEMA and quoted, and the fixed table and column names of section 11
+    // (ExportFields and the Current tables), each checked again by identifier(). Every value is a
+    // bound parameter.
+
+    private static final java.util.regex.Pattern IDENTIFIER = java.util.regex.Pattern.compile("[a-z_][a-z0-9_]{0,62}");
+
+    /** One of the plugin's table or column names; anything else is refused. */
+    private static String identifier(String name) {
+        if (name == null || !IDENTIFIER.matcher(name).matches()) {
+            throw new IllegalStateException("Not a table or column name of the record export tables");
+        }
+        return name;
+    }
+
+    /** {@code "schema".table}. */
+    private static String qualified(String quotedSchema, String table) {
+        if (!quotedSchema.startsWith("\"") || !quotedSchema.endsWith("\"")
+                || !IDENTIFIER.matcher(quotedSchema.substring(1, quotedSchema.length() - 1)).matches()) {
+            throw new IllegalStateException("Not a quoted schema name");
+        }
+        return quotedSchema + "." + identifier(table);
+    }
+
+    private static String insertHistorySql(String s, String table, List<String> names) {
+        StringBuilder sql = new StringBuilder("INSERT INTO ").append(qualified(s, table)).append(" (instance_id");
+        StringBuilder values = new StringBuilder(" VALUES (?");
+        for (String n : names) {
+            sql.append(", ").append(identifier(n));
+            values.append(JSON_COLUMNS.contains(n) ? ", ?::jsonb" : ", ?");
+        }
+        return sql.append(')').append(values).append(") ON CONFLICT DO NOTHING").toString();
+    }
+
+    private static String upsertSql(String s, Current table, List<String> names) {
+        String name = identifier(table.table());
+        String key = identifier(table.key());
+        StringBuilder sql = new StringBuilder("INSERT INTO ").append(qualified(s, name)).append(" (instance_id, ").append(key);
+        StringBuilder values = new StringBuilder(" VALUES (?, ?");
+        StringBuilder update = new StringBuilder();
+        for (String n : names) {
+            String column = identifier(n);
+            sql.append(", ").append(column);
+            values.append(JSON_COLUMNS.contains(column) ? ", ?::jsonb" : ", ?");
+            update.append(column).append(" = ").append("previous_key".equals(column)
+                    ? "COALESCE(EXCLUDED.previous_key, " + name + ".previous_key)" : "EXCLUDED." + column).append(", ");
+        }
+        return sql.append(", last_event_id, last_event_at, deleted_at)").append(values).append(", ?, ?, NULL)")
+                .append(" ON CONFLICT (instance_id, ").append(key).append(") DO UPDATE SET ").append(update)
+                .append("last_event_id = EXCLUDED.last_event_id, last_event_at = EXCLUDED.last_event_at, deleted_at = NULL")
+                .append(String.format(java.util.Locale.ROOT, NEWER, name)).toString();
+    }
+
+    private static String renamedSql(String s, Current table) {
+        return "UPDATE " + qualified(s, table.table()) + " SET deleted_at = ? WHERE instance_id = ? AND job_full_name = ?"
+                + " AND deleted_at IS NULL";
+    }
+
     private void insertHistory(Connection c, String s, String table, Class<?> type, String instance, Map<String, Object> data,
                                Map<String, Object> e, Map<String, Object> extra) throws SQLException {
         Map<String, String> cols = columns(type);
         List<String> names = new ArrayList<>(cols.keySet());
         names.addAll(extra.keySet());
         names.add("event_id");
-        StringBuilder sql = new StringBuilder("INSERT INTO ").append(s).append('.').append(table).append(" (instance_id");
-        StringBuilder values = new StringBuilder(" VALUES (?");
-        for (String n : names) {
-            sql.append(", ").append(n);
-            values.append(JSON_COLUMNS.contains(n) ? ", ?::jsonb" : ", ?");
-        }
-        sql.append(')').append(values).append(") ON CONFLICT DO NOTHING");
-        try (PreparedStatement ps = c.prepareStatement(sql.toString())) {
+        try (PreparedStatement ps = c.prepareStatement(insertHistorySql(s, table, names))) {
             int i = 1;
             ps.setString(i++, instance);
             for (String n : names) {
@@ -434,21 +487,7 @@ final class DatabaseWriter implements BatchWriter {
         if (activation) {
             names.add("previous_key");
         }
-        String qualified = s + "." + table.table();
-        StringBuilder sql = new StringBuilder("INSERT INTO ").append(qualified).append(" (instance_id, ").append(table.key());
-        StringBuilder values = new StringBuilder(" VALUES (?, ?");
-        StringBuilder update = new StringBuilder();
-        for (String n : names) {
-            sql.append(", ").append(n);
-            values.append(JSON_COLUMNS.contains(n) ? ", ?::jsonb" : ", ?");
-            update.append(n).append(" = ").append("previous_key".equals(n)
-                    ? "COALESCE(EXCLUDED.previous_key, " + table.table() + ".previous_key)" : "EXCLUDED." + n).append(", ");
-        }
-        sql.append(", last_event_id, last_event_at, deleted_at)").append(values).append(", ?, ?, NULL)")
-                .append(" ON CONFLICT (instance_id, ").append(table.key()).append(") DO UPDATE SET ").append(update)
-                .append("last_event_id = EXCLUDED.last_event_id, last_event_at = EXCLUDED.last_event_at, deleted_at = NULL")
-                .append(String.format(java.util.Locale.ROOT, NEWER, table.table()));
-        try (PreparedStatement ps = c.prepareStatement(sql.toString())) {
+        try (PreparedStatement ps = c.prepareStatement(upsertSql(s, table, names))) {
             int i = 1;
             ps.setString(i++, instance);
             ps.setString(i++, text(e.get("key")));
@@ -461,8 +500,7 @@ final class DatabaseWriter implements BatchWriter {
         }
         if (previousKey instanceof String && !previousKey.equals(e.get("key"))) {
             // Rule 4: the old key of a rename or move keeps its row, marked deleted.
-            try (PreparedStatement ps = c.prepareStatement("UPDATE " + qualified + " SET deleted_at = ? WHERE instance_id = ?"
-                    + " AND job_full_name = ? AND deleted_at IS NULL")) {
+            try (PreparedStatement ps = c.prepareStatement(renamedSql(s, table))) {
                 ps.setObject(1, time(e.get("at")));
                 ps.setString(2, instance);
                 ps.setString(3, (String) previousKey);

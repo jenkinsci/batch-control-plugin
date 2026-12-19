@@ -134,6 +134,9 @@ final class ExportCursor {
     void write(Path exportDir) throws IOException {
         Path file = file(exportDir, target);
         Path dir = file.getParent();
+        if (dir == null) {
+            throw new IOException("A cursor file needs a directory");
+        }
         Files.createDirectories(dir);
         Path tmp = Files.createTempFile(dir, "cursor", ".tmp");
         boolean moved = false;

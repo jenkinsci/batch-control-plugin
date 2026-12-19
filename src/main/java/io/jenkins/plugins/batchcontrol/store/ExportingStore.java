@@ -654,7 +654,8 @@ public final class ExportingStore implements Store {
         TreeMap<YearMonth, Path> files = new TreeMap<>();
         try (DirectoryStream<Path> stream = Files.newDirectoryStream(dir, "*.jsonl")) {
             for (Path p : stream) {
-                YearMonth m = FileStore.monthOfFileName(p.getFileName().toString());
+                Path fileName = p.getFileName();
+                YearMonth m = fileName == null ? null : FileStore.monthOfFileName(fileName.toString());
                 if (m != null) {
                     files.put(m, p);
                 }
@@ -900,7 +901,7 @@ public final class ExportingStore implements Store {
     @Override
     public boolean deleteActivationState(String jobFullName) {
         State st = state();
-        Path file = st.capturing && jobFullName != null ? delegate.entityFile(ActivationState.class, jobFullName) : null;
+        Path file = st.capturing ? delegate.entityFile(ActivationState.class, jobFullName) : null;
         if (file == null) {
             return delegate.deleteActivationState(jobFullName);
         }

@@ -2393,7 +2393,11 @@ public final class FileStore implements Store {
 
     private void collectModified(List<Object> found, Path dir, Class<?> type, String what, Instant since) {
         for (Path file : listXmlFiles(dir, what)) {
-            String name = file.getFileName().toString();
+            Path fileName = file.getFileName();
+            if (fileName == null) {
+                continue;
+            }
+            String name = fileName.toString();
             if (endsWithIgnoreCase(name, VALUES_SUFFIX)) {
                 continue;
             }

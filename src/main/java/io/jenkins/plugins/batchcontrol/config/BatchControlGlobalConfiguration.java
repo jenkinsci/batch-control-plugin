@@ -103,7 +103,7 @@ public class BatchControlGlobalConfiguration extends GlobalConfiguration {
      * D-89: the target list the last save applied (the loaded one at startup). A name in the list
      * that is not here is new: the next save applies its start point (design section 9).
      */
-    private transient List<ExportTarget> appliedExportTargets = new ArrayList<>();
+    private transient volatile List<ExportTarget> appliedExportTargets = new ArrayList<>();
 
     /**
      * Set only on the throw-away copy {@link #configure} binds the form into. On a candidate

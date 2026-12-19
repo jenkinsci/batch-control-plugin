@@ -14,6 +14,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Locale;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -335,9 +336,10 @@ public abstract class ExportTarget extends AbstractDescribableImpl<ExportTarget>
                 values.addAll((JSONArray) raw);
             } else if (raw instanceof JSONObject) {
                 JSONObject o = (JSONObject) raw;
-                for (Object k : o.keySet()) {
-                    if (Boolean.TRUE.equals(o.get(k)) || "true".equals(String.valueOf(o.get(k)))) {
-                        values.add(k);
+                for (Object entry : o.entrySet()) {
+                    Map.Entry<?, ?> e = (Map.Entry<?, ?>) entry;
+                    if (Boolean.TRUE.equals(e.getValue()) || "true".equals(String.valueOf(e.getValue()))) {
+                        values.add(e.getKey());
                     }
                 }
             } else if (raw != null && !(raw instanceof net.sf.json.JSONNull)) {
