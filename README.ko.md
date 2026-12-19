@@ -42,6 +42,10 @@ CI 서버가 아니라 **배치 실행 관리 도구**로 운영되는 Jenkins �
 - **인시던트.** 실패하거나 불안정한 실행은(기본값이며, 설정에서 중단된 실행을 추가할 수
   있습니다) 콘솔 마지막 100줄과 함께 인시던트(오류 건)를 엽니다. 확인, 해결, 요청을 통한
   재실행으로 처리합니다.
+- **채팅·웹훅 알림.** 결재자가 Slack, Microsoft Teams(Workflows), Google Chat, 또는 서명된 JSON
+  웹훅을 받는 시스템으로 요청 소식을 받습니다. 메시지는 요청 화면으로 연결될 뿐이고 결정은
+  Jenkins에서 합니다. Jenkins 관리자가 채널을 추가할 때까지 꺼져 있습니다
+  ([설정](docs/USER-GUIDE.md#chat-and-webhook-notifications), 영문).
 - **기존 보안 설정과 맞물림.** Matrix Authorization Strategy와 Role-based Authorization
   Strategy의 Batch Control 변형을 통해 동작합니다. 이메일 알림(기본값은 꺼짐)을 지원하고,
   Configuration as Code로 설정할 수 있습니다.
@@ -86,8 +90,8 @@ CI 서버가 아니라 **배치 실행 관리 도구**로 운영되는 Jenkins �
 ## 요구 사항
 
 - **Jenkins 2.568.3 이상**, **Java 21 또는 25**.
-- **필수 플러그인:** `cloudbees-folder`, `ionicons-api`, `caffeine-api`. 설치할 때 자동으로
-  해결됩니다.
+- **필수 플러그인:** `cloudbees-folder`, `ionicons-api`, `caffeine-api`, `credentials`,
+  `plain-credentials`. 설치할 때 자동으로 해결됩니다.
 - **권한 매트릭스를 그려 주는 권한 전략**, 예를 들어 Matrix Authorization Strategy나 Role-based
   Authorization Strategy. "Logged-in users can do anything"에서는 Batch Control 권한을 할당할 수
   없습니다.

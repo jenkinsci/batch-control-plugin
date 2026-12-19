@@ -1,0 +1,23 @@
+<div>
+  The request events posted to this channel. Each subscribed event is posted once, however many
+  approvers or requesters it concerns. A new channel starts with every event except
+  <b>Change window ends soon</b>, a personal reminder to the holder of a permission window.
+  <ul>
+    <li><b>New request awaiting a decision</b>: a run or change request was created.</li>
+    <li><b>Request routed to new approvers</b>: the requester changed the approvers of a pending
+      request.</li>
+    <li><b>Request approved</b> and <b>Request rejected</b>: an approver decided. In a shared
+      channel this tells the other approvers that the request is already decided.</li>
+    <li><b>Pending request expires soon</b>: a pending request reaches its timeout soon.</li>
+    <li><b>Change window ends soon</b>: an active permission window closes soon.</li>
+    <li><b>Request cancelled</b>, <b>Request expired</b> and <b>Request invalidated</b>: the request
+      ended unused: it was withdrawn, it timed out, or its job was renamed or deleted.</li>
+  </ul>
+  With no box checked the channel receives nothing.
+  <p>
+    A channel left at the default (every box checked except <b>Change window ends soon</b>) keeps
+    following the default: when a later version of Batch Control adds an event to the default, the
+    channel receives it too. Any other choice is kept exactly as checked, and a new event is not
+    added to it.
+  </p>
+</div>

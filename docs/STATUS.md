@@ -13,6 +13,80 @@
 
 ---
 
+## 2026-12-18 — D-88 follow-up: UX items and code-review fixes (#207, PR #210)
+- Owner request: apply the D-88 UX notes, and run `/code-review high` on the branch. PR #210 stays unmerged until the owner says so.
+- Contract: UX-1..UX-9 (e2e-22 UX observations, spec-review m-2/m-3, ui-dev notes) and R1..R7 (10 review findings, 8 accepted). No SPEC change; e-mail wording unchanged.
+  - Not applied:
+    - a generic "active / wants events without recipients" hook on `BatchControlNotifier`: it changes the ARCHITECTURE extension point, so it is a proposal for the owner;
+    - one reused HttpClient: after R3 a POST lost on a stale pooled connection would not be retried.
+  - Not changed:
+    - the credentials dialog's Global default scope (credentials plugin);
+    - reason off by default (D-88 privacy);
+    - delete without confirmation (core).
+- Delegated:
+  - test-author ← T-13-101..126, T-E2E-89..92, note 400; red on 441cb947 (686c53ca).
+  - core-dev ← 1202e0b3:
+    - channel titles ("New request awaiting a decision", "Request routed to new approvers");
+    - the warning time in the plugin clock's zone;
+    - both positions named for a duplicate name;
+    - credential labels `<id> (<description>)` / `<id> (not found)` and not-found / not-Secret-text warnings;
+    - a default subscription stored as none;
+    - R1 a partial configSubmit keeps the channels;
+    - R2 queued deliveries follow the current settings;
+    - R3 retry only what was never sent;
+    - R4 JCasC gets the form's checks;
+    - R5 at most two retries;
+    - R6 shared descriptor code;
+    - R7 the canceller from the record.
+  - ui-dev ← 773821ab, 0f2909b2:
+    - channel titles on the forms and the table;
+    - duplicate marks and Escape on the add menu (`ui/channelList.js`);
+    - a no-wrap read-only table in a scroll box;
+    - `c:select` with Add;
+    - help.
+  - release-manager ← USER-GUIDE, LIMITATIONS 71 (new) plus 65 and 69, the shard comment (12d2b236), and the image alt texts.
+  - e2e-tester ← `r31-channels` updated and extended (sections K, M), three images retaken, e2e-23 (ff92a6e1, 7a9d1048, fcca34db).
+  - Main session: design doc §6, §8 (441cb947, 1c931e37).
+- Results:
+  - Local `mvn clean verify` on 31 channel, configuration, notification, mail and dependency classes: 158/0, SpotBugs 0.
+  - e2e `r31-channels`: 105/0 on 1202e0b3, 71/34 on dabfb1ca.
+  - The full suite and the e2e groups run on the fork's CI.
+- CI fixes on PR #210 (no assertion changed):
+  - T-13-72 (JDK 21, Linux and Windows): the fixture's 180 s stall cap ran out on a slow runner. The receiver now holds until the test releases it (f4dcbe7b, note 402).
+  - e2e `r31-channels` section D: a driver race with core's fade-out removal (9095dacc).
+  - T-13-84 (JDK 25, Linux): the guard save answered 400, and the reason was not logged. Not reproduced in about 55 local saves, including a JVM slowed about 5x. note 402's credential-list await could never fail; it is replaced by a check before each submit that the page matches its markup as served, and a refused save now names its reason (7c7271e4, note 403). The cause is still open; a recurrence will name it.
+  - Merged `main` (#203, #204): `STATUS.md` and `TEST-MATRIX.md` conflicted; both sides kept.
+  - Merged `main` again (#212-#215, 0f4f3a3a): STATUS, TEST-MATRIX and the e2e group files conflicted; both sides kept, main's first. main took matrix notes 386-388 and 395, so the D-88 notes 387-394 became 396-403. `r31-channels` is now the tenth e2e group (`shard.py check`: 83 units in 10 groups).
+  - T-07-04 (`RestartRecoveryTest`) failed once on JDK 21. It was a race of the restart tests with the deferred recovery (#200), not D-88; it passed on re-run, and #215 fixed it on main.
+- Not covered:
+  - real Slack, Teams and Google Chat (unchanged; a free Slack workspace would allow a Slack check);
+  - R4, R5 and R7 have no e2e red check (JUnit only).
+- Waiting, owner's view on:
+  - the new UX notes (e2e-23, ui-dev):
+    - a new credential not selected after Create;
+    - "Global" meaning the domain and then the scope;
+    - positions named on blocks without numbers;
+    - R2 drops only logged at INFO;
+    - the read-only table repeating the default titles;
+    - the Events column min-width ui-dev added beyond the contract;
+  - ARCHITECTURE §2 m-8;
+  - the notifier-hook proposal.
+- Open requests: none.
+
+## 2026-12-18 — D-88: chat and webhook notifications for approvers (#207)
+- Owner request: notify approvers in Slack and other channels when a request is created. Design `docs/DESIGN-CHAT-NOTIFICATIONS.md` (prior art: Slack, Office 365 Connector, Interactive CI, Telegram, Mattermost and Google Chat notifier plugins, borrowed as patterns, no dependency on them); D-88, five SPEC 13 criteria and the ARCHITECTURE §2 row approved by the owner as drafted. Stage 2 (Slack app, per-person delivery) and folder-level approvers are deferred.
+- Delegated:
+  - release-manager ← `credentials` and `plain-credentials` as required dependencies; README, README.ko, USER-GUIDE "Chat and webhook notifications", LIMITATIONS 59–70 (71 added in the follow-up); the `chat and webhook channels` test shard.
+  - test-author ← T-13-24..77 (red first), then T-13-78..100 for the review findings, T-E2E-82..88; notes 396–399.
+  - core-dev ← `ops.NotificationChannel` with Slack (Block Kit), Teams (Workflows, Adaptive Card 1.4), Google Chat (cardsV2) and a signed generic JSON webhook; per-channel bounded executors, no redirects, Jenkins proxy, retries with `Retry-After`, `ChannelFailureMonitor`; webhook URLs as Secret text credentials, configurable by Overall/Administer only.
+  - ui-dev ← the channel list in "Notifications and strategy", a read-only view for Manage-only users, the test button, the failure warning, help.
+  - spec-guardian (spec-review-d88: BLOCKED on duplicate names and a stale dependency fixture) and security-reviewer (security-41: 0 high, 1 medium, 3 low) → fixed: duplicate and blank names refused; user text in chat payloads has U+2060 in addresses, domains and e-mail addresses so it cannot become a link (SPEC criterion 4 kept as written); bidi controls removed; a warning for Global-scoped credentials; removed channels retired; literal test sample ids; Slack unfurl off; caps applied before escaping; `empty credential` failure kind.
+  - e2e-tester ← unit `r31-channels` (e2e-22), a ninth e2e group.
+- Results: local `mvn clean verify` on the channel, configuration, notification, mail and dependency classes green (206 tests before the main merge, 109 after it; SpotBugs 0). e2e `r31-channels` 66/0 on the branch, 11/37 on main a05f81ef. The full suite on JDK 21/25 and Windows and the e2e groups are left to the fork's CI.
+- Not covered: rendering and link behaviour on real Slack, Teams and Google Chat (security-41 S-41-10); the platforms' current menu labels in the USER-GUIDE.
+- Waiting: owner's view on the UX notes (event labels written for e-mail, `c:select` with an "Add" button, UTC time in the warning, the stored default subscription when a new event is added) and on ARCHITECTURE §2 still saying one executor (spec-review m-8).
+- Open requests: none.
+
 ## 2026-12-18 — Restart tests wait for the deferred recovery (note 395)
 - Found on PR #210's CI (run 50239050924, attempt 1, JDK 21 Linux): T-07-04 failed with "the recovered approval must be submitted normally ==> expected: <1> but was: <0>"; the re-run passed. Since #200 (811ab9ea) the restart recovery submits from a timer once startup completes, so a restarted session's `waitUntilNoActivity()` could return before it.
 - Delegated: test-author ← the sweep and the fix (branch `fix/restart-recovery-wait`, 04921ae0). Each restarted session now waits for the recovery's observable effect before its assertions:

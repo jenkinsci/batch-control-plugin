@@ -1,0 +1,34 @@
+<?jelly escape-by-default='true'?>
+<!-- D-88 (SPEC item 13): the configured chat and webhook channels whose last three deliveries
+     failed (ChannelFailureMonitor#getFailingChannels, in memory; a restart or the channel's next
+     successful delivery clears it). Each entry has getName(), getSinceText(), getLastFailure()
+     (an HTTP status such as "HTTP 404" or a fixed failure kind such as "credential not found"),
+     getFailedDeliveries() and getMessage(); none of them carries the webhook URL. The channel
+     name is administrator-entered text: escaped by default, never raw.
+     Hosting review 2026-10-02: no block starts with a p (a p adds padding on top of the alert).
+     The link goes to the Batch Control configuration page, where the channels are configured;
+     the monitor is shown to administrators only, who may change them there. -->
+<j:jelly xmlns:j="jelly:core" xmlns:l="/lib/layout">
+  <j:set var="controls">
+    <a class="jenkins-button" href="${rootURL}/manage/batch-control-configuration/">Review channels</a>
+  </j:set>
+  <l:adminMonitor severity="warning" controls="${controls}">
+    <div>
+      <strong>Batch Control:</strong> these chat and webhook channels failed their last deliveries,
+      so approvers may not hear about requests through them. Each stays listed until a message
+      to it is delivered again.
+    </div>
+    <ul>
+      <j:forEach var="c" items="${it.failingChannels}">
+        <li>
+          Channel <strong>${c.name}</strong>: not delivered since ${c.sinceText}
+          (${c.failedDeliveries} deliveries in a row). Last failure: ${c.lastFailure}.
+        </li>
+      </j:forEach>
+    </ul>
+    <div>
+      Check that the channel's credential still exists, is Secret text and holds the current
+      webhook URL, then use Send test message on the channel.
+    </div>
+  </l:adminMonitor>
+</j:jelly>
