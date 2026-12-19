@@ -1,0 +1,29 @@
+<?jelly escape-by-default='true'?>
+<!-- D-89 (docs/DESIGN-RECORD-EXPORT.md section 7 "Warning"): the record export targets that are
+     behind: three batches in a row failed, or the oldest unsent event is older than the limit
+     (ExportBehindMonitor#getTargets, each an ExportStatus). The words of each line come from
+     ui.ExportScreens (reached through the root action: j:invokeStatic cannot see plugin classes in a
+     real Jenkins): the time the failures began, how many batches in a row, the last failure (an HTTP
+     status, an SQL state or a fixed failure kind, never a URL or a secret) and the age of the oldest
+     unsent record. The target name is administrator-entered text: escaped by default, never raw.
+     As the D-88 channel warning: no block starts with a p, and the button goes to the Batch Control
+     configuration, where the targets are; the monitor is shown to administrators only. -->
+<j:jelly xmlns:j="jelly:core" xmlns:l="/lib/layout">
+  <j:set var="bcExport" value="${app.getExtensionList('io.jenkins.plugins.batchcontrol.action.BatchControlRootAction').get(0).exportScreens()}"/>
+  <j:set var="controls">
+    <a class="jenkins-button" href="${rootURL}/manage/batch-control-configuration/">Review record export</a>
+  </j:set>
+  <l:adminMonitor severity="warning" controls="${controls}">
+    <div>
+      <strong>Batch Control:</strong> these record export targets are behind, so the external copy is
+      missing recent records. Nothing is lost: they are sent when the target accepts them again.
+    </div>
+    <ul>
+      <j:forEach var="s" items="${it.targets}">
+        <li>
+          Target <strong>${s.name}</strong>: ${bcExport.status(s).behindText}
+        </li>
+      </j:forEach>
+    </ul>
+  </l:adminMonitor>
+</j:jelly>

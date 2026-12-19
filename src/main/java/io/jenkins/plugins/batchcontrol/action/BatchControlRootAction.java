@@ -9,6 +9,7 @@ import io.jenkins.plugins.batchcontrol.config.BatchControlConfigurationLink;
 import io.jenkins.plugins.batchcontrol.model.Incident;
 import io.jenkins.plugins.batchcontrol.model.RequestStatus;
 import io.jenkins.plugins.batchcontrol.model.RunRecord;
+import io.jenkins.plugins.batchcontrol.ui.ExportScreens;
 import io.jenkins.plugins.batchcontrol.ui.GrantRequestLinks;
 import io.jenkins.plugins.batchcontrol.ui.GuardInfo;
 import io.jenkins.plugins.batchcontrol.ui.Paging;
@@ -189,6 +190,17 @@ public class BatchControlRootAction implements RootAction, ModelObjectWithContex
     /** #6, #18.1 (Wave D, D3): the Parameters cell of a run record for {@code bc:parameters} ({@link ParameterLines}). */
     public ParameterLines parameterLines(@CheckForNull Map<String, String> parameters) {
         return ParameterLines.of(parameters);
+    }
+
+    /**
+     * D-89: the words of the record export screens ({@link ExportScreens}): the status line of a
+     * target's block, the read-only target table, the line under "Retention period" and the Manage
+     * Jenkins warnings. Reached through this action for the same reason as {@link #pagerQuery}. Not
+     * a getter, so it is no URL of this action; the views that call it are gated by their own page
+     * (the Batch Control configuration, an administrative monitor).
+     */
+    public ExportScreens exportScreens() {
+        return ExportScreens.current();
     }
 
     /** The tabs the viewer may open, with their open-item badges (overview page). */

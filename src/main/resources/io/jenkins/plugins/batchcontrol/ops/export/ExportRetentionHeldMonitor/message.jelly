@@ -1,0 +1,29 @@
+<?jelly escape-by-default='true'?>
+<!-- D-89 (docs/DESIGN-RECORD-EXPORT.md section 10): the months older than the retention period
+     that retention keeps because a record export target has not received them
+     (ExportRetentionHeldMonitor#getHeld: month to the names of the targets holding it, oldest
+     first). Target names are administrator-entered text: escaped by default, never raw. There is no
+     "skip to now" action (design section 10): an administrator who accepts the gap removes the
+     target, which the last sentence says. The button goes to the Batch Control configuration. -->
+<j:jelly xmlns:j="jelly:core" xmlns:l="/lib/layout">
+  <j:set var="controls">
+    <a class="jenkins-button" href="${rootURL}/manage/batch-control-configuration/">Review record export</a>
+  </j:set>
+  <l:adminMonitor severity="warning" controls="${controls}">
+    <div>
+      <strong>Batch Control:</strong> retention is keeping records that a record export target has not
+      received, so disk use grows until it does.
+    </div>
+    <ul>
+      <j:forEach var="e" items="${it.held.entrySet()}">
+        <li>
+          ${e.key}: held for ${e.value.size() == 1 ? 'target' : 'targets'}
+          <j:forEach var="n" items="${e.value}" varStatus="bcHeldStatus"><strong>${n}</strong><j:if test="${!bcHeldStatus.last}">, </j:if></j:forEach>.
+        </li>
+      </j:forEach>
+    </ul>
+    <div>
+      To accept the gap, remove the target. It can be added again later with its own start point.
+    </div>
+  </l:adminMonitor>
+</j:jelly>
