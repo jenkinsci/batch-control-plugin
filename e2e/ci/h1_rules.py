@@ -210,6 +210,20 @@ ALLOW = [
 ] 
 _ids = [a.id for a in ALLOW]
 assert len(_ids) == len(set(_ids)), "allowlist ids must be unique"
+U1_HEADER = next(a for a in ALLOW if a.id == "U-1-header")
+
+
+def is_u1_header(entry, prefix=""):
+    """True for core's header.js breadcrumb overflow page error (e2e-13 U-1), matched by ALLOW's own "U-1-header" entry
+    exactly as Judge.console matches it in every H1 driver's console check: an error or page error whose whole
+    normalised message is U1_MSG and whose leading stack frames are U1_STACK, on the page r6/lib.py writes after "url: ".
+    For a driver that judges its console itself with its own substrings (r14/def07.py). The same message with another
+    stack, or with no stack or page recorded, is not U-1."""
+    if not is_error(entry):
+        return False
+    url = next((x[len("url: "):] for x in entry.split("\n")[1:] if x.startswith("url: ")), None)
+    return U1_HEADER.matches({"page": page_key(url, prefix=prefix) if url else None, "status": http_status(entry),
+                              "message": norm_message(entry), "stack": stack_frames(entry)})
 
 
 # ------------------------------------------------------------------ expectation tables

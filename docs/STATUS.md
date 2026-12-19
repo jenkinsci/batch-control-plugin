@@ -13,6 +13,27 @@
 
 ---
 
+## 2026-12-19 — CI flakes: T-13-84's unsettled form (note 407) and def07's core page error
+- Seen on fork PR #72 (head 0d0a05f8); a rerun of the same commit was green. Neither failure touches the payload change.
+  - T-13-84, JDK 25 shard "chat and webhook channels": `fixture: manage/batch-control-configuration/ did not settle within 60 s: [a prototype container (.to-be-removed) is still in the form]`. This is its third CI failure (notes 402, 403).
+  - E2E `def07` ("crawl and ui checks"): core's header.js breadcrumb page error (e2e-13 U-1) failed the "H console/HTTP>=400 on history pages" check. H1 tolerates U-1 for every other driver; def07 had its own filter without it.
+- Delegated, in parallel (disjoint paths), branch `test/ci-flake-guards` from b57faec9:
+  - test-author ← note 407, 08fdf094 (`ChannelFixtures`, TEST-MATRIX).
+    - Cause found outside the plugin: an HtmlUnit 5.4.0 race. `ScriptElementSupport.isExecutionNeeded` answers "no" without a word while a background `innerHTML` (here the credentials plugin's `checkCredentialsId` fill) is being parsed. So core's deferred `jsbundles/app.js` is skipped and the hetero-list prototypes stay.
+    - Reproduced unstaged once in 500 opens under load (4 forks, 15 busy cores), with the CI signature: "HtmlUnit never ran 1 of the 16 scripts of the served markup: [jsbundles/app.js (defer)]".
+    - The fixture now names why a page did not settle: readyState, skipped scripts, the containers left, pending fills and jobs, and script errors and console output via a new `ScriptLog`.
+    - It opens the page once more only when HtmlUnit skipped one of the served scripts, with a "[note 407]" line on stderr. A second unsettled open still fails. A page that ran every script and does not settle fails as before. No row assertion changed.
+    - Local: `Channel*Test` 109/0. Opens under load: 150 + 500 + 1000, and 500 without load. There was one second open, which settled; no failures. Red proofs: the race staged on both opens and on the first only; app.js served empty or 404 (no second open); the page replaced in its window.
+  - e2e-tester ← edd670ea (`r14/def07.py`, `ci/h1_rules.py`, `ci/selftest_h1.py`, `e2e/README.md`).
+    - def07's two console checks tolerate exactly U-1, through the H1 rule's own `matches()` (message plus leading stack frames). The same message with another stack, and any other page error, still fail.
+    - The selftest fails against main's def07 and passes on the new one, and runs in CI through `test_selftest_content.py`. `shard.py check` OK; selftest 340 PASS, 0 FAIL (checked again by the main session).
+- Not covered / open:
+  - Note 407's second open covers `settingsForm` only, not `submitSettings`, the re-shown refused page of T-13-107/108, or the other HtmlUnit page fixtures. A later occurrence may skip a script other than `app.js`.
+  - The HtmlUnit defect is not reported upstream.
+  - Note 403's unexplained guard 400 may be this same race (a page in this state sends the container's inputs as nameless channels), but that run kept no page state.
+  - Four other e2e console filters (round3, r16 lib, r15/shard `r15_problems`, r27 titles_revert) tolerate the U-1 message without its stack. Making them exact is stricter, so it is left for a decision.
+- Open requests: none.
+
 ## 2026-12-19 — D-88 payloads match the published formats (note 406)
 - Owner request: check that Slack, Teams and Google Chat really get the data. With no account on those platforms yet, e2e-tester captured the eight real bodies (test message and REQUEST_CREATED per type) of 605ecde5 at a mock receiver and checked them against the Adaptive Card schema, the Chat API discovery document, Slack's Block Kit rules and the generic webhook docs (HMAC recomputed). Nothing a platform would reject. The Teams card rendered cleanly in the Adaptive Cards Designer (main session, Chrome).
 - Contract PC-1..PC-4 (scratchpad payload-conformance-contract.md), from the gaps found:
@@ -30,6 +51,7 @@
   - real rendering on the three platforms (needs accounts; a free Slack workspace is the next step);
   - whether Slack shows `&` and `>` in `plain_text` as typed (Slack's docs disagree);
   - U+2028/U+2029 in Google Chat card text.
+- Merged upstream as #218 (b57faec9), 74 checks green; on the fork the first run hit the two flakes above and the rerun was green.
 - Open requests: none.
 
 ## 2026-12-19 — T-RT-22 proves the recovery ran while the executor was held (note 405)

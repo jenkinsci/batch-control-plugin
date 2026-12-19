@@ -89,8 +89,12 @@ moved to `ci/out/_previous/` first). For shards in parallel on one machine, use 
 
 A step fails when its driver exits non-zero or prints one of the drivers' own failure markers: a line starting with
 `FAIL ` (`round3.py`, `def07.py`, the crawl's content checks) or `"EXCEPTION":` (`misc.py` logs a section's exception
-that way). `r15/check.py` writes `"ok": false` as a hint for the reviewer (e2e-15 judged each row by hand); the runner
-judges its rows from `r15/out/check.jsonl` and leaves out exactly the known or provoked items of e2e-13/14/15
+that way). `def07.py`'s two console checks fail on every console entry (warnings too) except its own `KNOWN`
+substrings (core's D-70 MIME line, core's model-link prefetch aborted by navigation) and core's breadcrumb page error
+U-1, which they match as H1's `U-1-header` entry does (`is_u1_header` in `ci/h1_rules.py`: the exact message and the
+leading stack frames `xmlEscape@header.js`, `menuItem@header.js`; the same message with another stack fails) and count
+on the row as `known_core`. `r15/check.py` writes `"ok": false` as a hint for the reviewer (e2e-15 judged each row by
+hand); the runner judges its rows from `r15/out/check.jsonl` and leaves out exactly the known or provoked items of e2e-13/14/15
 (`r15_problems` in `ci/shard.py`: core's GET 405/404 links, the 400 of the deliberately empty submit, core's D-70 MIME line and core's breadcrumb `reading 'replace'` page error,
 U-1); anything else fails. Repeated entries inside core's side-panel widgets (build history, Build Queue, Build
 Executor Status) are not duplicates: `r15/check.py` records each element's enclosing widget and counts only the
@@ -106,7 +110,9 @@ happen, and every console error or page error that the keyed allowlist does not 
 regex, exact status or whole normalised message, a page error's leading stack frames; each entry names its triage
 class and source). Warnings are never judged. An allowlist entry that applied and matched nothing prints
 `STALE allow <id>`, a warning that `summary.md` lists. `python3 e2e/ci/selftest_h1.py` replays recorded rows and
-synthetic findings through the rules without Jenkins (also part of `ci/test_selftest_content.py`). `summary.md` still
+synthetic findings through the rules without Jenkins and runs `def07.py`'s console filters, as the script writes them,
+over U-1 and its look-alikes (`--def07 <file>` checks another copy of the script); it is also part of
+`ci/test_selftest_content.py`. `summary.md` still
 counts the notable rows of crawl, actions and jobui. Issue #31 moved checks that only the retired `r6`..`r11` drivers
 made into these rules, each with a required measurement (a run that does not measure fails): the crawl's design
 references (`design-ref`, `design-ref-measured`), `r21/reject_color.py` D (`destructive`), `r19/gate.py` L

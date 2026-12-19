@@ -18,6 +18,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.MalformedURLException;
 import java.net.ServerSocket;
 import java.net.URL;
 import java.net.URLEncoder;
@@ -28,13 +29,16 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Deque;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.UUID;
+import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -53,14 +57,22 @@ import net.sf.json.JSONArray;
 import net.sf.json.JSONObject;
 import org.htmlunit.HttpMethod;
 import org.htmlunit.Page;
+import org.htmlunit.ScriptException;
 import org.htmlunit.WebClient;
+import org.htmlunit.WebConsole;
 import org.htmlunit.WebRequest;
 import org.htmlunit.WebResponse;
+import org.htmlunit.html.DomElement;
 import org.htmlunit.html.DomNode;
 import org.htmlunit.html.HtmlForm;
 import org.htmlunit.html.HtmlOption;
 import org.htmlunit.html.HtmlPage;
+import org.htmlunit.html.HtmlScript;
 import org.htmlunit.html.HtmlSelect;
+import org.htmlunit.javascript.JavaScriptErrorListener;
+import org.htmlunit.javascript.background.JavaScriptJob;
+import org.htmlunit.javascript.background.JavaScriptJobManager;
+import org.htmlunit.util.MimeType;
 import org.htmlunit.util.NameValuePair;
 import org.htmlunit.util.WebConnectionWrapper;
 import org.jenkinsci.plugins.plaincredentials.impl.StringCredentialsImpl;
@@ -947,9 +959,10 @@ final class ChannelFixtures {
         }
     }
 
-    /** A logged-in client with JavaScript, a JSON tap installed. */
+    /** A logged-in client with JavaScript and the script log of note 407 ({@link ScriptLog}). */
     static JenkinsRule.WebClient formClient(JenkinsRule j, String user) throws Exception {
         JenkinsRule.WebClient wc = j.createWebClient().withThrowExceptionOnFailingStatusCode(false);
+        ScriptLog.of(wc);
         wc.login(user);
         return wc;
     }
@@ -960,21 +973,45 @@ final class ChannelFixtures {
      * Background JavaScript (list boxes filled from the server) is given time to finish, and the
      * page is awaited until it is settled (notes 402, 403; see {@link #awaitSettled}). Submit the
      * form with {@link #submitSettings}, which checks the page again right before the submit.
+     *
+     * <p>Note 407: HtmlUnit can skip a script of the page without a word (a background
+     * {@code innerHTML} while the page's own thread decides whether to run the script), and a
+     * page without core's deferred {@code app.js} keeps its hetero-list prototypes. When the page
+     * does not settle, is still its window's page and HtmlUnit never ran one of the scripts of the
+     * served markup, the page is opened once more (a line starting "[note 407]" on stderr records
+     * it). A browser runs every script, so the first open says nothing about the plugin's page. A
+     * second open that does not settle fails, naming both; a page that does not settle while
+     * HtmlUnit ran all its scripts fails as before, without a second open.
      */
     static HtmlForm settingsForm(JenkinsRule j, JenkinsRule.WebClient wc, String path) throws Exception {
+        HtmlForm form = openSettingsForm(j, wc, path);
+        String skipped = settle(form, path, true);
+        if (skipped == null) {
+            return form;
+        }
+        System.err.println("[note 407] fixture: the first open of " + path + " " + skipped + "; opening it once more");
+        HtmlForm again = openSettingsForm(j, wc, path);
+        settle(again, path + " (opened a second time; the first open " + skipped + ")", false);
+        return again;
+    }
+
+    private static HtmlForm openSettingsForm(JenkinsRule j, JenkinsRule.WebClient wc, String path) throws Exception {
+        ScriptLog log = ScriptLog.of(wc);
+        int from = log.size();
         Page page = wc.getPage(new WebRequest(new URL(j.getURL(), path), HttpMethod.GET));
         assertEquals(200, page.getWebResponse().getStatusCode(), "fixture: " + path + " must open");
         assertTrue(page instanceof HtmlPage, "fixture: " + path + " must be an HTML page");
         HtmlPage html = (HtmlPage) page;
+        log.opened(html, from);
         wc.waitForBackgroundJavaScript(10_000);
         for (HtmlForm form : html.getForms()) {
             if ("manage/configure".equals(path) ? "config".equals(form.getNameAttribute())
                     : !form.querySelectorAll("[name='_.pendingTimeoutHours']").isEmpty()) {
-                awaitSettled(form, path);
                 return form;
             }
         }
-        fail("fixture: " + path + " must carry the settings form; forms: " + UsabilityFixtures.formActions(html));
+        fail("fixture: " + path + " must carry the settings form; the client shows " + html.getUrl() + " (document.readyState '"
+                + html.getReadyState() + "'), forms: " + UsabilityFixtures.formActions(html));
         return null;
     }
 
@@ -993,7 +1030,8 @@ final class ChannelFixtures {
      * Waits, up to 60 s, until the page of {@code form} is settled (note 403): its background
      * scripts have had time to finish, no prototype container ({@code .to-be-removed}, whose fields
      * the page's script would send as extra list items) is left in the form, and every credential
-     * list box shows the value the server rendered for it.
+     * list box shows the value the server rendered for it. A page that does not settle fails with
+     * its state (note 407, {@link #pageState}).
      *
      * <p>The server renders a credential list box with its stored value as its only option and as
      * its {@code value} attribute; the page's scripts then fill it from the server, sometimes more
@@ -1005,20 +1043,34 @@ final class ChannelFixtures {
      * response itself, parsed without scripts, leaving out what sits in prototype containers.
      */
     static void awaitSettled(HtmlForm form, String what) throws Exception {
+        settle(form, what, false);
+    }
+
+    /**
+     * {@link #awaitSettled}; with {@code skippedScriptEndsWait}, a page that is not settled, is
+     * still its window's page and has a script of its served markup HtmlUnit never ran returns at
+     * once the reasons and the page's state (such a script never runs later), for
+     * {@link #settingsForm} to open the page again. Returns null once the page is settled.
+     */
+    private static String settle(HtmlForm form, String what, boolean skippedScriptEndsWait) throws Exception {
         HtmlPage page = (HtmlPage) form.getPage();
         WebClient wc = page.getWebClient();
-        List<String[]> served = servedCredentialLists(page);
+        Served served = Served.of(page);
         long deadline = System.currentTimeMillis() + 60_000;
         wc.waitForBackgroundJavaScript(10_000);
-        List<String> unsettled = unsettled(form, served);
+        List<String> unsettled = unsettled(form, served.credentialLists);
         while (!unsettled.isEmpty()) {
+            if (skippedScriptEndsWait && page.getEnclosingWindow().getEnclosedPage() == page && !served.skipped(page).isEmpty()) {
+                return "did not settle: " + unsettled + "; " + pageState(form, served);
+            }
             if (System.currentTimeMillis() > deadline) {
-                fail("fixture: " + what + " did not settle within 60 s: " + unsettled);
+                fail("fixture: " + what + " did not settle within 60 s: " + unsettled + "; " + pageState(form, served));
             }
             wc.waitForBackgroundJavaScript(250);
             Thread.sleep(50); // polling with a deadline
-            unsettled = unsettled(form, served);
+            unsettled = unsettled(form, served.credentialLists);
         }
+        return null;
     }
 
     /** What keeps the page of {@code form} from being settled (empty when it is), for {@link #awaitSettled}. */
@@ -1063,12 +1115,15 @@ final class ChannelFixtures {
 
     private static boolean insidePrototype(DomNode node) {
         for (DomNode p = node.getParentNode(); p != null; p = p.getParentNode()) {
-            if (p instanceof org.htmlunit.html.DomElement
-                    && (" " + ((org.htmlunit.html.DomElement) p).getAttribute("class") + " ").contains(" to-be-removed ")) {
+            if (p instanceof DomElement && hasClass((DomElement) p, "to-be-removed")) {
                 return true;
             }
         }
         return false;
+    }
+
+    private static boolean hasClass(DomElement element, String name) {
+        return (" " + element.getAttribute("class") + " ").contains(" " + name + " ");
     }
 
     /**
@@ -1077,18 +1132,350 @@ final class ChannelFixtures {
      * prototype containers left out, in document order (note 403).
      */
     static List<String[]> servedCredentialLists(HtmlPage page) throws IOException {
-        List<String[]> out = new ArrayList<>();
-        try (WebClient plain = new WebClient()) {
-            plain.getOptions().setJavaScriptEnabled(false);
-            plain.getOptions().setCssEnabled(false);
-            plain.getOptions().setThrowExceptionOnFailingStatusCode(false);
-            Page parsed = plain.loadWebResponseInto(page.getWebResponse(), plain.getCurrentWindow());
-            assertTrue(parsed instanceof HtmlPage, "fixture: the served page parses as HTML");
-            for (HtmlSelect select : credentialLists((HtmlPage) parsed)) {
-                out.add(new String[] {select.getNameAttribute(), select.getAttribute("value")});
+        return Served.of(page).credentialLists;
+    }
+
+    // ------------------------------------------------------------------ why a page did not settle (note 407)
+
+    /**
+     * The page of a form as the server sent it, parsed again by a client without scripts or styles
+     * (notes 403, 407): its credential list boxes outside prototype containers (name and
+     * {@code value} attribute) and the scripts of its markup, each by its {@code src} or, inline,
+     * by its text.
+     */
+    static final class Served {
+        final List<String[]> credentialLists = new ArrayList<>();
+        final Set<String> scripts = new HashSet<>();
+
+        static Served of(HtmlPage page) throws IOException {
+            Served served = new Served();
+            try (WebClient plain = new WebClient()) {
+                plain.getOptions().setJavaScriptEnabled(false);
+                plain.getOptions().setCssEnabled(false);
+                plain.getOptions().setThrowExceptionOnFailingStatusCode(false);
+                Page parsed = plain.loadWebResponseInto(page.getWebResponse(), plain.getCurrentWindow());
+                assertTrue(parsed instanceof HtmlPage, "fixture: the served page parses as HTML");
+                for (HtmlSelect select : credentialLists((HtmlPage) parsed)) {
+                    served.credentialLists.add(new String[] {select.getNameAttribute(), select.getAttribute("value")});
+                }
+                for (HtmlScript script : scripts((HtmlPage) parsed)) {
+                    served.scripts.add(scriptKey(script));
+                }
+            }
+            return served;
+        }
+
+        /** The scripts of {@code page} that come from the served markup. */
+        List<HtmlScript> ofMarkup(HtmlPage page) {
+            List<HtmlScript> out = new ArrayList<>();
+            for (HtmlScript script : scripts(page)) {
+                if (scripts.contains(scriptKey(script)) && !script.wasCreatedByDomParser()) {
+                    out.add(script);
+                }
+            }
+            return out;
+        }
+
+        /**
+         * The scripts of the served markup that HtmlUnit never ran on {@code page}. HtmlUnit marks a
+         * script as run when it decides to run it, before it loads it, so a script whose download
+         * failed is not listed here (the script log names it); one that is listed was skipped.
+         */
+        List<HtmlScript> skipped(HtmlPage page) {
+            List<HtmlScript> out = new ArrayList<>();
+            for (HtmlScript script : ofMarkup(page)) {
+                if (!script.isExecuted()) {
+                    out.add(script);
+                }
+            }
+            return out;
+        }
+    }
+
+    /** The JavaScript elements of {@code page} with a source or a text, in document order. */
+    private static List<HtmlScript> scripts(HtmlPage page) {
+        List<HtmlScript> out = new ArrayList<>();
+        for (DomNode n : page.querySelectorAll("script")) {
+            if (n instanceof HtmlScript) {
+                HtmlScript script = (HtmlScript) n;
+                String type = script.getAttribute("type").trim();
+                boolean javaScript = type.isEmpty() || MimeType.isJavascriptMimeType(type);
+                if (javaScript && !script.hasAttribute("for") && scriptKey(script) != null) {
+                    out.add(script);
+                }
             }
         }
         return out;
+    }
+
+    /** {@code src <src>} or {@code inline <text>}; null for an empty inline script. */
+    private static String scriptKey(HtmlScript script) {
+        if (script.hasAttribute("src")) {
+            return "src " + script.getAttribute("src");
+        }
+        String text = script.getTextContent();
+        return text == null || text.isBlank() ? null : "inline " + text;
+    }
+
+    private static String describeScript(HtmlScript script) {
+        if (script.hasAttribute("src")) {
+            return script.getAttribute("src").replaceFirst("^.*?/(static|adjuncts)/[^/]+/", "") + (script.isDeferred() ? " (defer)" : "");
+        }
+        return "the inline script at line " + script.getStartLineNumber();
+    }
+
+    /** The selector of core 2.568.3's load listener that marks a form item {@code jenkins-form-item--tight}. */
+    private static final String TIGHT_ITEM = ".optionalBlock-container > .row-group-start input[type='checkbox'], "
+            + ".optional-block-start input[type='checkbox'], div > .jenkins-checkbox";
+
+    /**
+     * The state of the page of {@code form} for a fixture message (note 407), to tell apart why a
+     * page did not settle: its {@code document.readyState} ("loading": HtmlUnit never initialized
+     * it); whether it is still its window's page (HtmlUnit runs no script of a page that left its
+     * window); the scripts of the served markup HtmlUnit never ran; how many form items core's load
+     * listener marked {@code jenkins-form-item--tight} (did the load event reach the page) and how
+     * many help buttons core's behaviours marked with {@code tabindex 9999} (did
+     * {@code Behaviour.apply} run over the page); the prototype containers left in the form, each
+     * with the list it belongs to and its parent's class and id; the list boxes still waiting for a
+     * fill; the background jobs pending (a starved script thread leaves overdue jobs); and what
+     * {@link ScriptLog} recorded for the page.
+     */
+    static String pageState(HtmlForm form, Served served) {
+        HtmlPage page = (HtmlPage) form.getPage();
+        List<String> out = new ArrayList<>();
+        out.add("document.readyState '" + page.getReadyState() + "'");
+        Page shown = page.getEnclosingWindow().getEnclosedPage();
+        out.add(shown == page ? "the page is its window's page"
+                : "the window shows " + (shown == null ? "no page" : shown.getUrl()) + ", not this page (HtmlUnit runs no script of"
+                        + " a page that left its window)");
+        List<HtmlScript> ofMarkup = served.ofMarkup(page);
+        List<String> skipped = new ArrayList<>();
+        for (HtmlScript script : served.skipped(page)) {
+            skipped.add(describeScript(script));
+        }
+        out.add(skipped.isEmpty() ? "HtmlUnit ran all " + ofMarkup.size() + " scripts of the served markup"
+                : "HtmlUnit never ran " + skipped.size() + " of the " + ofMarkup.size() + " scripts of the served markup: " + skipped);
+        int items = 0;
+        int tight = 0;
+        for (DomNode n : page.querySelectorAll(".jenkins-form-item")) {
+            if (n.querySelector(TIGHT_ITEM) != null) {
+                items++;
+                tight += hasClass((DomElement) n, "jenkins-form-item--tight") ? 1 : 0;
+            }
+        }
+        out.add("core's load listener marked " + tight + " of " + items + " form items with a checkbox");
+        int helps = 0;
+        int marked = 0;
+        for (DomNode n : page.querySelectorAll("a.jenkins-help-button")) {
+            if (!insidePrototype(n)) {
+                helps++;
+                marked += "9999".equals(((DomElement) n).getAttribute("tabindex")) ? 1 : 0;
+            }
+        }
+        out.add("core's behaviours marked " + marked + " of " + helps + " help buttons");
+        List<String> containers = new ArrayList<>();
+        for (DomNode n : form.querySelectorAll(".to-be-removed")) {
+            containers.add(describeContainer((DomElement) n));
+        }
+        out.add("prototype containers in the form: " + containers);
+        out.add("list boxes waiting for a fill: " + page.querySelectorAll("select.select-ajax-pending").size());
+        JavaScriptJobManager jobs = page.getEnclosingWindow().getJobManager();
+        JavaScriptJob earliest = jobs.getEarliestJob();
+        out.add("background jobs pending: " + jobs.getJobCount() + (earliest == null ? ""
+                : " (the earliest due " + (System.currentTimeMillis() - earliest.getTargetExecutionTime()) + " ms ago)"));
+        ScriptLog log = ScriptLog.find(page.getWebClient());
+        out.add(log == null ? "script problems and console messages: not recorded (no script log on this client)"
+                : "script problems and console messages since the page was opened: " + log.since(page));
+        return "page: " + String.join("; ", out);
+    }
+
+    private static String describeContainer(DomElement container) {
+        String list = "";
+        for (DomElement child : container.getChildElements()) {
+            if (child.hasAttribute("name")) {
+                list = " (of the list '" + child.getAttribute("name") + "')";
+                break;
+            }
+        }
+        DomNode parent = container.getParentNode();
+        String in = parent instanceof DomElement ? describeElement((DomElement) parent) : String.valueOf(parent);
+        return describeElement(container) + list + " in " + in;
+    }
+
+    private static String describeElement(DomElement element) {
+        String classes = element.getAttribute("class").trim().replaceAll("\\s+", ".");
+        String id = element.getAttribute("id");
+        return element.getTagName() + (classes.isEmpty() ? "" : "." + classes) + (id.isEmpty() ? " (no id)" : "#" + id);
+    }
+
+    /**
+     * What HtmlUnit reported for the pages of one web client (note 407): script errors, script
+     * timeouts, scripts that could not be loaded, script warnings, and the page's
+     * {@code console.error} and {@code console.warn}. Each report is still handed to the listener
+     * and console logger it replaces, so the test log is unchanged. The page's own thread and
+     * HtmlUnit's background thread both report, hence the synchronized list.
+     */
+    static final class ScriptLog implements JavaScriptErrorListener {
+        private static final int LIMIT = 200;
+        private static final int SHOWN = 20;
+
+        private final JavaScriptErrorListener delegate;
+        private final WebClient client;
+        private static final Object INSTALL = new Object();
+
+        private final List<String> entries = Collections.synchronizedList(new ArrayList<>());
+        private final Map<HtmlPage, Integer> opened = Collections.synchronizedMap(new WeakHashMap<>());
+
+        private ScriptLog(WebClient client, JavaScriptErrorListener delegate) {
+            this.client = client;
+            this.delegate = delegate;
+        }
+
+        /** The script log of {@code wc}, installed on first use. */
+        static ScriptLog of(WebClient wc) {
+            synchronized (INSTALL) {
+                ScriptLog log = find(wc);
+                if (log == null) {
+                    log = new ScriptLog(wc, wc.getJavaScriptErrorListener());
+                    wc.setJavaScriptErrorListener(log);
+                    WebConsole.Logger console = wc.getWebConsole().getLogger();
+                    wc.getWebConsole().setLogger(log.console(console));
+                }
+                return log;
+            }
+        }
+
+        static ScriptLog find(WebClient wc) {
+            return wc.getJavaScriptErrorListener() instanceof ScriptLog ? (ScriptLog) wc.getJavaScriptErrorListener() : null;
+        }
+
+        int size() {
+            return entries.size();
+        }
+
+        /** Notes that {@code page} was opened when the log held {@code from} entries. */
+        void opened(HtmlPage page, int from) {
+            opened.put(page, from);
+        }
+
+        /** The entries recorded since {@code page} was opened (all of them when the log does not know the page). */
+        String since(HtmlPage page) {
+            List<String> out = new ArrayList<>();
+            synchronized (entries) {
+                for (int k = opened.getOrDefault(page, 0); k < entries.size(); k++) {
+                    out.add(entries.get(k));
+                }
+            }
+            if (out.size() > SHOWN) {
+                int more = out.size() - SHOWN;
+                out = new ArrayList<>(out.subList(0, SHOWN));
+                out.add("... and " + more + " more");
+            }
+            return out.toString();
+        }
+
+        private void record(String what) {
+            if (entries.size() < LIMIT) {
+                Page page = client.getCurrentWindow().getEnclosedPage();
+                String where = page == null ? "" : " [" + page.getUrl().getPath() + "]";
+                String text = what.replaceAll("\\s+", " ").trim();
+                entries.add((text.length() > 300 ? text.substring(0, 300) + "..." : text) + where);
+            }
+        }
+
+        private static String firstLine(Throwable t) {
+            return t == null ? "" : t.getClass().getSimpleName() + ": " + String.valueOf(t.getMessage()).split("\n", 2)[0];
+        }
+
+        @Override
+        public void scriptException(HtmlPage page, ScriptException scriptException) {
+            record("script error: " + firstLine(scriptException));
+            delegate.scriptException(page, scriptException);
+        }
+
+        @Override
+        public void timeoutError(HtmlPage page, long allowedTime, long executionTime) {
+            record("script timeout: " + executionTime + " ms of " + allowedTime + " ms allowed");
+            delegate.timeoutError(page, allowedTime, executionTime);
+        }
+
+        @Override
+        public void malformedScriptURL(HtmlPage page, String url, MalformedURLException malformedURLException) {
+            record("malformed script URL " + url);
+            delegate.malformedScriptURL(page, url, malformedURLException);
+        }
+
+        @Override
+        public void loadScriptError(HtmlPage page, URL scriptUrl, Exception exception) {
+            record("script not loaded: " + scriptUrl + ": " + firstLine(exception));
+            delegate.loadScriptError(page, scriptUrl, exception);
+        }
+
+        @Override
+        public void warn(String message, String sourceName, int line, String lineSource, int lineOffset) {
+            record("script warning: " + message + " (" + sourceName + ":" + line + ")");
+            delegate.warn(message, sourceName, line, lineSource, lineOffset);
+        }
+
+        private WebConsole.Logger console(WebConsole.Logger to) {
+            return new WebConsole.Logger() {
+                @Override
+                public boolean isTraceEnabled() {
+                    return to.isTraceEnabled();
+                }
+
+                @Override
+                public void trace(Object message) {
+                    to.trace(message);
+                }
+
+                @Override
+                public boolean isDebugEnabled() {
+                    return to.isDebugEnabled();
+                }
+
+                @Override
+                public void debug(Object message) {
+                    to.debug(message);
+                }
+
+                @Override
+                public boolean isInfoEnabled() {
+                    return to.isInfoEnabled();
+                }
+
+                @Override
+                public void info(Object message) {
+                    to.info(message);
+                }
+
+                @Override
+                public boolean isWarnEnabled() {
+                    return true;
+                }
+
+                @Override
+                public void warn(Object message) {
+                    record("console.warn: " + message);
+                    if (to.isWarnEnabled()) {
+                        to.warn(message);
+                    }
+                }
+
+                @Override
+                public boolean isErrorEnabled() {
+                    return true;
+                }
+
+                @Override
+                public void error(Object message) {
+                    record("console.error: " + message);
+                    if (to.isErrorEnabled()) {
+                        to.error(message);
+                    }
+                }
+            };
+        }
     }
 
     // ------------------------------------------------------------------ what a form save answered (note 403)
