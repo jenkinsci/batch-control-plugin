@@ -1152,14 +1152,19 @@ public final class RecordExporter {
             }
         }
 
-        /** Called with this worker's monitor held. */
+        /**
+         * The next batch. Called with this worker's monitor held. While a snapshot pass runs, its
+         * events come first and the stream events fill the rest of the batch, so neither waits for
+         * the other to finish.
+         */
         private Batch assemble(ExportTarget t) {
             Batch b = new Batch(generation);
             int size = batchSize();
             boolean webhook = t instanceof WebhookExportTarget;
+            int bytes = 0;
             if (cursor.snapshotPending) {
                 if (snapshotQueue == null) {
-                    snapshotQueue = selectSnapshot(cursor);
+                    snapshotQueue = selectSnapshot(cursor, t);
                     snapshotReadAt = BatchClock.now();
                     snapshotIndex = 0;
                     snapshotDone = 0;
@@ -1169,9 +1174,13 @@ public final class RecordExporter {
                     finishSnapshot();
                     persist(cursor);
                 } else {
-                    int bytes = 0;
                     int taken = 0;
-                    for (int i = snapshotIndex; i < snapshotQueue.size() && b.events.size() < size; i++) {
+                    boolean full = false;
+                    for (int i = snapshotIndex; i < snapshotQueue.size(); i++) {
+                        if (b.events.size() >= size) {
+                            full = true;
+                            break;
+                        }
                         Object entity = snapshotQueue.get(i);
                         Map<String, Object> e;
                         try {
@@ -1182,6 +1191,7 @@ public final class RecordExporter {
                         }
                         int eventBytes = fit(e);
                         if (webhook && !b.events.isEmpty() && bytes + eventBytes > MAX_BYTES - 4096) {
+                            full = true;
                             break;
                         }
                         bytes += eventBytes;
@@ -1190,7 +1200,9 @@ public final class RecordExporter {
                     }
                     b.snapshotTaken = taken;
                     b.finishesSnapshot = snapshotIndex + taken >= snapshotQueue.size();
-                    return b;
+                    if (full || !b.finishesSnapshot) {
+                        return b;
+                    }
                 }
             }
             Map<String, Deque<Item>> buffers = new LinkedHashMap<>();
@@ -1230,7 +1242,6 @@ public final class RecordExporter {
                 buffers.put(stream, items);
                 more.put(stream, lines.size() >= size);
             }
-            int bytes = 0;
             while (b.events.size() < size) {
                 String pick = null;
                 Item head = null;
@@ -1269,7 +1280,7 @@ public final class RecordExporter {
                 b.advance.computeIfAbsent(pick, k -> new HashMap<>())
                         .put(head.line().month(), new ExportCursor.Pos(head.line().end(), head.hash()));
             }
-            return b.events.isEmpty() && b.advance.isEmpty() ? null : b;
+            return b.events.isEmpty() && b.advance.isEmpty() && b.snapshotTaken == 0 && !b.finishesSnapshot ? null : b;
         }
 
         private boolean selects(ExportTarget t, Map<String, Object> e) {
@@ -1280,12 +1291,22 @@ public final class RecordExporter {
             }
         }
 
-        private List<Object> selectSnapshot(ExportCursor c) {
+        /** The entities of a snapshot pass, in the categories the target selects. */
+        private List<Object> selectSnapshot(ExportCursor c, ExportTarget t) {
             Instant now = BatchClock.now();
             Instant since = c.snapshotSince == null ? null
                     : c.snapshotSince.atDay(1).atStartOfDay(BatchClock.clock().getZone()).toInstant();
             List<Object> out = new ArrayList<>();
             for (Object e : store().listAllEntities()) {
+                ExportCategory category;
+                try {
+                    category = ExportCategory.valueOf(ExportingStore.categoryOf(e.getClass()));
+                } catch (IllegalArgumentException ex) {
+                    continue;
+                }
+                if (!t.selects(category)) {
+                    continue;
+                }
                 boolean open = ExportingStore.isOpen(e, now);
                 if (c.snapshotOpenOnly) {
                     if (open) {
