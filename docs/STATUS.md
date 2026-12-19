@@ -24,7 +24,7 @@
     - reason off by default (D-88 privacy);
     - delete without confirmation (core).
 - Delegated:
-  - test-author ← T-13-101..126, T-E2E-89..92, note 391; red on 441cb947 (686c53ca).
+  - test-author ← T-13-101..126, T-E2E-89..92, note 400; red on 441cb947 (686c53ca).
   - core-dev ← 1202e0b3:
     - channel titles ("New request awaiting a decision", "Request routed to new approvers");
     - the warning time in the plugin clock's zone;
@@ -52,10 +52,12 @@
   - e2e `r31-channels`: 105/0 on 1202e0b3, 71/34 on dabfb1ca.
   - The full suite and the e2e groups run on the fork's CI.
 - CI fixes on PR #210 (no assertion changed):
-  - T-13-72 (JDK 21, Linux and Windows): the fixture's 180 s stall cap ran out on a slow runner. The receiver now holds until the test releases it (f4dcbe7b, note 393).
+  - T-13-72 (JDK 21, Linux and Windows): the fixture's 180 s stall cap ran out on a slow runner. The receiver now holds until the test releases it (f4dcbe7b, note 402).
   - e2e `r31-channels` section D: a driver race with core's fade-out removal (9095dacc).
-  - T-13-84 (JDK 25, Linux): the guard save answered 400, and the reason was not logged. Not reproduced in about 55 local saves, including a JVM slowed about 5x. note 393's credential-list await could never fail; it is replaced by a check before each submit that the page matches its markup as served, and a refused save now names its reason (7c7271e4, note 394). The cause is still open; a recurrence will name it.
+  - T-13-84 (JDK 25, Linux): the guard save answered 400, and the reason was not logged. Not reproduced in about 55 local saves, including a JVM slowed about 5x. note 402's credential-list await could never fail; it is replaced by a check before each submit that the page matches its markup as served, and a refused save now names its reason (7c7271e4, note 403). The cause is still open; a recurrence will name it.
   - Merged `main` (#203, #204): `STATUS.md` and `TEST-MATRIX.md` conflicted; both sides kept.
+  - Merged `main` again (#212-#215, 0f4f3a3a): STATUS, TEST-MATRIX and the e2e group files conflicted; both sides kept, main's first. main took matrix notes 386-388 and 395, so the D-88 notes 387-394 became 396-403. `r31-channels` is now the tenth e2e group (`shard.py check`: 83 units in 10 groups).
+  - T-07-04 (`RestartRecoveryTest`) failed once on JDK 21. It was a race of the restart tests with the deferred recovery (#200), not D-88; it passed on re-run, and #215 fixed it on main.
 - Not covered:
   - real Slack, Teams and Google Chat (unchanged; a free Slack workspace would allow a Slack check);
   - R4, R5 and R7 have no e2e red check (JUnit only).
@@ -75,7 +77,7 @@
 - Owner request: notify approvers in Slack and other channels when a request is created. Design `docs/DESIGN-CHAT-NOTIFICATIONS.md` (prior art: Slack, Office 365 Connector, Interactive CI, Telegram, Mattermost and Google Chat notifier plugins, borrowed as patterns, no dependency on them); D-88, five SPEC 13 criteria and the ARCHITECTURE §2 row approved by the owner as drafted. Stage 2 (Slack app, per-person delivery) and folder-level approvers are deferred.
 - Delegated:
   - release-manager ← `credentials` and `plain-credentials` as required dependencies; README, README.ko, USER-GUIDE "Chat and webhook notifications", LIMITATIONS 59–70 (71 added in the follow-up); the `chat and webhook channels` test shard.
-  - test-author ← T-13-24..77 (red first), then T-13-78..100 for the review findings, T-E2E-82..88; notes 387–390.
+  - test-author ← T-13-24..77 (red first), then T-13-78..100 for the review findings, T-E2E-82..88; notes 396–399.
   - core-dev ← `ops.NotificationChannel` with Slack (Block Kit), Teams (Workflows, Adaptive Card 1.4), Google Chat (cardsV2) and a signed generic JSON webhook; per-channel bounded executors, no redirects, Jenkins proxy, retries with `Retry-After`, `ChannelFailureMonitor`; webhook URLs as Secret text credentials, configurable by Overall/Administer only.
   - ui-dev ← the channel list in "Notifications and strategy", a read-only view for Manage-only users, the test button, the failure warning, help.
   - spec-guardian (spec-review-d88: BLOCKED on duplicate names and a stale dependency fixture) and security-reviewer (security-41: 0 high, 1 medium, 3 low) → fixed: duplicate and blank names refused; user text in chat payloads has U+2060 in addresses, domains and e-mail addresses so it cannot become a link (SPEC criterion 4 kept as written); bidi controls removed; a warning for Global-scoped credentials; removed channels retired; literal test sample ids; Slack unfurl off; caps applied before escaping; `empty credential` failure kind.
