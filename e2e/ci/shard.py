@@ -517,10 +517,10 @@ UNITS = [
     # run.sh), creates its credentials through the credentials UI, its folders and jobs (r31-*) and the account r31-inj,
     # and at its end empties the channel list, puts the system credentials, the authorization strategy and the settings
     # it changes back (its JCasC section re-applies the container's casc/jenkins.yaml) and cancels what it leaves
-    # pending. It needs no `last`. Its own group: no group's label fits, and the only group with room, "core windows and
-    # runs", says something else. Weight: a fresh local stack through ci/run.sh (2026-12-18, MacBook, Docker Desktop):
-    # 106 s, counted as 2.0 for the runner; with the e2e-23 sections K and M and the D-88 UX checks (the same day and
-    # machine) 160 s, counted as 3.0.
+    # pending. It needs no `last`. Its own group, the tenth: no group's label fits, and the two groups with room, "core
+    # windows and runs" and "recovery and gap checks", say something else. Weight: a fresh local stack through
+    # ci/run.sh (2026-12-18, MacBook, Docker Desktop): 106 s, counted as 2.0 for the runner; with the e2e-23 sections K
+    # and M and the D-88 UX checks (the same day and machine) 160 s, counted as 3.0.
     Unit("r31-channels", 3.0, [("r31-channels", py("r31/channels.py"))], group="chat and webhook channels",
          doc="e2e-31 D-88: an administrator adds Secret text credentials through the credentials UI and the four channel "
              "types on the Batch Control page (Global-scope warning, a test message per type, duplicate name refused, "
