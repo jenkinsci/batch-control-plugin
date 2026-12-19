@@ -26,6 +26,7 @@
   - Main session: design refinements from note 408 (3067a9a4: a mismatched cursor restarts at the oldest retained month; no closed entity deleted during a snapshot pass), 17079080.
 - Results (local, JDK 25, ASCII worktree): `Export*Test` 63/63; 282 tests in the export, channel, configuration, form, monitor and retention classes, 0 failures; `-DskipTests clean verify` and SpotBugs clean. The full suite has not run.
 - Stopped after the screens on the owner's instruction (2026-12-20, "화면까지만 하고 멈춰"). Not done: the full gate, the Docker e2e (brief ready: unit `r32-export`, scenarios A–O), security-reviewer and spec-guardian, USER-GUIDE and LIMITATIONS, the PR.
+- Follow-up (owner, 2026-12-20): #220, a MySQL / MariaDB target writing the same `bc_*` tables (driver from `mysql-api` or `mariadb-api`, a dialect seam in the writer).
 - Open requests:
   - core-dev: a permission check (or an empty answer without Overall/Administer) on `doFillTlsModeItems`, `doFillStartPointItems`, `doCheckHost`, `doCheckSchema`, `doCheckTlsMode`, `doCheckName`, `doCheckStartMonth` (ui-dev).
   - ui.html differs from the screens in eight places (absolute times, no "added on" date, backfill without a range, the action row, the always-shown Enabled hint, no Database entry without the driver plugin, an extra lost-position line, Retry now only when not delivering); five UX notes wait for the owner.
