@@ -2,19 +2,27 @@ package io.jenkins.plugins.batchcontrol.config;
 
 import hudson.Extension;
 import hudson.ExtensionList;
+import hudson.Util;
+import hudson.model.Descriptor;
 import hudson.model.listeners.SaveableListener;
 import hudson.security.Permission;
 import hudson.util.FormValidation;
 import io.jenkins.plugins.batchcontrol.Messages;
 import io.jenkins.plugins.batchcontrol.model.ChangeRecord;
 import io.jenkins.plugins.batchcontrol.model.ChangeType;
+import io.jenkins.plugins.batchcontrol.ops.ChannelNotifier;
+import io.jenkins.plugins.batchcontrol.ops.NotificationChannel;
+import io.jenkins.plugins.batchcontrol.ops.SlackChannel;
 import io.jenkins.plugins.batchcontrol.security.BatchControlPermissions;
 import io.jenkins.plugins.batchcontrol.store.Store;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.function.UnaryOperator;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -75,6 +83,11 @@ public class BatchControlGlobalConfiguration extends GlobalConfiguration {
     private boolean emailNotifications;
     /** D-36: how long before an expiry the EXPIRING / GRANT_EXPIRING notification fires. */
     private int notifyBeforeExpiryMinutes = 10;
+    /**
+     * D-88: the chat and webhook channels; empty by default, so an upgrade sends nothing. Replaced as
+     * a whole (never changed in place), so the dispatcher thread reads it without the monitor.
+     */
+    private volatile List<NotificationChannel> notificationChannels = new ArrayList<>();
 
     /**
      * Set only on the throw-away copy {@link #configure} binds the form into. On a candidate
@@ -103,7 +116,17 @@ public class BatchControlGlobalConfiguration extends GlobalConfiguration {
     static BatchControlGlobalConfiguration draftOf(StaplerRequest2 req, JSONObject json) {
         try {
             BatchControlGlobalConfiguration draft = new BatchControlGlobalConfiguration(get());
-            req.bindJSON(draft, normalizeListFields(json));
+            JSONObject form = normalizeListFields(json);
+            boolean channelsSubmitted = channelsSubmitted(form);
+            Object channels = form.remove(CHANNELS_KEY);
+            req.bindJSON(draft, form);
+            if (mayConfigureChannels() && channelsSubmitted) {
+                try {
+                    draft.notificationChannels = channelsOf(req, channels);
+                } catch (FormException | RuntimeException e) {
+                    LOGGER.log(Level.FINE, "Could not bind the channels of the refused configuration form", e);
+                }
+            }
             return draft;
         } catch (RuntimeException e) {
             LOGGER.log(Level.FINE, "Could not bind the refused configuration form for re-display", e);
@@ -119,7 +142,13 @@ public class BatchControlGlobalConfiguration extends GlobalConfiguration {
      */
     @Override
     public synchronized void load() {
+        List<NotificationChannel> previousChannels = channels();
         super.load();
+        if (!previousChannels.isEmpty()) {
+            // D-88 A5, R2: a reload from disk replaces the channel list like a save does (never at
+            // construction, when the list is still empty).
+            ChannelNotifier.channelsReplaced(previousChannels, channels());
+        }
         List<String> stored = incidentResults == null ? List.of() : incidentResults;
         List<String> kept = new ArrayList<>();
         List<String> dropped = new ArrayList<>();
@@ -189,10 +218,24 @@ public class BatchControlGlobalConfiguration extends GlobalConfiguration {
         JSONObject form = normalizeListFields(json);
         validate(form);
         validateApprovers(form);
+        // D-88: the channel list is never bound by bindJSON. Only an Overall/Administer holder's
+        // submission replaces it; for anyone else (a BatchControl/Manage holder) it stays as stored,
+        // whatever the submission carries. R1: so does a submission that carries no channel list
+        // (neither the list nor the page's marker that it showed one).
+        boolean channelsSubmitted = channelsSubmitted(form);
+        Object submittedChannels = form.remove(CHANNELS_KEY);
+        List<NotificationChannel> channels = null;
+        if (mayConfigureChannels() && channelsSubmitted) {
+            channels = channelsOf(req, submittedChannels);
+            ChannelProblem problem = channelsProblem(channels);
+            if (problem != null) {
+                throw new FormException(problem.message(), problem.field());
+            }
+        }
         boolean recordingTurnedOn;
         synchronized (this) {
             boolean wasRecording = isRecording();
-            bindWriteApply(req, form);
+            bindWriteApply(req, form, channels);
             recordingTurnedOn = !wasRecording && isRecording();
         }
         if (recordingTurnedOn) {
@@ -220,9 +263,18 @@ public class BatchControlGlobalConfiguration extends GlobalConfiguration {
         }
     }
 
-    private boolean bindWriteApply(StaplerRequest2 req, JSONObject form) throws FormException {
+    /**
+     * @param channels the submitted channel list, or {@code null} to keep the stored one (a save by
+     *                 a user without Overall/Administer, D-88)
+     */
+    private boolean bindWriteApply(StaplerRequest2 req, JSONObject form,
+                                   @edu.umd.cs.findbugs.annotations.CheckForNull List<NotificationChannel> channels)
+            throws FormException {
         BatchControlGlobalConfiguration bound = new BatchControlGlobalConfiguration(this);
         req.bindJSON(bound, form);
+        if (channels != null) {
+            bound.notificationChannels = new ArrayList<>(channels);
+        }
         // S-26-02: the empty-list rule again on the bound state, under the monitor (no realm call),
         // so a switch turned on meanwhile cannot leave the instance without approvers.
         if (bound.approvers.isEmpty() && (bound.runControlEnabled || bound.changeControlEnabled)) {
@@ -238,10 +290,15 @@ public class BatchControlGlobalConfiguration extends GlobalConfiguration {
         }
         boolean previousRun = runControlEnabled;
         boolean previousChange = changeControlEnabled;
+        List<NotificationChannel> previousChannels = channels();
         String changes = describeChanges(this, bound);
         copyFrom(bound);
         SaveableListener.fireOnChange(this, getConfigFile());
         afterSwitchesChanged(previousRun, previousChange);
+        if (channels != null) {
+            // D-88 A5, R2: a removed, renamed or changed channel's queued deliveries stop here.
+            ChannelNotifier.channelsReplaced(previousChannels, channels());
+        }
         if (!changes.isEmpty()) {
             recordConfigChange(changes);
         }
@@ -395,6 +452,7 @@ public class BatchControlGlobalConfiguration extends GlobalConfiguration {
         this.retentionMonths = source.retentionMonths;
         this.emailNotifications = source.emailNotifications;
         this.notifyBeforeExpiryMinutes = source.notifyBeforeExpiryMinutes;
+        this.notificationChannels = new ArrayList<>(source.channels());
     }
 
     /** The {@code target} of a {@link ChangeType#CONFIG_CHANGE} record (D-52). */
@@ -417,6 +475,9 @@ public class BatchControlGlobalConfiguration extends GlobalConfiguration {
         diff(changes, "retentionMonths", before.retentionMonths, after.retentionMonths);
         diff(changes, "emailNotifications", before.emailNotifications, after.emailNotifications);
         diff(changes, "notifyBeforeExpiryMinutes", before.notifyBeforeExpiryMinutes, after.notifyBeforeExpiryMinutes);
+        // D-88: each channel by type, name, credential ids, folder, events, includeReason and
+        // mentionGroupId; a channel holds credential ids only, so no URL or secret can appear here.
+        diff(changes, "notificationChannels", describeChannels(before.channels()), describeChannels(after.channels()));
         return String.join("; ", changes);
     }
 
@@ -624,6 +685,173 @@ public class BatchControlGlobalConfiguration extends GlobalConfiguration {
         }
         hudson.PluginWrapper mailer = jenkins.getPluginManager().getPlugin("mailer");
         return mailer != null && mailer.isActive();
+    }
+
+    // ---------------------------------------------------------------- chat and webhook channels (D-88)
+
+    /** The form key (and JCasC attribute) of the channel list. */
+    static final String CHANNELS_KEY = "notificationChannels";
+
+    /**
+     * R1: the form key of the hidden marker the page sends while it shows the editable channel
+     * list; never bound or stored.
+     */
+    static final String CHANNELS_SHOWN_KEY = "notificationChannelsShown";
+
+    /** The label of the channel section in validation messages. */
+    static final String LABEL_CHANNELS = "Chat and webhook notifications";
+
+    /** The configured chat and webhook channels; never {@code null}, empty by default. */
+    public List<NotificationChannel> getNotificationChannels() {
+        return new ArrayList<>(channels());
+    }
+
+    /**
+     * Replaces the channel list (JCasC, scripts). {@code null} is an empty list and {@code null}
+     * entries are dropped. The web form does not come through here: {@link #configure} replaces the
+     * list only for an {@code Overall/Administer} holder, with the same checks.
+     *
+     * @throws IllegalArgumentException when a channel has no name, two channels have the same
+     *                                  (trimmed, case-sensitive) name (D-88 A1), a channel has no
+     *                                  credential or a Slack user group id is not one (R4); the
+     *                                  message names the channel. The list is then unchanged, and a
+     *                                  JCasC import fails with this message
+     */
+    @DataBoundSetter
+    public void setNotificationChannels(List<NotificationChannel> notificationChannels) {
+        List<NotificationChannel> sanitized = new ArrayList<>();
+        if (notificationChannels != null) {
+            for (NotificationChannel channel : notificationChannels) {
+                if (channel != null) {
+                    sanitized.add(channel);
+                }
+            }
+        }
+        ChannelProblem problem = channelsProblem(sanitized);
+        if (problem != null) {
+            throw new IllegalArgumentException(problem.message());
+        }
+        List<NotificationChannel> previous = channels();
+        this.notificationChannels = sanitized;
+        if (!candidate) {
+            // D-88 A5, R2: a removed, renamed or changed channel's queued deliveries stop here.
+            ChannelNotifier.channelsReplaced(previous, sanitized);
+        }
+    }
+
+    /** A refused channel list: the message, and the form field it is shown next to. */
+    record ChannelProblem(String message, String field) {
+    }
+
+    /**
+     * The one check of a channel list, for the form save and for {@link #setNotificationChannels}
+     * (JCasC, scripts) alike (R6), channel by channel in the page's order:
+     * <ul>
+     *   <li>D-88 A1 (spec review B-1, m-5; security-41 S-41-03): executors and the failure monitor
+     *       are keyed by channel name, so every channel needs a name and no two may share one
+     *       (compared trimmed and case-sensitively). A duplicate names both positions (UX-3);</li>
+     *   <li>R4: every channel needs the credential holding its webhook URL, and a Slack user group
+     *       id must be {@code S} followed by up to 19 uppercase letters and digits.</li>
+     * </ul>
+     * Returns the first problem, or {@code null}.
+     */
+    @edu.umd.cs.findbugs.annotations.CheckForNull
+    static ChannelProblem channelsProblem(List<NotificationChannel> channels) {
+        Map<String, Integer> firstPosition = new HashMap<>();
+        int position = 0;
+        for (NotificationChannel channel : channels) {
+            position++;
+            String name = Util.fixEmptyAndTrim(channel.getName());
+            if (name == null) {
+                return new ChannelProblem(blankNameMessage(position), "name");
+            }
+            Integer first = firstPosition.putIfAbsent(name, position);
+            if (first != null) {
+                return new ChannelProblem(duplicateNameMessage(first, position, name), "name");
+            }
+            String which = "channel " + position + " ('" + name + "')";
+            if (Util.fixEmptyAndTrim(channel.getCredentialsId()) == null) {
+                return new ChannelProblem(LABEL_CHANNELS + ": " + which + " needs a credential holding the webhook URL.",
+                        "credentialsId");
+            }
+            if (channel instanceof SlackChannel) {
+                String mention = ((SlackChannel) channel).getMentionGroupId();
+                if (mention != null && !SlackChannel.isValidMentionGroupId(mention)) {
+                    return new ChannelProblem(LABEL_CHANNELS + ": " + which + ": '" + mention + "' is not a Slack user"
+                            + " group id. It starts with S followed by up to 19 uppercase letters and digits, for"
+                            + " example S0614TZR7.", "mentionGroupId");
+                }
+            }
+        }
+        return null;
+    }
+
+    static String blankNameMessage(int position) {
+        return LABEL_CHANNELS + ": channel " + position + " needs a name.";
+    }
+
+    /** UX-3: {@code first} and {@code second} are 1-based positions on the page. */
+    static String duplicateNameMessage(int first, int second, String name) {
+        return LABEL_CHANNELS + ": channels " + first + " and " + second + " are both named '" + name
+                + "'. Each channel needs a name of its own.";
+    }
+
+    private List<NotificationChannel> channels() {
+        List<NotificationChannel> channels = notificationChannels;
+        return channels == null ? Collections.emptyList() : channels;
+    }
+
+    /**
+     * Whether the current user may add, change or remove channels: {@code Overall/Administer} only
+     * (D-88). The configuration page shows the list read-only to everyone else.
+     */
+    public boolean isNotificationChannelsEditable() {
+        return mayConfigureChannels();
+    }
+
+    private static boolean mayConfigureChannels() {
+        Jenkins jenkins = Jenkins.getInstanceOrNull();
+        return jenkins != null && jenkins.hasPermission(Jenkins.ADMINISTER);
+    }
+
+    /**
+     * R1: whether a submission carries a channel list: the list itself under {@link #CHANNELS_KEY}
+     * (an object, an array or JSON null), or the page's {@link #CHANNELS_SHOWN_KEY} marker, which
+     * says an editable list was shown, so no list means its last channel was deleted. Without
+     * either (a partial submission) the stored list is kept, like every other field the submission
+     * does not carry. The marker is removed from {@code form} here, so it is never bound or stored.
+     */
+    private static boolean channelsSubmitted(JSONObject form) {
+        boolean shown = form.remove(CHANNELS_SHOWN_KEY) != null;
+        return form.has(CHANNELS_KEY) || shown;
+    }
+
+    /**
+     * The channels of a submission: the hetero list under {@link #CHANNELS_KEY}, one object or an
+     * array; no value is an empty list (as for every hetero list in Jenkins, the page sends nothing
+     * once the last channel is deleted).
+     */
+    private static List<NotificationChannel> channelsOf(StaplerRequest2 req, Object submitted) throws FormException {
+        if (submitted == null || submitted instanceof net.sf.json.JSONNull) {
+            return new ArrayList<>();
+        }
+        List<NotificationChannel> channels = new ArrayList<>();
+        for (NotificationChannel channel
+                : Descriptor.newInstancesFromHeteroList(req, submitted, NotificationChannel.all())) {
+            if (channel != null) {
+                channels.add(channel);
+            }
+        }
+        return channels;
+    }
+
+    /** D-52: the channels as described in a CONFIG_CHANGE record (no URL or secret). */
+    private static List<String> describeChannels(List<NotificationChannel> channels) {
+        List<String> descriptions = new ArrayList<>();
+        for (NotificationChannel channel : channels) {
+            descriptions.add(channel.describe());
+        }
+        return descriptions;
     }
 
     // ---------------------------------------------------------------- validation (e2e-03 DEF-08)

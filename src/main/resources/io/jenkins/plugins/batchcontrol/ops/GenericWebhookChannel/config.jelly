@@ -1,0 +1,49 @@
+<?jelly escape-by-default='true'?>
+<!-- D-88 (SPEC item 13): one generic JSON webhook in the "Chat and webhook notifications" list
+     of the Batch Control configuration. Rendered only for Overall/Administer: everyone else reads
+     the list's summary (BatchControlGlobalConfiguration/config.jelly). The generic webhook adds
+     the optional signing credential.
+     The help files of the fields every channel type shares (name, credentialsId, folder, events,
+     includeReason) are in NotificationChannel/; core finds them through the class hierarchy.
+     Events: one hidden empty "events" value says the boxes were shown, so unchecking every box
+     stores an explicit empty subscription; each checked box adds its event name
+     (NotificationChannelDescriptor#newInstance). A new channel starts with the default
+     subscription (every event but "Change window ends soon"). The labels are the channel titles
+     (NotificationEvent#getChannelTitle, D-88 UX-1): they describe what a shared channel receives,
+     never "your decision" or "routed to you" as the e-mail to one approver does.
+     Credentials (D-88 UX-8): the credentials plugin's c:select, which adds that plugin's "Add"
+     menu for the stores the user may write. Its context is Jenkins, so the menu offers the system store,
+     the store the list is filled from. Both of its calls stay POST: the list is filled by core's
+     updateListBox (always POST, with the crumb), and the check is POST (checkMethod="post",
+     doCheck*CredentialsId is @POST). -->
+<j:jelly xmlns:j="jelly:core" xmlns:f="/lib/form" xmlns:c="/lib/credentials">
+  <f:entry title="Name" field="name">
+    <f:textbox/>
+  </f:entry>
+  <f:entry title="Webhook URL credential" field="credentialsId">
+    <c:select context="${app}" checkMethod="post"/>
+  </f:entry>
+  <f:entry title="Signing secret credential" field="signingCredentialsId">
+    <c:select context="${app}" checkMethod="post"/>
+  </f:entry>
+  <f:entry title="Folder" field="folder">
+    <f:textbox/>
+  </f:entry>
+  <f:entry title="Events" help="${descriptor.getHelpFile('events')}">
+    <input type="hidden" name="events" value=""/>
+    <j:forEach var="e" items="${descriptor.allEvents}">
+      <div>
+        <f:checkbox name="events" json="${e.name()}" title="${e.channelTitle}"
+                    checked="${instance == null ? descriptor.defaultEvents.contains(e) : instance.events.contains(e)}"/>
+      </div>
+    </j:forEach>
+  </f:entry>
+  <f:entry field="includeReason">
+    <f:checkbox title="Include the request's reason and details"/>
+  </f:entry>
+  <!-- POST with the crumb (core's validateButton script); doTestChannel checks Overall/Administer
+       and answers only the HTTP status or a fixed failure kind. It uses the credential chosen
+       here, saved or not. -->
+  <f:validateButton title="Send test message" progress="Sending the test message..." method="testChannel"
+                    with="credentialsId,signingCredentialsId"/>
+</j:jelly>

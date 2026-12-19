@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # CI e2e runner: one shard of the scripted e2e pass on a fresh Jenkins with JaCoCo coverage.
 #
-#   e2e/ci/run.sh <k>/<N>          e.g. e2e/ci/run.sh 2/9
+#   e2e/ci/run.sh <k>/<N>          e.g. e2e/ci/run.sh 2/10
 #
 # Shard k is group k of ci/shard.py GROUPS (`ci/shard.py check` lists them); N must be the number of groups, checked
 # before anything starts (exit 64 otherwise).
@@ -114,6 +114,7 @@ DRIVER_OUT+=(r26/out)  # e2e-26 (wave B: #36, #34, #32, #33), on its own line
 DRIVER_OUT+=(h3/out)  # gap H3 (upgrade from the released plugin), on its own line
 DRIVER_OUT+=(r29/out)  # e2e-29 (core-flow gaps), on its own line
 DRIVER_OUT+=(r30/out)  # e2e-30 (coverage-gap units, docs/reports/e2e-21.md), on its own line
+DRIVER_OUT+=(r31/out)  # e2e-31 (D-88 chat and webhook channels), on its own line
 for d in "${DRIVER_OUT[@]}"; do
   if [ -d "$E2E/$d" ] && [ -n "$(ls -A "$E2E/$d" 2>/dev/null)" ]; then mkdir -p "$prev/$(dirname "$d")"; mv "$E2E/$d" "$prev/$d"; fi
 done
@@ -144,6 +145,9 @@ def a = rt.getMethod('getAgent').invoke(null); a.dump(false); return 'dumped ses
     compose logs --no-color --timestamps jenkins > "$OUT/jenkins.log" 2>&1
     echo "jenkins_exit=$(docker inspect -f '{{.State.ExitCode}} oom={{.State.OOMKilled}}' "$JENKINS_CONTAINER" 2>/dev/null)" >> "$OUT/build-info.txt"
     echo "severe_lines=$(grep -c 'SEVERE' "$OUT/jenkins.log")" >> "$OUT/build-info.txt"
+    # e2e-31: the mock webhook receiver r31/channels.py starts on the project's network (it removes it itself; this
+    # covers a step killed by its timeout); it is no compose service, so it must go before the network does
+    if [ "${BC_KEEP:-0}" != 1 ]; then docker rm -f "$JENKINS_CONTAINER-r31-receiver" >/dev/null 2>&1 || true; fi
     if [ "${BC_KEEP:-0}" != 1 ]; then compose down -v --remove-orphans >/dev/null 2>&1; fi
   fi
   # gap H3: the upgrade unit's own controller (h3/upgrade.py removes it itself; this covers a step killed by its timeout)
@@ -163,6 +167,7 @@ trap finish EXIT
 
 # ---------------------------------------------------------------- 4./5. stack
 log "starting $BC_PROJECT on port $BC_PORT"
+docker rm -f "$JENKINS_CONTAINER-r31-receiver" >/dev/null 2>&1 || true  # e2e-31: a receiver left by a killed run
 compose down -v --remove-orphans >/dev/null 2>&1 || true
 STACK_UP=1
 if ! compose up -d --build --quiet-pull > "$OUT/compose-up.log" 2>&1; then

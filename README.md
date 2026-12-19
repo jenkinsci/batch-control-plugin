@@ -50,6 +50,11 @@ demo in [`demo/`](demo/README.md).
 - **Incidents.** Failed and unstable runs open an incident (the default;
   aborted runs can be added in the settings) with the last 100 console lines,
   to acknowledge, resolve and rerun through a request.
+- **Chat and webhook notifications.** Approvers hear about requests in Slack,
+  Microsoft Teams (Workflows), Google Chat or any receiver of a signed JSON
+  webhook. The message links to the request, and the decision is still made in
+  Jenkins. Off until a Jenkins administrator adds a channel
+  ([setup](docs/USER-GUIDE.md#chat-and-webhook-notifications)).
 - **Fits your security setup.** Works through Batch Control variants of Matrix
   Authorization Strategy and Role-based Authorization Strategy; e-mail
   notifications (off by default); configurable with Configuration as Code.
@@ -97,8 +102,8 @@ approved window closes by itself when the time is up.
 ## Requirements
 
 - **Jenkins 2.568.3 or newer** on **Java 21 or 25**.
-- **Required plugins:** `cloudbees-folder`, `ionicons-api` and `caffeine-api`,
-  resolved for you on installation.
+- **Required plugins:** `cloudbees-folder`, `ionicons-api`, `caffeine-api`,
+  `credentials` and `plain-credentials`, resolved for you on installation.
 - **An authorization strategy that draws a permission matrix**, such as Matrix
   Authorization Strategy or Role-based Authorization Strategy; the Batch
   Control permissions cannot be assigned on "Logged-in users can do anything".

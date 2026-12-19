@@ -30,6 +30,7 @@
 | 재시작 복구 | `@Initializer(after = InitMilestone.JOB_CONFIG_ADAPTED)` | APPROVED 미투입 요청 재투입, 만료 처리 |
 | 관리 경고 | `hudson.model.AdministrativeMonitor` | 권한 부여 없이 Configure를 가진 사용자 감지 |
 | 전역 설정 | `jenkins.model.GlobalConfiguration` | JCasC는 2차 |
+| Chat and webhook notifications (D-88) | `ops.BatchControlNotifier` implementation `ops.ChannelNotifier`; channel types are `ops.NotificationChannel` `Describable`s with `@Symbol` (`SlackChannel`, `TeamsChannel`, `GoogleChatChannel`, `GenericWebhookChannel`); `ops.WebhookPoster` on `ProxyConfiguration`; `ops.ChannelFailureMonitor` (`AdministrativeMonitor`) | Webhook URLs and signing secrets are Secret text credentials (credentials, plain-credentials). The channel list is a field of the global configuration, so no new file format. Delivery has its own bounded single-thread executor, separate from the e-mail path |
 
 ## 3. 패키지 구조
 
@@ -42,7 +43,7 @@ io.jenkins.plugins.batchcontrol
 ├── policy/       ApprovalPolicy(누가 결재 가능한가), RunRequestService, GrantRequestService (상태 전이의 유일한 진입점)
 ├── queue/        ApprovalQueueDecisionHandler, ApprovedRunAction, ApprovedCause
 ├── listener/     ItemChangeListener, ConfigSnapshotListener, RunRecordListener, DeleteVetoListener
-├── ops/          IncidentService, ExpiryPeriodicWork, RetentionPeriodicWork, StartupRecovery, ConfigureWithoutGrantMonitor
+├── ops/          IncidentService, ExpiryPeriodicWork, RetentionPeriodicWork, StartupRecovery, ConfigureWithoutGrantMonitor, notifications (BatchControlNotifier, NotificationDispatcher, MailNotifier, ChannelNotifier, NotificationChannel and its channel types, WebhookPoster, ChannelFailureMonitor)
 ├── action/       BatchControlRootAction(전역 /batch-control/) + RequestsSection, GrantsSection, ActiveGrantsSection, DashboardSection, IncidentsSection, HistorySection, ChangesSection, JobRequestAction(잡별 요청 화면), JobGrantRequestAction
 └── ui/           뷰 모델, 페이징, 필터 파서
 ```
