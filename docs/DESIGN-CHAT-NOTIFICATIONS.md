@@ -295,8 +295,8 @@ platform does not parse, and escapes where it must.
 | Channel | Payload | Where user text goes | What stops injection |
 |---|---|---|---|
 | Slack | Block Kit (`header`, `section` with `fields`, a context line) plus a top-level `text` fallback for notifications | `plain_text` objects only | `plain_text` is never parsed for mentions or links; the fallback `text` escapes `&`, `<`, `>`; `link_names` and `parse` are never sent; the link is a `mrkdwn` `<url\|Open request>` built from the configured Jenkins URL and a fixed label |
-| Microsoft Teams | Adaptive Card 1.4 in a `message` attachment, for the Workflows template "Send webhook alerts to a channel" (formerly "Post to a channel when a webhook request is received") | `RichTextBlock` → `TextRun` | `TextRun` is not parsed as Markdown; no mention entities are sent, and every `<` in user text is followed by U+2060 WORD JOINER, because Workflows turns a plain `<at>…</at>` into a mention; the link is `Action.OpenUrl` |
-| Google Chat | `cardsV2` with a header and `decoratedText` widgets | widget `text` | Card text accepts an HTML subset, so `&`, `<`, `>`, `"` are HTML-escaped; header title, subtitle and labels are fixed plugin strings (their formatting is undocumented); no top-level `text` (where `<users/all>` would ping); the link is an `openLink` button |
+| Microsoft Teams | Adaptive Card 1.4 in a `message` attachment (`contentUrl` sent as `null`, which Microsoft's webhook schema lists as required), for the Workflows template "Send webhook alerts to a channel" (formerly "Post to a channel when a webhook request is received") | `RichTextBlock` → `TextRun` | `TextRun` is not parsed as Markdown; no mention entities are sent, and every `<` in user text is followed by U+2060 WORD JOINER, because Workflows turns a plain `<at>…</at>` into a mention; the link is `Action.OpenUrl` |
+| Google Chat | `cardsV2` with a header and `decoratedText` widgets | widget `text` | Card text accepts an HTML subset, so `&`, `<`, `>`, `"` are HTML-escaped; header title, subtitle and labels are fixed plugin strings (their formatting is undocumented); no top-level `text` (where `<users/all>` would ping); `fallbackText`, which Google uses for mobile notifications, is `Batch Control: <channel title>`, plugin strings only; line breaks in card text are sent as `<br>`, after escaping; the link is an `openLink` button |
 | Generic webhook | Fixed JSON document, schema version `1` | JSON string values | The receiver gets data, not markup; JSON encoding by the library, never by string concatenation |
 
 Fields that are not parsed for markup can still be auto-linked by a client: a
@@ -323,13 +323,13 @@ Generic webhook document:
   "title": "New request awaiting a decision",
   "kind": "RUN",
   "action": null,
-  "requestId": "20261217-101500-a1b2c3",
+  "requestId": "4b58b0bc-6d14-48ef-a402-664300e11d7d",
   "subject": "payments/nightly-settlement",
   "requester": "alice",
   "approvers": ["bob", "carol"],
   "actor": null,
   "notices": [],
-  "url": "https://jenkins.example.com/batch-control/requests/20261217-101500-a1b2c3/",
+  "url": "https://jenkins.example.com/batch-control/requests/4b58b0bc-6d14-48ef-a402-664300e11d7d/",
   "sentAt": "2026-12-17T01:15:00Z",
   "reason": "…",
   "details": ["…"]
@@ -367,7 +367,9 @@ The fixed schema is deliberate: no user-defined templates (section 10).
   Interactive CI does; any other scheme is refused. The real Slack, Teams and
   Google Chat URLs are HTTPS anyway, so an HTTPS-only rule for them would
   protect little, and `http://` keeps self-hosted relays and the tests' local
-  receiver possible. (Changed at implementation start, 2026-12-18.)
+  receiver possible. (Changed at implementation start, 2026-12-18.) Google Chat
+  turns an `http://` button link into `https://`, so its "Open request" button
+  works only when Jenkins answers over HTTPS.
 - **Retries.** Up to two retries, after 2 s and 10 s, when nothing was sent (a
   refused connection, a connect timeout, an unknown host), on HTTP 429
   (honouring `Retry-After` given in seconds or as an HTTP-date, capped at 30 s)
