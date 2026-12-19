@@ -316,7 +316,11 @@ offers the two kinds.
   driver properties load classes or write files.
 - **Schema:** default `batch_control`, a lower-case identifier.
 - **TLS mode:** `verify-full` (default), `verify-ca` or `require`. `disable`, a
-  connection without TLS, is accepted only to a loopback address.
+  connection without TLS, is accepted only to a loopback address. The two
+  `verify` modes check the server certificate against the Java trust store of
+  the Jenkins controller, as every other `https` connection of Jenkins does, not
+  against a file in the home directory of the Jenkins user (the driver's own
+  default). `require` encrypts without checking the certificate.
 - **Credential:** a Username with password credential.
 - The kind is offered only while the PostgreSQL API plugin, which carries the
   driver, is installed. It is an optional dependency, as in Pipeline Maven
