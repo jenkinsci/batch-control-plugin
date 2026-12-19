@@ -13,6 +13,25 @@
 
 ---
 
+## 2026-12-19 — D-88 payloads match the published formats (note 406)
+- Owner request: check that Slack, Teams and Google Chat really get the data. With no account on those platforms yet, e2e-tester captured the eight real bodies (test message and REQUEST_CREATED per type) of 605ecde5 at a mock receiver and checked them against the Adaptive Card schema, the Chat API discovery document, Slack's Block Kit rules and the generic webhook docs (HMAC recomputed). Nothing a platform would reject. The Teams card rendered cleanly in the Adaptive Cards Designer (main session, Chrome).
+- Contract PC-1..PC-4 (scratchpad payload-conformance-contract.md), from the gaps found:
+  - PC-1: Teams `attachments[0].contentUrl` is sent as JSON null (Microsoft's webhook schema lists it as required).
+  - PC-2: Google Chat gets `fallbackText` = `Batch Control: <channel title>`, plugin strings only; still no top-level `text`.
+  - PC-3: Google Chat card text sends line breaks as `<br>`, after the HTML escaping.
+  - PC-4: docs. Google Chat turns http button links into https; the generic example uses a UUID request id (D-68).
+- Delegated:
+  - test-author ← T-13-127..132, note 406. Red 6 of 6 on f9eae6dd (no implementation); green with the fix.
+  - core-dev ← ab6afda3 (TeamsChannel, GoogleChatChannel).
+  - release-manager ← USER-GUIDE and LIMITATIONS (62 updated, 72 new), ad7b94c4.
+  - main session ← DESIGN-CHAT-NOTIFICATIONS (f9eae6dd).
+- Results: `Channel*Test` 109/0, SpotBugs 0 (local, JDK 25); the full suite is left to CI.
+- Not covered:
+  - real rendering on the three platforms (needs accounts; a free Slack workspace is the next step);
+  - whether Slack shows `&` and `>` in `plain_text` as typed (Slack's docs disagree);
+  - U+2028/U+2029 in Google Chat card text.
+- Open requests: none.
+
 ## 2026-12-19 — CONFIGURE diffs apply core's Extended Read redactions
 - `SecretMasker` masks encrypted `Secret` values and elements named after its four keywords. It did not apply the `ExtendedReadRedaction` extensions that core uses for the Extended Read view of `config.xml`. The credentials plugin registers one for `SecretBytes`, so the uploaded keystore of a certificate credential (`<uploadedKeystoreBytes>`) was stored and shown as its `SecretBytes` value.
 - Delegated:
