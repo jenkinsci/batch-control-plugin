@@ -603,7 +603,8 @@ public final class ExportingStore implements Store {
         Files.createDirectories(dir);
         boolean created = !Files.exists(file);
         long start;
-        try (FileChannel channel = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE)) {
+        try (FileChannel channel = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.READ,
+                StandardOpenOption.WRITE)) {
             long end = channel.size();
             String text = line + "\n";
             start = end;

@@ -94,7 +94,7 @@ public class WebhookExportTarget extends ExportTarget {
         try {
             uri = ExportBridge.webhookUri(credentialsId);
         } catch (ExportBridge.Problem e) {
-            return !ExportBridge.unsupportedUrl().equals(e.getMessage());
+            return !ExportBridge.unsupportedUrl().equals(e.getKind());
         }
         return WebhookWriter.allowed(uri);
     }

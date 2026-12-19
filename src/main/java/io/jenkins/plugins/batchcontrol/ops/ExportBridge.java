@@ -25,8 +25,16 @@ public final class ExportBridge {
     public static final class Problem extends Exception {
         private static final long serialVersionUID = 1L;
 
-        Problem(String kind) {
-            super(kind, null, false, false);
+        private final String kind;
+
+        Problem(DeliveryFailure failure) {
+            super(failure.getMessage(), null, false, false);
+            this.kind = failure.getKind();
+        }
+
+        /** The fixed failure kind, without the credential id the message may name. */
+        public String getKind() {
+            return kind;
         }
     }
 
@@ -39,7 +47,7 @@ public final class ExportBridge {
         try {
             return ChannelCredentials.secretText(credentialsId);
         } catch (DeliveryFailure e) {
-            throw new Problem(e.getMessage());
+            throw new Problem(e);
         }
     }
 
@@ -48,7 +56,7 @@ public final class ExportBridge {
         try {
             return ChannelCredentials.webhookUri(credentialsId);
         } catch (DeliveryFailure e) {
-            throw new Problem(e.getMessage());
+            throw new Problem(e);
         }
     }
 
