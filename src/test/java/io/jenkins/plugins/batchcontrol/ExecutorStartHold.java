@@ -11,6 +11,7 @@ import java.util.Arrays;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import jenkins.model.Jenkins;
 import org.jvnet.hudson.reactor.Milestone;
@@ -18,9 +19,9 @@ import org.jvnet.hudson.reactor.Milestone;
 /**
  * Holds the executor that starts one restored queue item inside core's start of a build, after
  * the build exists and before the item's actions are copied onto it, while Jenkins completes its
- * startup (matrix note 383, issue #203), or, armed by {@link #armUntilReleased}, holds the executor
- * that starts one queue item there until the test releases it or the executor is interrupted
- * (matrix notes 385 and 387, issues #204 and #206).
+ * startup and the restart recovery runs (matrix notes 383 and 404, issue #203), or, armed by
+ * {@link #armUntilReleased}, holds the executor that starts one queue item there until the test
+ * releases it or the executor is interrupted (matrix notes 385 and 387, issues #204 and #206).
  *
  * <p>Core 2.568.3's {@code hudson.model.Executor#run} starts a queue item in two steps. Under the
  * queue lock ({@code Queue.callWithLock}) it removes the item from the pending list
@@ -38,9 +39,11 @@ import org.jvnet.hudson.reactor.Milestone;
  * <ul>
  *   <li>The hold. On an {@link Executor} thread whose current work unit is the armed restored
  *       item, it holds the first call until Jenkins has reached {@code InitMilestone.COMPLETED}
- *       and {@link #MARGIN_MILLIS} more have passed, at most {@link #HOLD_LIMIT_SECONDS} from the
- *       catch. Calls on other threads, for other jobs or for other queue items pass at once (the
- *       other executors' calls are counted).</li>
+ *       and the test's signal of the restart recovery (the {@code recoveryActed} given to
+ *       {@link #arm}) has turned true, and then {@link #MARGIN_MILLIS} more, which bound the rest
+ *       of the recovery's pass. It waits for the two at most {@link #RECOVERY_LIMIT_SECONDS} from
+ *       the catch, then lets the executor go without the margin. Calls on other threads, for other
+ *       jobs or for other queue items pass at once (the other executors' calls are counted).</li>
  *   <li>The gate. Registered in {@code META-INF/services/hudson.init.InitReactorListener} (core
  *       reads that file with a {@code ServiceLoader} when it builds the startup reactor, and calls
  *       those listeners before its own, which sets {@code Jenkins#getInitLevel()}), it holds the
@@ -50,9 +53,11 @@ import org.jvnet.hudson.reactor.Milestone;
  *       completes; the gate makes it "before", which a slow startup also produces.</li>
  * </ul>
  *
- * <p>A test that arms it must assert {@link #restoredCatches()} is 1 and
- * {@link #completedWhileHeld()} is true: otherwise the hold never sat in the gap while startup
- * completed, and the test measured nothing.
+ * <p>A test that arms it must assert {@link #restoredCatches()} is 1, {@link #completedWhileHeld()}
+ * is true and {@link #recoveryActedWhileHeld()} is true: otherwise the hold never sat in the gap
+ * while startup completed, or the restart recovery, which runs after startup has completed (since
+ * issue #200, from a timer), did not run while the executor was held (matrix note 404), and the
+ * test measured nothing.
  *
  * <p>The second mode, {@link #armUntilReleased}, is for a running Jenkins (no restart). The hold
  * catches the executor of the armed queue item in the same place, and holds it until the test
@@ -74,8 +79,14 @@ public final class ExecutorStartHold implements InitReactorListener {
     /** The longest the executor is held, from the catch. */
     static final long HOLD_LIMIT_SECONDS = 15;
 
-    /** How long the executor stays held after Jenkins has reached {@code COMPLETED}. */
+    /**
+     * How long the startup hold keeps the executor after Jenkins has reached {@code COMPLETED} and
+     * the recovery's signal has turned true (the later of the two).
+     */
     static final long MARGIN_MILLIS = 2_000;
+
+    /** The longest the startup hold waits for {@code COMPLETED} and the recovery's signal, from the catch. */
+    static final long RECOVERY_LIMIT_SECONDS = 30;
 
     /** The longest the {@code COMPLETED} milestone waits for the catch. */
     static final long GATE_LIMIT_SECONDS = 15;
@@ -107,22 +118,33 @@ public final class ExecutorStartHold implements InitReactorListener {
         volatile boolean holding;
         volatile Boolean releasedByTest;
         volatile Boolean interruptedWhileHeld;
+        /** The test's signal that the restart recovery has acted; {@code null} for {@link #armUntilReleased}. */
+        final BooleanSupplier recoveryActed;
+        volatile Boolean recoveryActedAtCatch;
+        volatile Long recoveryActedAfterMillis;
+        volatile Long recoveryActedAfterCompletedMillis;
+        volatile Boolean marginHeld;
+        volatile String recoverySignalFailure;
 
-        Armed(String job, long restoredItemId, Predicate<Queue.Item> marked, CountDownLatch release) {
+        Armed(String job, long restoredItemId, Predicate<Queue.Item> marked, CountDownLatch release,
+                BooleanSupplier recoveryActed) {
             this.job = job;
             this.restoredItemId = restoredItemId;
             this.marked = marked;
             this.release = release;
+            this.recoveryActed = recoveryActed;
         }
     }
 
     /**
      * Arms the hold for the executor that starts queue item {@code restoredItemId} of
      * {@code jobFullName}. {@code marked} tells which queue items carry the request's marker; the
-     * hold counts them while it holds.
+     * hold counts them while it holds. {@code recoveryActed} turns true, and stays true, once the
+     * restart recovery has had an observable effect; the hold reads it at the catch and while it
+     * holds, and holds until it is true (see the class comment).
      */
-    static void arm(String jobFullName, long restoredItemId, Predicate<Queue.Item> marked) {
-        armed = new Armed(jobFullName, restoredItemId, marked, null);
+    static void arm(String jobFullName, long restoredItemId, Predicate<Queue.Item> marked, BooleanSupplier recoveryActed) {
+        armed = new Armed(jobFullName, restoredItemId, marked, null, recoveryActed);
     }
 
     /**
@@ -131,7 +153,7 @@ public final class ExecutorStartHold implements InitReactorListener {
      * {@link #HOLD_LIMIT_SECONDS} from the catch. The startup gate stays inert.
      */
     static void armUntilReleased(String jobFullName, long itemId) {
-        armed = new Armed(jobFullName, itemId, item -> false, new CountDownLatch(1));
+        armed = new Armed(jobFullName, itemId, item -> false, new CountDownLatch(1), null);
     }
 
     /** Waits until the hold has caught the armed item's executor; false if it did not within the time given. */
@@ -205,10 +227,12 @@ public final class ExecutorStartHold implements InitReactorListener {
 
     private static void hold(Armed a, Executor executor, Job<?, ?> job) {
         long caughtAt = System.nanoTime();
-        long deadline = caughtAt + TimeUnit.SECONDS.toNanos(HOLD_LIMIT_SECONDS);
+        long deadline = caughtAt + TimeUnit.SECONDS.toNanos(RECOVERY_LIMIT_SECONDS);
         recordCatch(a, executor, job);
+        a.recoveryActedAtCatch = recoveryActed(a);
         a.caught.countDown();
         Long completedAt = null;
+        Long actedAt = null;
         try {
             while (true) {
                 long now = System.nanoTime();
@@ -216,12 +240,26 @@ public final class ExecutorStartHold implements InitReactorListener {
                     completedAt = now;
                     a.completedAfterMillis = TimeUnit.NANOSECONDS.toMillis(now - caughtAt);
                 }
+                if (actedAt == null && recoveryActed(a)) {
+                    actedAt = now;
+                    a.recoveryActedAfterMillis = TimeUnit.NANOSECONDS.toMillis(now - caughtAt);
+                    if (completedAt != null) {
+                        a.recoveryActedAfterCompletedMillis = TimeUnit.NANOSECONDS.toMillis(now - completedAt);
+                    }
+                }
                 long marked = Arrays.stream(Jenkins.get().getQueue().getItems()).filter(a.marked).count();
                 if (marked > 0 && a.markedItemFirstSeenMillis == null) {
                     a.markedItemFirstSeenMillis = TimeUnit.NANOSECONDS.toMillis(now - caughtAt);
                 }
                 a.markedItemsSeen = Math.max(a.markedItemsSeen, (int) marked);
-                if ((completedAt != null && now - completedAt >= TimeUnit.MILLISECONDS.toNanos(MARGIN_MILLIS)) || now >= deadline) {
+                if (completedAt != null && actedAt != null) {
+                    long readyAt = completedAt - actedAt > 0 ? completedAt : actedAt;
+                    if (now - readyAt >= TimeUnit.MILLISECONDS.toNanos(MARGIN_MILLIS)) {
+                        a.marginHeld = true;
+                        break;
+                    }
+                } else if (now - deadline >= 0) {
+                    a.marginHeld = false;
                     break;
                 }
                 Thread.sleep(POLL_MILLIS);
@@ -231,6 +269,18 @@ public final class ExecutorStartHold implements InitReactorListener {
         }
         a.levelAtRelease = Jenkins.get().getInitLevel();
         a.heldMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - caughtAt);
+    }
+
+    /** Reads the test's recovery signal; a signal that throws counts as false and is reported by {@link #observed()}. */
+    private static boolean recoveryActed(Armed a) {
+        try {
+            return a.recoveryActed.getAsBoolean();
+        } catch (RuntimeException e) {
+            if (a.recoverySignalFailure == null) {
+                a.recoverySignalFailure = e.toString();
+            }
+            return false;
+        }
     }
 
     private static void holdUntilReleased(Armed a, Executor executor, Job<?, ?> job) {
@@ -290,6 +340,18 @@ public final class ExecutorStartHold implements InitReactorListener {
                 && a.levelAtRelease == InitMilestone.COMPLETED;
     }
 
+    /**
+     * Whether the restart recovery acted while the restored item's executor was held (matrix note
+     * 404): the test's signal was false at the catch, turned true before the release, and the hold
+     * then kept the executor {@link #MARGIN_MILLIS} more. False if the recovery acted before the
+     * catch, only after the release, or not at all.
+     */
+    static boolean recoveryActedWhileHeld() {
+        Armed a = armed;
+        return a != null && Boolean.FALSE.equals(a.recoveryActedAtCatch) && a.recoveryActedAfterMillis != null
+                && Boolean.TRUE.equals(a.marginHeld);
+    }
+
     /** Whether the build was in the job's build list at the catch, or {@code null} if nothing was caught. */
     static Boolean buildListedAtCatch() {
         Armed a = armed;
@@ -327,6 +389,10 @@ public final class ExecutorStartHold implements InitReactorListener {
                 + a.levelAtRelease + "; COMPLETED " + a.completedAfterMillis + " ms after the catch; held "
                 + a.heldMillis + " ms; at the catch the build was listed: " + a.buildListedAtCatch
                 + ", the item was queued: " + a.itemQueuedAtCatch + "; marked queue items seen while held: "
-                + a.markedItemsSeen + " (the first " + a.markedItemFirstSeenMillis + " ms after the catch)";
+                + a.markedItemsSeen + " (the first " + a.markedItemFirstSeenMillis + " ms after the catch)"
+                + "; the recovery's signal at the catch: " + a.recoveryActedAtCatch + ", first true "
+                + a.recoveryActedAfterMillis + " ms after the catch (" + a.recoveryActedAfterCompletedMillis
+                + " ms after COMPLETED), margin held: " + a.marginHeld
+                + (a.recoverySignalFailure == null ? "" : ", signal failed: " + a.recoverySignalFailure);
     }
 }
