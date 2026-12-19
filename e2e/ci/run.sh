@@ -113,6 +113,7 @@ DRIVER_OUT+=(r24/out)  # e2e-24 (wave A), on its own line
 DRIVER_OUT+=(r26/out)  # e2e-26 (wave B: #36, #34, #32, #33), on its own line
 DRIVER_OUT+=(h3/out)  # gap H3 (upgrade from the released plugin), on its own line
 DRIVER_OUT+=(r29/out)  # e2e-29 (core-flow gaps), on its own line
+DRIVER_OUT+=(r30/out)  # e2e-30 (coverage-gap units, docs/reports/e2e-21.md), on its own line
 DRIVER_OUT+=(r31/out)  # e2e-31 (D-88 chat and webhook channels), on its own line
 for d in "${DRIVER_OUT[@]}"; do
   if [ -d "$E2E/$d" ] && [ -n "$(ls -A "$E2E/$d" 2>/dev/null)" ]; then mkdir -p "$prev/$(dirname "$d")"; mv "$E2E/$d" "$prev/$d"; fi

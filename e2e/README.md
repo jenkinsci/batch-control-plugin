@@ -29,7 +29,7 @@ Jenkins: `http://localhost:${BC_PORT:-8080}/`. Mail sink UI and API (mailpit):
 
 The scripted part of the e2e passes (the e2e-11 round-3 checks as `r14/round3.py`, the e2e-12 crawl with its dialog
 cycles and targeted checks, the e2e-13 role-strategy profile as `r14/role/`, the e2e-14 DEF-07 recheck and the e2e-15
-multibranch checks, the e2e-16..29 drivers) as eight independent shards, each a fixed, named group of units ("Units
+multibranch checks, the e2e-16..30 drivers) as nine independent shards, each a fixed, named group of units ("Units
 and groups" below; the GitHub Actions jobs are named after the groups, `e2e (crawl and ui checks)` and so on). Each
 shard runs on a fresh Jenkins with the JaCoCo agent in its JVM, so the run also records which plugin code it executed;
 `ci/coverage-diff.py` then lists the lines a branch changed that no scenario executed. Made for GitHub Actions (one
@@ -229,6 +229,9 @@ The eighth group, `core windows and runs` (2026-11-26, e2e-29), holds `r29-windo
 so the e2e-29 units would have taken any of them above the heaviest. The workflow builds its matrix from
 `shard.py matrix`, so the new job needed no workflow change. `shard.py check` prints the current table.
 
+The ninth group, `recovery and gap checks` (2026-12-17, e2e-30), holds the six `r30-*` units of the coverage-gap audit
+(`docs/reports/e2e-21.md`), with `r30-restart` as its `last` unit (a graceful restart, then SIGKILLs). The reason is the
+same as for the eighth: every group already had its `last` unit and was at 19.4 to 22.0 minutes.
 The ninth group, `chat and webhook channels` (2026-12-18, e2e-31), holds `r31-channels`, the D-88 unit. No label fitted
 it, and the only group with room, `core windows and runs`, says something else; as its own job a red result also
 names the feature. It needs no `last` unit.
@@ -432,8 +435,8 @@ itself did not succeed. Its log gives the reason in one line.
   its mirrors.
 - Secrets: none. `run.sh` writes `e2e/.env` with random passwords and masks them (`::add-mask::`).
 - Durations: on the runner (run 37883661045, the five earlier groups) 19.8-35.0 min per shard job: about 3.2 min of
-  the job's own steps (Jenkins ready after 2.4-2.6 min, image build included), 3.1 min setup, then the units. The eight
-  groups are estimated at 20-29 min per job ("Job minutes", `shard.py check`), the eight in parallel after
+  the job's own steps (Jenkins ready after 2.4-2.6 min, image build included), 3.1 min setup, then the units. The nine
+  groups are estimated at 20-29 min per job ("Job minutes", `shard.py check`), the nine in parallel after
   `e2e build` (under 1 min), then about 1 min for `coverage`. `timeout-minutes: 90` leaves room; `BC_STEP_TIMEOUT`
   (default 2700 s) bounds one step.
 - Independence from the request form: `run.sh` and `shard.py` only start Jenkins, run the listed drivers and judge
@@ -1007,6 +1010,34 @@ that entry the same way; Cancel must leave a Batch Control strategy installed (O
 controls of `DESTRUCTIVE_CONTROLS` needs a row whose probe resolves). Screenshots `R21-D-<where>-control.png` and
 `-dialog.png`. Alone: `BC_UNITS=r21-reject-color PY=$PWD/venv/bin/python e2e/ci/run.sh 1/9` (about 6 minutes, most of
 it the shared setup).
+
+## e2e-30 driver (`r30/`): coverage gaps
+
+Written on 2026-12-17 from a coverage-gap audit of `main` a05f81ef (`docs/reports/e2e-21.md`): the plugin methods the
+JaCoCo record of the whole CI suite showed no scenario executing were sorted into reachable by a user (each got a check
+here), not reachable (the report names why and whether `src/test` covers it) and dead code. `r30/lib.py` loads
+`r29/lib.py` with screenshots in `screenshots/run-30/` and rows in `r30/out/`, and adds readers of the store inside the
+container (`records`, `container_file`, `container_ls`, through `docker cp`), the controller log since a moment
+(`log_since`), the plugin's clock (`at_clock` fixes `BatchClock` for one function and always resets it) and the coverage
+dump before a kill (`jacoco_dump`). Every check names its SPEC or decision row and has a guard; each driver arranges its
+own `r30-*` items and accounts in section A and puts back what it changes globally.
+
+| Driver | Unit (group `recovery and gap checks`) | What it proves | Real waits |
+|---|---|---|---|
+| `retention.py` | `r30-retention` | SPEC 12, 4, D-58a (5): retentionMonths 1 saved on the page; the daily work (run through the script console) deletes exactly the month M-2 (runs, changes, incident index and XML, diff patches) and the closed requests, ended windows and closed activation requests last active before M-1, keeps M-1, the current month and a window whose item is changed under it; exact RETENTION records; screens and summaries of both months; a second pass deletes nothing; after the review the window goes; the next run request runs | none: the history of M-2 and M-1 is made by the ordinary flows with the plugin clock fixed in that month |
+| `guard.py` | `r30-guard` | D-58, D-58a (2) (3), D-48, T-GAP-320: a widening of a guarded item's authorization by a Configure holder over HTTP (403, undone, GRANT_VIOLATION) or by a Pipeline `properties` step (undone, notice in the build log) is undone; a widening of a property the item already has is narrowed back to it; the administrator's save stands; the changed items follow a move out of the folder, a save of the folder, its rename on the rename page and a move below it | none |
+| `moves.py` | `r30-moves` | D-59, D-59a, D-40, D-40a, SPEC 9: a move on DELETE + name-restricted CREATE windows is allowed only for an admitted name (refusal names the window and the restriction, recorded) and starts over; CLI `create-job` and `copy-job` under a restricted CREATE window; a backtracking restriction is cut off at 50 ms and refuses (logged) | none |
+| `surfaces.py` | `r30-surfaces` | SPEC 4 (405 for PUT, DELETE, PATCH on every record page, nothing changed), D-66 (the old grants prefill link), security-10 S-02 (a run with 20 parameters on History and in the CSV), D-43 (two long Hangul job names sharing the stored prefix keep their own history), SPEC 5/6 (a Pipeline `properties` step sets job approvers and allowed upstream jobs; section J is red on `main`, see the report), D-47/D-51 (a person's naginator Retry refused and recorded) | none |
+| `role_form.py` | `r30-role-form` | SPEC 2, D-35a, T-GAP-260: "Batch Control: Role-Based Strategy" chosen and saved on Configure Global Security installs the variant with an admin role for the saver; a second save keeps every role and assignment; the strategy before is put back | none |
+| `restart.py` | `r30-restart` (`last`, first step) | D-51a, S-22-03: 23 refused Retry attempts by one person give 20 records, one summary and, at a graceful shutdown, one closing count of the last two; D-58c, S-31-03: a run replayed under a window is listed under the job's new name after a rename and after the restart (together with a replay made after the restart before any page read the index), and stays refused to the requester | a graceful restart |
+| `crash.py` | `r30-restart` (`last`, second step) | SPEC 4, 7 (#200, #202): SIGKILL within a second of an approval, before core saved `queue.xml`: the recovery queues the approved run once, its timeout counted from the recovery, and it runs once; a request whose queue item was cancelled is not resubmitted and expires (D-72b (7)); a kill around a build's start never runs it twice | 75 s of downtime per kill, three boots |
+
+`crash.py` dumps the coverage through the script console before each kill (a killed JVM writes no exec file) and
+retries the held case with a new job, at most three times, when core happened to save `queue.xml` before the kill.
+`restart.py` adds the account `r30-rb` through the script console again after the restart (JCasC re-applies the
+strategy at the start). `role_form.py` keeps the strategy before as XML in a system property and installs it again in
+its cleanup, also after a failure. Alone, on a fresh stack: `BC_UNITS=r30-retention,r30-guard,r30-moves,r30-surfaces,
+r30-role-form,r30-restart PY=$PWD/venv/bin/python e2e/ci/run.sh 9/9` (without spaces after the commas).
 
 ## e2e-29 driver (`r29/`): core-flow gaps
 
