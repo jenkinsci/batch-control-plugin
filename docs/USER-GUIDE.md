@@ -597,7 +597,12 @@ not match what you see, the platform's own documentation is the authority.
   then copy the URL with **More** → **Copy link**. It starts with
   `https://chat.googleapis.com/`. Incoming webhooks need a Business or
   Enterprise Google Workspace account, and an organisation can turn them off:
-  if **Add webhooks** cannot be clicked, yours has.
+  if **Add webhooks** cannot be clicked, yours has. Google Chat turns an
+  `http://` button link into `https://`, so the message's **Open request**
+  button works only when the Jenkins URL (**Manage Jenkins → System**, Jenkins
+  Location) also answers with `https://` in place of `http://`. Otherwise the
+  button opens a page that does not load, and approvers find the request under
+  **Batch Control** instead.
 - **Generic JSON webhook.** The URL of an endpoint you run that accepts a
   `POST` of the document described under [Receiving the generic
   webhook](#receiving-the-generic-webhook).
@@ -745,6 +750,9 @@ Slack, Teams and Google Chat an invisible character is put into web addresses,
 domain names and e-mail addresses for this, so such text does not paste back
 exactly ([Limitations](LIMITATIONS.md#chat-and-webhook-notifications)). Long
 values are shortened with a visible `…`. Slack messages show no link previews.
+In Google Chat, a reason written over several lines keeps its line breaks, and
+the **Open request** button needs a Jenkins URL that answers over HTTPS
+([step 1](#1-get-the-webhook-url)).
 
 ### Configuration as Code
 
@@ -850,13 +858,13 @@ The body has a fixed layout, schema version `1`; there are no templates. An
   "title": "Request approved",
   "kind": "RUN",
   "action": null,
-  "requestId": "20261217-101500-a1b2c3",
+  "requestId": "4b58b0bc-6d14-48ef-a402-664300e11d7d",
   "subject": "payments/nightly-settlement",
   "requester": "alice",
   "approvers": ["bob", "carol"],
   "actor": "bob",
   "notices": [],
-  "url": "https://jenkins.example.com/batch-control/requests/20261217-101500-a1b2c3/",
+  "url": "https://jenkins.example.com/batch-control/requests/4b58b0bc-6d14-48ef-a402-664300e11d7d/",
   "sentAt": "2026-12-17T01:42:07Z",
   "reason": "Vendor file came late; rerun for 2026-12-16.",
   "details": []
