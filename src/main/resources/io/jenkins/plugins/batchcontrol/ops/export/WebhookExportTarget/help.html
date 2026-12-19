@@ -1,0 +1,13 @@
+<div>
+  Jenkins posts the records as signed JSON batches of up to 100 events to a URL. A batch counts as
+  delivered when the receiver answers with any 2xx status, which promises that every event in it is
+  stored; anything else is sent again later. The receiver may get an event twice and should ignore
+  an <code>eventId</code> it already has.
+  <p>
+    Each request carries <code>X-Batch-Control-Event: export</code>,
+    <code>X-Batch-Control-Delivery</code>, <code>X-Batch-Control-Timestamp</code> and
+    <code>X-Batch-Control-Signature: sha256=&lt;hex&gt;</code>, the HMAC-SHA256 of
+    <code>&lt;timestamp&gt;.&lt;body&gt;</code> keyed with the signing secret. The request goes
+    through the Jenkins proxy and follows no redirects.
+  </p>
+</div>

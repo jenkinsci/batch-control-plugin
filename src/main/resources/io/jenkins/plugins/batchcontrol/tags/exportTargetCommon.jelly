@@ -1,0 +1,86 @@
+<?jelly escape-by-default='true'?>
+<!-- D-89 (docs/DESIGN-RECORD-EXPORT.md section 8 "Every target has"): the fields every record
+     export target kind shares, for DatabaseExportTarget/config.jelly and WebhookExportTarget/
+     config.jelly. Read in the caller's context (instance: the target, or null for a block just
+     added; descriptor: its kind). Their help files are in ExportTarget/, which core finds through
+     the class hierarchy.
+     Records to send: one hidden empty "categories" value says the boxes were shown, so unchecking
+     every box is refused ("select at least one category") instead of meaning the default; each
+     checked box adds its category name (ExportTargetDescriptor#newInstance), as D-88's events.
+     Enabled: core's f:checkbox reads "checked ?: instance.enabled ?: default", so a stored false
+     would fall back to a default of true; the value is therefore given as "checked" and no default.
+     Start point (design section 9): radio buttons only while the target is not saved; core's
+     repeatable script makes their names unique per block and the form keeps one value per block.
+     Once saved, a sentence instead, and the saved values travel as hidden fields: the server keeps
+     the start point of a target that keeps its name anyway, and a renamed block (a new target)
+     starts where the old one did. The month list holds the retained months, newest first, with no
+     month chosen, so "From a month" without a month is refused on save with its reason. -->
+<j:jelly xmlns:j="jelly:core" xmlns:st="jelly:stapler" xmlns:f="/lib/form">
+  <st:documentation>
+    The fields every record export target has.
+    <st:attribute name="view" use="required">The target's ExportScreens.TargetView.</st:attribute>
+    <st:attribute name="screens" use="required">The ExportScreens of the page.</st:attribute>
+    <st:attribute name="copy" use="required">Where the records go, in the diffs note ("the database", "the receiver").</st:attribute>
+  </st:documentation>
+  <j:set var="bcView" value="${attrs.view}"/>
+  <j:set var="bcScreens" value="${attrs.screens}"/>
+  <f:entry title="Records to send" help="${descriptor.getHelpFile('categories')}">
+    <input type="hidden" name="categories" value=""/>
+    <j:forEach var="c" items="${descriptor.allCategories}">
+      <div>
+        <f:checkbox name="categories" json="${c.name()}" title="${bcScreens.categoryTitle(c)}"
+                    checked="${instance == null or instance.selects(c)}"/>
+      </div>
+    </j:forEach>
+  </f:entry>
+  <f:entry field="includeDiffs">
+    <f:checkbox title="Include configuration diffs and console tails"
+                description="Their masking is best effort. Leave this off unless ${attrs.copy} is as protected as Jenkins."/>
+  </f:entry>
+  <f:entry field="enabled">
+    <f:checkbox title="Enabled" checked="${instance == null or instance.enabled}"
+                description="A paused target sends nothing and keeps its position. Retention stays held for the months it has not received; removing the target releases them."/>
+  </f:entry>
+  <f:entry title="Start point" help="${descriptor.getHelpFile('startPoint')}">
+    <j:choose>
+      <j:when test="${bcView.saved}">
+        <input type="hidden" name="_.startPoint" value="${instance.startPoint}"/>
+        <input type="hidden" name="_.startMonth" value="${instance.startMonth}"/>
+        <div>${bcView.startPointSentence}</div>
+      </j:when>
+      <j:otherwise>
+        <j:set var="bcPoint" value="${instance == null ? 'ALL_RETAINED' : instance.startPoint.name()}"/>
+        <j:set var="bcOldest" value="${bcScreens.oldestRetainedMonth}"/>
+        <j:choose>
+          <j:when test="${bcOldest == null}">
+            <f:radio name="_.startPoint" value="ALL_RETAINED" checked="${bcPoint == 'ALL_RETAINED'}" title="Everything retained"/>
+          </j:when>
+          <j:otherwise>
+            <f:radio name="_.startPoint" value="ALL_RETAINED" checked="${bcPoint == 'ALL_RETAINED'}"
+                     title="Everything retained (${bcOldest} to now)"/>
+          </j:otherwise>
+        </j:choose>
+        <f:radio name="_.startPoint" value="FROM_MONTH" checked="${bcPoint == 'FROM_MONTH'}" title="From a month">
+          <j:set var="bcMonth" value="${instance == null ? null : instance.startMonth}"/>
+          <j:set var="bcMonths" value="${bcScreens.retainedMonths}"/>
+          <div class="jenkins-select">
+            <select name="_.startMonth" class="jenkins-select__input" aria-label="Start month">
+              <option value="">Choose a month</option>
+              <j:if test="${bcMonth != null and !bcMonths.contains(bcMonth)}">
+                <option value="${bcMonth}" selected="selected">${bcMonth}</option>
+              </j:if>
+              <j:forEach var="m" items="${bcMonths}">
+                <option value="${m}" selected="${m == bcMonth ? 'selected' : null}">${m}</option>
+              </j:forEach>
+            </select>
+          </div>
+        </f:radio>
+        <f:radio name="_.startPoint" value="NOW" checked="${bcPoint == 'NOW'}" title="From now"/>
+        <div class="jenkins-description">
+          Pending requests, active grants, activation states and open incidents are always sent. The
+          start point cannot be changed after saving; Resend sends an earlier month later.
+        </div>
+      </j:otherwise>
+    </j:choose>
+  </f:entry>
+</j:jelly>

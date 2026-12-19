@@ -1,0 +1,30 @@
+<?jelly escape-by-default='true'?>
+<!-- D-89 (docs/DESIGN-RECORD-EXPORT.md section 8; contract section 2): one webhook target in the
+     "Record export" list of the Batch Control configuration. Rendered only for Overall/Administer:
+     everyone else reads the list's summary (BatchControlGlobalConfiguration/config.jelly).
+     The block starts with its status line (bc:exportTargetStatus). The URL is a Secret text
+     credential (https, or http to a loopback address) and the signing secret, also Secret text, is
+     required (unlike D-88's generic webhook): both are the credentials plugin's c:select, as D-88
+     UX-8, with POST fills and checks. Neither value ever reaches the page.
+     Send test batch: core's validate button (POST with the crumb) to the descriptor's
+     doSendTestBatch, which checks Overall/Administer, signs and sends a batch with no events with
+     the credentials chosen here, saved or not, and answers only the HTTP status or a fixed failure
+     kind, as D-88's test button. -->
+<j:jelly xmlns:j="jelly:core" xmlns:f="/lib/form" xmlns:c="/lib/credentials" xmlns:bc="/io/jenkins/plugins/batchcontrol/tags">
+  <j:set var="bcScreens" value="${app.getExtensionList('io.jenkins.plugins.batchcontrol.action.BatchControlRootAction').get(0).exportScreens()}"/>
+  <j:set var="bcTargetView" value="${bcScreens.target(instance)}"/>
+  <bc:exportTargetStatus view="${bcTargetView}"/>
+  <f:entry title="Name" field="name">
+    <f:textbox/>
+  </f:entry>
+  <f:entry title="URL credential" field="credentialsId">
+    <c:select context="${app}" checkMethod="post"/>
+  </f:entry>
+  <f:entry title="Signing secret credential" field="signingCredentialsId">
+    <c:select context="${app}" checkMethod="post"/>
+  </f:entry>
+  <bc:exportTargetCommon view="${bcTargetView}" screens="${bcScreens}" copy="the receiver"/>
+  <f:validateButton title="Send test batch" progress="Sending the test batch..." method="sendTestBatch"
+                    with="credentialsId,signingCredentialsId"/>
+  <bc:exportTargetActions view="${bcTargetView}"/>
+</j:jelly>

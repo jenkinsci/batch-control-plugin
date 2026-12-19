@@ -1,0 +1,24 @@
+<div>
+  How the connection is protected.
+  <ul>
+    <li><b>verify-full</b> (the default): encrypted, and the server's certificate and host name are
+      checked.</li>
+    <li><b>verify-ca</b>: encrypted, and the certificate is checked, but not the host name.</li>
+    <li><b>require</b>: encrypted, but the certificate is not checked, so a machine in the middle
+      could pose as the server.</li>
+    <li><b>disable</b>: no encryption at all. Accepted only to a loopback address
+      (<code>localhost</code>, <code>127.0.0.0/8</code>, <code>::1</code>), where the connection
+      never leaves the controller.</li>
+  </ul>
+  <p>
+    The two <b>verify</b> modes check the server certificate against the Java trust store of the
+    Jenkins controller, as every other <code>https</code> connection Jenkins makes does. They do not
+    read a certificate file from the home directory of the user Jenkins runs as, which is where the
+    PostgreSQL driver looks by default. If the database's certificate is signed by a private
+    certificate authority, add that authority to the trust store of the Java runtime Jenkins runs
+    on (or to the trust store Jenkins is started with), then restart Jenkins.
+  </p>
+  <p>
+    <b>Test connection</b> reports the mode the connection used.
+  </p>
+</div>

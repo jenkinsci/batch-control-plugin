@@ -1,0 +1,10 @@
+<div>
+  The database server's host name or IP address, for example <code>audit-db.example.com</code>.
+  The plugin builds the connection from the host, the port and the database itself; there is no
+  free-form JDBC URL and no extra driver setting, because some driver settings load classes or
+  write files on the Jenkins controller.
+  <p>
+    A connection without TLS (<b>disable</b>) is accepted only to a loopback address:
+    <code>localhost</code>, <code>127.0.0.0/8</code> or <code>::1</code>.
+  </p>
+</div>

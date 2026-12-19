@@ -1,5 +1,5 @@
 <?jelly escape-by-default='true'?>
-<j:jelly xmlns:j="jelly:core" xmlns:st="jelly:stapler" xmlns:f="/lib/form" xmlns:l="/lib/layout">
+<j:jelly xmlns:j="jelly:core" xmlns:st="jelly:stapler" xmlns:f="/lib/form" xmlns:l="/lib/layout" xmlns:bc="/io/jenkins/plugins/batchcontrol/tags">
   <f:section title="Batch Control">
     <!-- e2e-04 FD-15: a refused save of /batch-control-configuration/ re-renders this form inside
          the same POST (BatchControlConfigurationLink#doConfigSubmit). The draft it binds drops an
@@ -68,6 +68,119 @@
       <f:entry title="Retention period (months)" field="retentionMonths">
         <f:number min="1"
                   value="${bcTyped != null and bcTyped.has('retentionMonths') ? bcTyped.getString('retentionMonths') : null}"/>
+      </f:entry>
+      <!-- D-89 (docs/DESIGN-RECORD-EXPORT.md sections 8 and 10): below "Retention period", the
+           months older than the period that retention keeps because a record export target has
+           not received them, with the targets holding each (the retention-held warning's own list,
+           through ui.ExportScreens). Shown to everyone who may open this page; target names are
+           administrator-entered text, escaped by default. -->
+      <j:set var="bcExportScreens" value="${app.getExtensionList('io.jenkins.plugins.batchcontrol.action.BatchControlRootAction').get(0).exportScreens()}"/>
+      <j:set var="bcHeldMonths" value="${bcExportScreens.heldMonths}"/>
+      <j:if test="${!empty(bcHeldMonths)}">
+        <div class="jenkins-description" data-batch-control-export-held="true">
+          <j:forEach var="bcHeld" items="${bcHeldMonths}">
+            <div>
+              Retention is keeping <strong>${bcHeld.month}</strong> for record export
+              ${bcHeld.names.size() == 1 ? 'target' : 'targets'}
+              <j:forEach var="bcHolder" items="${bcHeld.names}" varStatus="bcHolderStatus"><strong>${bcHolder}</strong><j:if test="${!bcHolderStatus.last}">, </j:if></j:forEach>,
+              which ${bcHeld.names.size() == 1 ? 'has' : 'have'} not received it yet.
+            </div>
+          </j:forEach>
+        </div>
+      </j:if>
+      <!-- D-89 (SPEC item 14; design section 8, contract sections 2 and 8): record export targets.
+           An entry of this group after "Retention period", not a group of its own: the group
+           headings of this section are fixed at five (#18, owner decision 2026-10-15). It follows
+           D-88's channel list exactly: only Overall/Administer may change the list
+           (instance.exportTargetsEditable); for them it is a hetero list directly in this
+           configuration's JSON object, so "exportTargets" sits next to "pendingTimeoutHours", and
+           every page rendering this view for an administrator (this page and Manage Jenkins >
+           System) renders the list, with the marker below. Everyone else (a BatchControl/Manage
+           holder) reads a table with no inputs; BatchControlGlobalConfiguration#configure keeps the
+           stored list on their save.
+           The list is bc:exportTargetList (core's hetero list, with the block titles "Database
+           target (PostgreSQL)" and "Webhook target"; the "Add target" menu offers the kinds'
+           display names, "Database (PostgreSQL)" only while the PostgreSQL API plugin is
+           installed: instance.exportTargetDescriptors). Target names, hosts and credential ids
+           are administrator-entered text: escaped by default, and never put into an f:entry title
+           or description (core may print those unescaped). No password, URL or secret is ever on
+           this page: the status lines carry an HTTP status, an SQL state or a fixed failure kind. -->
+      <f:entry title="Record export" field="exportTargets">
+        <j:choose>
+          <j:when test="${instance.exportTargetsEditable}">
+            <!-- D-89, as D-88 R1: says that this submission rendered the editable list, so a list
+                 whose last target was deleted (core's hetero list then sends no "exportTargets")
+                 empties the stored list, while a submission without either keeps it. Not inside a
+                 named element, so it sits in the configuration's own JSON object; never bound or
+                 stored. Rendered only here: the read-only table below must not carry it. -->
+            <input type="hidden" name="exportTargetsShown" value="true"/>
+            <!-- ui/channelList.js (D-88 UX-3 (b), UX-4) marks blocks of one name and closes the
+                 "Add target" menu on Escape for this list too; ui/exportTargets.js runs Retry now,
+                 Resend and the remove confirmation. Adjuncts: no inline script. The retained
+                 months are the Resend dialog's list. Plain divs: they add no JSON level. -->
+            <st:adjunct includes="io.jenkins.plugins.batchcontrol.ui.batch-control"/>
+            <st:adjunct includes="io.jenkins.plugins.batchcontrol.ui.channelList"/>
+            <st:adjunct includes="io.jenkins.plugins.batchcontrol.ui.exportTargets"/>
+            <div data-batch-control-export-list="true"
+                 data-batch-control-export-months="${bcExportScreens.retainedMonthsText}">
+              <bc:exportTargetList name="exportTargets" items="${instance.exportTargets}"
+                                   descriptors="${instance.exportTargetDescriptors}" addCaption="Add target"/>
+            </div>
+          </j:when>
+          <j:otherwise>
+            <j:set var="bcTargets" value="${instance.exportTargets}"/>
+            <j:choose>
+              <j:when test="${empty(bcTargets)}">
+                <div>No record export targets are configured.</div>
+              </j:when>
+              <j:otherwise>
+                <!-- As D-88 UX-5: names stay whole and the table scrolls inside its box on a
+                     narrow window. No host, credential, URL or failure text: the kind, the status
+                     and what is sent. -->
+                <st:adjunct includes="io.jenkins.plugins.batchcontrol.ui.batch-control"/>
+                <div class="batch-control-scroll-x">
+                  <table class="jenkins-table jenkins-table--small" data-batch-control-export-targets="read-only">
+                    <thead>
+                      <tr>
+                        <th scope="col">Name</th>
+                        <th scope="col">Kind</th>
+                        <th scope="col">Status</th>
+                        <th scope="col">Records</th>
+                        <th scope="col">Diffs and console tails</th>
+                        <th scope="col">Start point</th>
+                        <th scope="col">Last delivered</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <j:forEach var="t" items="${bcTargets}">
+                        <j:set var="bcRow" value="${bcExportScreens.target(t)}"/>
+                        <tr>
+                          <td class="batch-control-nowrap">${t.name}</td>
+                          <td>${bcRow.kindLabel}</td>
+                          <td>
+                            <span class="batch-control-status" data-batch-control-tone="${bcRow.tone}"
+                                  data-batch-control-export-status="${bcRow.kind}">${bcRow.label}</span>
+                            <j:if test="${bcRow.heldText != null}">
+                              <div class="jenkins-!-text-color-secondary">Holding ${bcRow.heldText}</div>
+                            </j:if>
+                          </td>
+                          <td>${bcRow.recordsText}</td>
+                          <td>${bcRow.diffsText}</td>
+                          <td class="batch-control-nowrap">${bcRow.startPointText}</td>
+                          <td>${bcRow.lastDeliveredText}</td>
+                        </tr>
+                      </j:forEach>
+                    </tbody>
+                  </table>
+                </div>
+              </j:otherwise>
+            </j:choose>
+            <div class="jenkins-description">
+              Only a Jenkins administrator (Overall/Administer) can add, change, remove or resend record
+              export targets.
+            </div>
+          </j:otherwise>
+        </j:choose>
       </f:entry>
     </f:section>
     <!-- Always rendered since D-88: the chat and webhook channel entry below is always shown (the

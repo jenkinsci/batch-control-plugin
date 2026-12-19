@@ -1,0 +1,12 @@
+<div>
+  Jenkins writes the records into tables in a PostgreSQL database: one raw table of every event
+  (<code>bc_event</code>), history tables (runs, changes, request and incident transitions) and
+  current tables (requests, grants, activation states, incidents), all starting with
+  <code>bc_</code>. Each batch is one transaction, so a batch is either stored whole or sent again.
+  The tables and their columns are fixed and versioned; the plugin creates them when the role may,
+  or a database administrator creates them from the scripts in the user guide.
+  <p>
+    This kind needs the PostgreSQL API plugin, which carries the driver. Without it, a saved
+    database target stays in the list and its status says that the plugin is not installed.
+  </p>
+</div>
