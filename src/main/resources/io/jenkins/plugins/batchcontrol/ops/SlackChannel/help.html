@@ -1,0 +1,21 @@
+<div>
+  Posts request events to a Slack channel through an incoming webhook.
+  <p>
+    To get the webhook URL, create a Slack app for your workspace (or open an existing one), turn on
+    <b>Incoming Webhooks</b>, choose <b>Add New Webhook to Workspace</b> and pick the channel. Store
+    the URL, which starts with <code>https://hooks.slack.com/</code>, as a Secret text credential.
+  </p>
+  <p>
+    Text that users write (job names, display names, the reason) is posted as plain text, so it
+    cannot mention anyone or add formatting, and an invisible character keeps web addresses,
+    domains and e-mail addresses in it from turning into links. Link previews are off. The only
+    mention is the optional user group below. Approving and rejecting happen in Jenkins; the
+    message only links there.
+  </p>
+  <p>
+    <b>Send test message</b> posts a fixed sample ("Test message from Batch Control", request id
+    TEST, requester <code>sample-requester</code>, approver <code>sample-approver</code>) and shows
+    the HTTP status Slack answered, or why the message could not be sent; never the URL or the
+    response.
+  </p>
+</div>

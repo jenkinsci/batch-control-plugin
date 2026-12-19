@@ -1,0 +1,18 @@
+<div>
+  A label for this channel, for example <code>ops-approvals</code>. Required and unique: two
+  channels may not share a name, because deliveries and the failure warning are tracked per name.
+  A save with a blank or duplicate name is refused, and so is a configuration-as-code import.
+  Spaces around the name are ignored; upper and lower case count as different. While you edit the
+  list, every channel whose name another channel in it also has is marked under its Name field.
+  <p>
+    The name appears in the Jenkins log and in the warning on <b>Manage Jenkins</b> when deliveries
+    to the channel fail.
+  </p>
+  <p>
+    Saving a change to a channel drops its messages that have not been sent yet and clears its
+    warning: renaming or removing it, and also changing any of its settings (credential, folder,
+    events, the reason option, the user group or the signing credential) under the same name. The
+    dropped messages are not sent under the new name or with the new settings. A save that leaves
+    the channel unchanged keeps both. A message being sent at that moment still finishes.
+  </p>
+</div>

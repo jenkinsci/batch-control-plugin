@@ -61,4 +61,21 @@ public enum NotificationEvent {
                 return name();
         }
     }
+
+    /**
+     * The title of the event in a chat or webhook channel (D-88 UX-1). A channel posts to a shared
+     * audience, not to the approvers, so the two events that {@link #getTitle()} addresses to them
+     * ("your decision", "routed to you") read neutrally here; every other event has the same title
+     * as in the e-mail.
+     */
+    public String getChannelTitle() {
+        switch (this) {
+            case REQUEST_CREATED:
+                return "New request awaiting a decision";
+            case APPROVERS_CHANGED:
+                return "Request routed to new approvers";
+            default:
+                return getTitle();
+        }
+    }
 }
