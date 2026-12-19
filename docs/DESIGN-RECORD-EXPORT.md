@@ -46,7 +46,7 @@ Log events) on the roadmap, but not this.
 
 ## 3. The decisions that shape it
 
-The owner's answers (AskUserQuestion, four rounds, and two follow-ups):
+The owner's answers (AskUserQuestion, four rounds, and three follow-ups):
 
 | Question | Answer |
 |---|---|
@@ -69,6 +69,9 @@ The owner's answers (AskUserQuestion, four rounds, and two follow-ups):
 | URL scheme | `https` only. `http` is accepted only for a loopback address. |
 | Recording a resend | `CONFIG_CHANGE`, naming the target and the month. |
 | Order across streams | Exact within a stream, best effort across streams (merged by `at`). |
+| A lost cursor | Sends again from the oldest retained month, never applies the start point again, and warns. |
+| A reused position | The `eventId` includes a hash of the line, so a different line is never taken for a duplicate. |
+| Retry now | An administrator can send a failing target's pending batch without waiting for the backoff. |
 | Receiving tables | Fixed by the plugin project, as Spring Batch fixes its job repository tables: a versioned DDL, the rules from events to rows, and an official receiver (section 11). PostgreSQL first. |
 
 **Fixed without asking:**
@@ -97,10 +100,14 @@ The owner's answers (AskUserQuestion, four rounds, and two follow-ups):
 - **Cursor.** Each target keeps one cursor per stream: the month and the byte
   offset of the next unread line. It is stored in
   `export/targets/<encoded name>.xml`, atomically, after each acknowledged
-  batch. A crash after the acknowledgement but before the write resends that
-  batch, and the receiver drops the duplicates.
+  batch, with the hash of the last acknowledged line of each stream. A crash
+  after the acknowledgement but before the write resends that batch, and the
+  receiver drops the duplicates. A lost or mismatched cursor is section 9.
 - **Stable positions.** A line never moves. The files are append-only, and only whole
   months are ever deleted, so `(stream, month, offset)` names a line for good.
+  A position is reused only when a file is replaced from outside, for example
+  by restoring a backup of `$JENKINS_HOME`. The hash in the `eventId` (section
+  6) keeps a different line at a reused position from passing for a duplicate.
 
 ## 5. Capture at the `Store` boundary
 
@@ -163,10 +170,10 @@ Deletions by retention are not exported (section 10).
   "source": { "instanceId": "<legacy instance id>", "rootUrl": "https://jenkins.example.com/" },
   "target": "audit-copy",
   "events": [
-    { "eventId": "runs/2026-12/48211", "category": "RUN", "entity": "runRecord",
+    { "eventId": "runs/2026-12/000000048211-3f9a1c2e", "category": "RUN", "entity": "runRecord",
       "key": "etl/nightly#42", "op": "APPEND", "at": "2026-12-19T01:02:03Z",
       "data": { "...": "the run record, parameters masked" } },
-    { "eventId": "entities/2026-12/9120", "category": "REQUEST", "entity": "runRequest",
+    { "eventId": "entities/2026-12/000000009120-7b02d4e1", "category": "REQUEST", "entity": "runRequest",
       "key": "20261219-010000-ab12cd", "op": "UPSERT",
       "transition": { "from": "PENDING", "to": "APPROVED" },
       "at": "2026-12-19T01:00:41Z", "data": { "...": "the request after the change" } }
@@ -177,7 +184,10 @@ Deletions by retention are not exported (section 10).
 **Fields:**
 
 - `eventId` is stable across resends:
-  - `<stream>/<YYYY-MM>/<byte offset>` for stream and outbox lines;
+  - `<stream>/<YYYY-MM>/<offset>-<hash>` for stream and outbox lines. The
+    offset is zero-padded to 12 digits. The hash is the first 8 hex digits of
+    the SHA-256 of the line. The same line always gets the same id, and a
+    different line at a reused position gets another.
   - `snapshot/<entity>/<key>/<hash>` for snapshot events (section 9).
 
   A receiver keys on `(source.instanceId, eventId)`.
@@ -229,7 +239,8 @@ Nothing else in an event can grow that large.
   The cursors move past the batch and are saved.
 - **Retry.** Anything else (connection error, timeout, 3xx, 4xx, 5xx) sends the
   same batch again after a backoff of 2 s, 10 s, 1 min, then every 5 min,
-  without limit. A 429 honours `Retry-After`, up to that cap.
+  without limit. A 429 honours `Retry-After`, up to that cap. Retry now
+  (section 8) cuts the wait short.
   - Unlike D-88 (R3), a retry may deliver a batch twice. That is the
     at-least-once contract.
 - **Warning.** Manage Jenkins warns, naming the target, when:
@@ -282,12 +293,15 @@ A new block says that nothing is sent until the configuration is saved. The
 status never shows the URL or a secret. Below "Retention period", a line names
 the months retention keeps and the targets that hold them.
 
-**Actions in a target's block** (both POST, `Overall/Administer`, crumb):
+**Actions in a target's block** (all POST, `Overall/Administer`, crumb):
 
 - **Send test batch:** signs and sends a batch with no events, with
   `X-Batch-Control-Event: export-test`, using the credentials chosen in the
   block, saved or not. It shows only the HTTP status or a fixed failure kind, as
   D-88's test button does. The official receiver answers 2xx and stores nothing.
+- **Retry now:** shown while the target is not delivering. It sends the
+  pending batch at once instead of waiting for the backoff. It changes nothing
+  else and is not recorded.
 - **Resend…:** a dialog that offers the retained months (section 9). It acts on
   the saved target, so a block not saved yet has none.
 
@@ -327,12 +341,30 @@ target writes `CONFIG_CHANGE` (D-52) with field names only.
 - **Fixed afterwards.** The start point cannot be changed later. Moving it back
   is a resend (below). Moving it forward would be the "skip to now" action that
   section 10 rejects.
-- **JCasC.** The start point applies only when the target has no cursor file
-  yet, so a restart does not re-apply it.
+- **Applied once.** The start point is applied by the save that adds the target,
+  from the screen or from JCasC, and that save writes the first cursor. A save
+  that keeps an existing target, a JCasC apply at startup among them, never
+  applies it again.
 - **History before the target existed:** older transitions are not replayed one
   by one, because no outbox existed then. The snapshot carries what each entity
   keeps about itself: `createdAt`, `decidedAt`, `decidedBy`, `approverChanges`,
   and incident transitions.
+
+**A lost cursor.** A configured target whose cursor is missing or unreadable at
+any other time has lost its position. It is never treated as new, because its
+start point (for example "from now") could then skip records it has not sent.
+
+1. Its cursors go to the beginning of the oldest retained month, and a snapshot
+   pass runs, as for a resend from that month.
+2. Manage Jenkins warns, naming the target and the month it sends from again,
+   and the plugin logs it. No change record is written, since no one changed
+   the configuration.
+3. The receiver drops what it already has.
+
+A cursor that no longer matches its file is handled the same way, for that
+stream only, from the beginning of the cursor's month: the file is shorter than
+the offset, or the line before the offset has another hash. That happens when
+`$JENKINS_HOME` is restored from a backup.
 
 **Resend from month M** (POST, `Overall/Administer`, crumb):
 
@@ -349,7 +381,8 @@ The receiver drops what it already has.
 - **Months.** `RetentionPeriodicWork` skips a month while any target's `runs`,
   `changes` or outbox cursor is still at or before it. A skipped month gets no
   `RETENTION` record, and Manage Jenkins says which target holds it. A target
-  never holds a month before its start point.
+  never holds a month before its start point. A target that lost its cursor
+  holds from the oldest retained month until it catches up.
 - **Closed entities.** `deleteClosedEntitiesBefore` skips an entity whose last
   outbox line is beyond some target's cursor, that is, not yet exported.
 - **The outbox's own months** are deleted once every target has passed them and
@@ -524,7 +557,11 @@ decision, 2026-12-19)** |
   - entities through an outbox appended after each save, reconciled at startup.
 - **Delivery.** Events go out in signed batches. A batch counts as delivered only
   on a 2xx, and it is retried without limit otherwise, so delivery is
-  at-least-once with stable event ids.
+  at-least-once with stable event ids. An event id includes a hash of the
+  record, so a reused position never makes a new record pass for a duplicate.
+  An administrator can retry at once.
+- **Lost position.** A target whose cursor is lost or no longer matches its
+  files sends again from the oldest retained month. It never skips.
 - **Backfill.** A new target receives everything retained by default. The
   administrator can instead start it from a month or from now when creating it;
   open entities are sent either way. An administrator can resend from a month
@@ -564,10 +601,16 @@ Rejected: section 13.
   target has not acknowledged, and Manage Jenkins names the target that holds
   it.
 - **Administration:**
-  - Only `Overall/Administer` adds, changes, removes or resends a target.
+  - Only `Overall/Administer` adds, changes, removes, tests, retries or
+    resends a target.
   - A target without a signing secret, or with a URL that is neither `https`
     nor `http` to a loopback address, is refused.
   - The URL and secrets never appear in logs, records or screens.
+- **Lost position:**
+  - A configured target whose cursor is missing or no longer matches its files
+    sends again from the oldest retained month, skips nothing, holds retention
+    meanwhile, and Manage Jenkins says so.
+  - A different record at a position used before gets a different `eventId`.
 - **Tables:** the official receiver, given the same events again, in any batch
   order and with duplicates, leaves the same rows in the tables of section 11.
 
@@ -599,7 +642,8 @@ The code starts after #210 is merged.
    receiver and its tests.
 5. **release-manager:** a USER-GUIDE section with the receiver and the tables,
    and LIMITATIONS items (crash window, cross-stream order, best-effort diff
-   masking, disk growth while held).
+   masking, disk growth while held, a lost cursor sending again from the
+   oldest retained month).
 6. **e2e-tester:** a new unit, `e2e/compose.export.yml`: Jenkins, the official
    receiver and PostgreSQL. It checks the rows with SQL:
    - an approval gives a `bc_request_transition` row with its actor;
@@ -616,4 +660,5 @@ None. The fourth round (section 3) settled the six points the first draft
 left open: the signing secret, a category added later, a "skip to now"
 action, the URL scheme, how a resend is recorded, and the order across
 streams. The start point of a new target (section 9) and fixed receiving
-tables (section 11) were decided after it.
+tables (section 11), and the lost cursor, the hash in the event id and Retry
+now (sections 6, 8 and 9) were decided after it.

@@ -249,7 +249,8 @@ FAILURE, UNSTABLE 결과는 사람 개입 없이 오류 건으로 자동 등록�
 - Acceptance: a receiver that answers anything but 2xx gets the same events again; a receiver that is down never delays or fails a store write or a queue decision. (D-89)
 - Acceptance: no exported event contains a typed parameter value, a configuration snapshot or an unmasked sensitive value; a diff or console tail is exported only when the target enables it. (D-89)
 - Acceptance: retention does not delete a month or a closed entity that a target has not acknowledged, and Manage Jenkins names the target that holds it. (D-89)
-- Acceptance: only `Overall/Administer` adds, changes, removes, tests or resends a target; a target without a signing secret, or with a URL that is neither `https` nor `http` to a loopback address, is refused; the URL and secrets never appear in logs, records or screens. (D-89)
+- Acceptance: a configured target whose cursor is missing or no longer matches its files sends again from the oldest retained month, never applies its start point again, skips nothing and holds retention meanwhile, and Manage Jenkins says so. A different record at a position used before gets a different `eventId`, so it is never dropped as a duplicate. (D-89)
+- Acceptance: only `Overall/Administer` adds, changes, removes, tests, retries or resends a target; a target without a signing secret, or with a URL that is neither `https` nor `http` to a loopback address, is refused; the URL and secrets never appear in logs, records or screens. (D-89)
 - Acceptance: the official receiver, given the same events again, in any batch order and with duplicates, leaves the same rows in the tables of the shipped DDL. (D-89)
 
 **15. 다단계 결재선**
