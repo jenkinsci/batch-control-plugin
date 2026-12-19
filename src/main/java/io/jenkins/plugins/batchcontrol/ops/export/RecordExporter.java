@@ -1,0 +1,1425 @@
+package io.jenkins.plugins.batchcontrol.ops.export;
+
+import edu.umd.cs.findbugs.annotations.CheckForNull;
+import hudson.init.InitMilestone;
+import hudson.init.Initializer;
+import hudson.init.Terminator;
+import io.jenkins.plugins.batchcontrol.config.BatchControlGlobalConfiguration;
+import io.jenkins.plugins.batchcontrol.model.ChangeRecord;
+import io.jenkins.plugins.batchcontrol.model.RunRecord;
+import io.jenkins.plugins.batchcontrol.store.BatchClock;
+import io.jenkins.plugins.batchcontrol.store.ExportJson;
+import io.jenkins.plugins.batchcontrol.store.ExportingStore;
+import java.io.IOException;
+import java.lang.ref.WeakReference;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.YearMonth;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.logging.Level;
+import java.util.logging.Logger;
+import jenkins.model.Jenkins;
+import org.kohsuke.accmod.Restricted;
+import org.kohsuke.accmod.restrictions.NoExternalUse;
+
+/**
+ * D-89: delivers the records of Batch Control to the record export targets
+ * (docs/DESIGN-RECORD-EXPORT.md sections 7, 9 and 10). One thread per target reads the three
+ * streams ({@code runs}, {@code changes} and the outbox, {@code entities}) from its cursors,
+ * merges them by time, and sends batches; a batch counts as delivered only when the target
+ * acknowledges it, and the cursors then move past it. Anything else sends the same batch again
+ * after a backoff, without limit. A new target starts at its start point, applied once by the save
+ * that adds it; a target whose cursor is lost or no longer matches its files sends again from the
+ * oldest retained month. While a target has not acknowledged a month, retention keeps it.
+ *
+ * <p>The writer reads files without the store's locks, as the History screens do, so a target that
+ * is down costs the store and the queue gate nothing. Nothing here logs a password, URL or secret.
+ */
+@Restricted(NoExternalUse.class)
+public final class RecordExporter {
+
+    private static final Logger LOGGER = Logger.getLogger(RecordExporter.class.getName());
+
+    private static final String PREFIX = RecordExporter.class.getName() + ".";
+
+    /** A webhook body stays below this size; a larger event has its diff cut (design section 6). */
+    static final int MAX_BYTES = 1024 * 1024;
+
+    private static final RecordExporter INSTANCE = new RecordExporter();
+
+    private final Object monitor = new Object();
+    private Session session;
+
+    private RecordExporter() {
+    }
+
+    public static RecordExporter get() {
+        return INSTANCE;
+    }
+
+    // ------------------------------------------------------------------ timing knobs (read when used)
+
+    static List<Long> retryDelaysMillis() {
+        String text = System.getProperty(PREFIX + "retryDelaysMillis", "2000,10000,60000,300000");
+        List<Long> out = new ArrayList<>();
+        for (String part : text.split(",")) {
+            try {
+                long v = Long.parseLong(part.trim());
+                if (v >= 0) {
+                    out.add(v);
+                }
+            } catch (NumberFormatException e) {
+                // ignored
+            }
+        }
+        return out.isEmpty() ? List.of(2000L, 10000L, 60000L, 300000L) : out;
+    }
+
+    static long behindWarningMinutes() {
+        return longProperty("behindWarningMinutes", 60, 0);
+    }
+
+    static long pollMillis() {
+        return longProperty("pollMillis", 1000, 10);
+    }
+
+    static int batchSize() {
+        return (int) Math.min(10_000, longProperty("batchSize", 100, 1));
+    }
+
+    private static long longProperty(String name, long fallback, long min) {
+        try {
+            long v = Long.parseLong(System.getProperty(PREFIX + name, Long.toString(fallback)).trim());
+            return v < min ? fallback : v;
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
+    }
+
+    // ------------------------------------------------------------------ session
+
+    private static final class Session {
+        final WeakReference<Jenkins> owner;
+        final Map<String, Worker> workers = new LinkedHashMap<>();
+        List<ExportTarget> applied = new ArrayList<>();
+        boolean started;
+
+        Session(@CheckForNull Jenkins owner) {
+            this.owner = new WeakReference<>(owner);
+        }
+    }
+
+    private Session session() {
+        Jenkins jenkins = Jenkins.getInstanceOrNull();
+        synchronized (monitor) {
+            if (session == null || session.owner.get() != jenkins) {
+                if (session != null) {
+                    for (Worker w : session.workers.values()) {
+                        w.stop();
+                    }
+                }
+                session = new Session(jenkins);
+            }
+            return session;
+        }
+    }
+
+    private static ExportingStore store() {
+        return ExportingStore.get();
+    }
+
+    // ------------------------------------------------------------------ configuration hooks
+
+    /** The configuration was loaded: these targets exist already (none of them is new). */
+    public void configurationLoaded(List<ExportTarget> targets) {
+        store().configurationLoaded(!targets.isEmpty());
+        store().setWriteListener(this::wakeAll);
+        synchronized (monitor) {
+            Session s = session();
+            s.applied = new ArrayList<>(targets);
+            if (s.started) {
+                syncWorkers(s);
+            }
+        }
+        store().setHold(targets.isEmpty() ? null : hold);
+    }
+
+    /**
+     * The first save of new targets (design section 9, "Applied once"): each gets its first cursor,
+     * at its start point. Called before the configuration that adds them is written, so a target
+     * never exists without its cursor.
+     */
+    public void writeFirstCursors(List<ExportTarget> added) {
+        Path exportDir = store().exportDir();
+        for (ExportTarget t : added) {
+            try {
+                initialCursor(t).write(exportDir);
+            } catch (IOException | RuntimeException e) {
+                LOGGER.log(Level.WARNING, "Could not write the first cursor of the record export target {0}: {1}",
+                        new Object[] {t.getName(), e.getClass().getName()});
+            }
+        }
+    }
+
+    /**
+     * A save applied the target list: a removed target loses its cursor, which releases its
+     * retention hold; the others keep their cursors; the writers follow the list.
+     */
+    public void apply(List<ExportTarget> targets, Set<String> removedNames) {
+        Path exportDir = store().exportDir();
+        store().setWriteListener(this::wakeAll);
+        synchronized (monitor) {
+            Session s = session();
+            for (String removed : removedNames) {
+                Worker w = s.workers.remove(removed);
+                if (w != null) {
+                    w.stop();
+                }
+                try {
+                    ExportCursor.delete(exportDir, removed);
+                } catch (IOException e) {
+                    LOGGER.log(Level.WARNING, "Could not delete the cursor of the removed record export target {0}: {1}",
+                            new Object[] {removed, e.getClass().getName()});
+                }
+            }
+            s.applied = new ArrayList<>(targets);
+            if (s.started) {
+                syncWorkers(s);
+            }
+        }
+        store().targetsApplied(!targets.isEmpty());
+        store().setHold(targets.isEmpty() ? null : hold);
+    }
+
+    /** Starts, updates and stops workers to match the applied list. Called with {@link #monitor} held. */
+    private void syncWorkers(Session s) {
+        Set<String> names = new HashSet<>();
+        for (ExportTarget t : s.applied) {
+            names.add(t.getName());
+            Worker w = s.workers.get(t.getName());
+            if (w == null) {
+                w = new Worker(t);
+                s.workers.put(t.getName(), w);
+                w.start();
+            } else {
+                w.update(t);
+            }
+        }
+        for (String name : new ArrayList<>(s.workers.keySet())) {
+            if (!names.contains(name)) {
+                s.workers.remove(name).stop();
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ startup and shutdown
+
+    /** Sending resumes at startup (design section 7), after JCasC applied the configuration. */
+    @Initializer(after = InitMilestone.JOB_CONFIG_ADAPTED)
+    public static void startup() {
+        BatchControlGlobalConfiguration.get();
+        get().start();
+    }
+
+    void start() {
+        store().reconcileAtStartup();
+        synchronized (monitor) {
+            Session s = session();
+            s.started = true;
+            syncWorkers(s);
+        }
+    }
+
+    /** The threads stop; the cursors reflect the last acknowledgement. */
+    @Terminator
+    public static void shutdown() {
+        get().stopAll();
+    }
+
+    void stopAll() {
+        List<Worker> stopping;
+        synchronized (monitor) {
+            if (session == null) {
+                return;
+            }
+            stopping = new ArrayList<>(session.workers.values());
+            session.workers.clear();
+            session.started = false;
+        }
+        for (Worker w : stopping) {
+            w.stop();
+        }
+        for (Worker w : stopping) {
+            w.join();
+        }
+    }
+
+    // ------------------------------------------------------------------ the API of the screens
+
+    /** The status of a configured target; {@code null} for a name that is not configured. */
+    @CheckForNull
+    public ExportStatus status(String targetName) {
+        Worker w;
+        synchronized (monitor) {
+            w = session().workers.get(targetName);
+        }
+        if (w != null) {
+            return w.status();
+        }
+        for (ExportTarget t : configured()) {
+            if (t.getName().equals(targetName)) {
+                return new ExportStatus(targetName, ExportStatus.Kind.NEW, null, null, 0, null, null, List.of(), null, 0, 0,
+                        null, false);
+            }
+        }
+        return null;
+    }
+
+    private static List<ExportTarget> configured() {
+        Jenkins jenkins = Jenkins.getInstanceOrNull();
+        if (jenkins == null) {
+            return List.of();
+        }
+        try {
+            return BatchControlGlobalConfiguration.get().getExportTargets();
+        } catch (RuntimeException e) {
+            return List.of();
+        }
+    }
+
+    /** The months a resend may start from, oldest first: every retained month and the current one. */
+    public List<YearMonth> retainedMonths() {
+        TreeSet<YearMonth> months = new TreeSet<>(store().listStoredMonths());
+        months.add(currentMonth());
+        return new ArrayList<>(months);
+    }
+
+    /** Month to the names of the targets that keep it from retention. */
+    public Map<YearMonth, List<String>> heldMonths() {
+        List<Worker> workers;
+        synchronized (monitor) {
+            workers = new ArrayList<>(session().workers.values());
+        }
+        Map<YearMonth, List<String>> held = new TreeMap<>();
+        for (Worker w : workers) {
+            for (YearMonth m : w.heldMonths()) {
+                held.computeIfAbsent(m, k -> new ArrayList<>()).add(w.name);
+            }
+        }
+        return held;
+    }
+
+    /** Whether some target keeps {@code month} from retention (design section 10). */
+    public boolean holdsMonth(YearMonth month) {
+        return heldMonths().containsKey(month);
+    }
+
+    /**
+     * Deletes the outbox months older than {@code oldestKept} that every target has passed
+     * (design section 10, "The outbox's own months"). Returns the months deleted.
+     */
+    public List<YearMonth> pruneOutbox(YearMonth oldestKept) {
+        List<Worker> workers;
+        synchronized (monitor) {
+            workers = new ArrayList<>(session().workers.values());
+        }
+        List<YearMonth> deleted = new ArrayList<>();
+        for (Map.Entry<YearMonth, Path> f : monthFiles(ExportingStore.OUTBOX_STREAM).entrySet()) {
+            if (!f.getKey().isBefore(oldestKept)) {
+                continue;
+            }
+            boolean passed = true;
+            for (Worker w : workers) {
+                passed &= w.passedOutbox(f.getKey(), f.getValue());
+            }
+            if (passed) {
+                try {
+                    Files.deleteIfExists(f.getValue());
+                    deleted.add(f.getKey());
+                } catch (IOException e) {
+                    LOGGER.log(Level.WARNING, "Could not delete the record export outbox month {0}: {1}",
+                            new Object[] {f.getKey(), e.getClass().getName()});
+                }
+            }
+        }
+        return deleted;
+    }
+
+    /** Retry now (design section 8): the pending batch is sent at once. {@code false} for an unknown target. */
+    public boolean retry(String targetName) {
+        Worker w;
+        synchronized (monitor) {
+            w = session().workers.get(targetName);
+        }
+        if (w == null) {
+            return false;
+        }
+        w.retryNow();
+        return true;
+    }
+
+    /** Whether {@code targetName} is a saved (applied) target. */
+    public boolean isSaved(String targetName) {
+        synchronized (monitor) {
+            Session s = session();
+            if (s.workers.containsKey(targetName)) {
+                return true;
+            }
+            for (ExportTarget t : s.applied) {
+                if (t.getName().equals(targetName)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
+    /**
+     * Resend from {@code month} (design section 9): every cursor of the target goes back to
+     * {@code month}, or to the oldest retained month if that is later, and a snapshot pass runs.
+     *
+     * @throws IllegalArgumentException for an unknown target or a month that is not retained
+     */
+    public void resend(String targetName, YearMonth month) throws IOException {
+        if (!retainedMonths().contains(month)) {
+            throw new IllegalArgumentException("Not a retained month: " + month);
+        }
+        Worker w;
+        synchronized (monitor) {
+            w = session().workers.get(targetName);
+        }
+        if (w == null) {
+            throw new IllegalArgumentException("Unknown record export target");
+        }
+        w.resend(month);
+    }
+
+    /** Whether any target is behind (three failures in a row, or an unsent event older than the limit). */
+    public List<ExportStatus> behind() {
+        List<ExportStatus> out = new ArrayList<>();
+        Duration limit = Duration.ofMinutes(behindWarningMinutes());
+        for (ExportStatus st : statuses()) {
+            if (st.getKind() == ExportStatus.Kind.PAUSED || st.getKind() == ExportStatus.Kind.NEW) {
+                continue;
+            }
+            Duration age = st.getOldestUnsentAge();
+            if (st.getFailuresInARow() >= 3 || (age != null && age.compareTo(limit) > 0)) {
+                out.add(st);
+            }
+        }
+        return out;
+    }
+
+    /** The status of every saved target, in configuration order. */
+    public List<ExportStatus> statuses() {
+        List<Worker> workers;
+        synchronized (monitor) {
+            workers = new ArrayList<>(session().workers.values());
+        }
+        List<ExportStatus> out = new ArrayList<>();
+        for (Worker w : workers) {
+            out.add(w.status());
+        }
+        return out;
+    }
+
+    /** Wakes every writer (a store write happened). */
+    public void wakeAll() {
+        List<Worker> workers;
+        synchronized (monitor) {
+            if (session == null) {
+                return;
+            }
+            workers = new ArrayList<>(session.workers.values());
+        }
+        for (Worker w : workers) {
+            w.wake();
+        }
+    }
+
+    // ------------------------------------------------------------------ retention's questions to the targets
+
+    private final ExportingStore.Hold hold = new ExportingStore.Hold() {
+        @Override
+        public boolean holdsEveryClosedEntity() {
+            List<Worker> workers;
+            synchronized (monitor) {
+                workers = new ArrayList<>(session().workers.values());
+            }
+            for (Worker w : workers) {
+                if (w.snapshotOwesClosedEntities()) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        @Override
+        public boolean holdsOutboxLine(YearMonth month, long offset) {
+            List<Worker> workers;
+            synchronized (monitor) {
+                workers = new ArrayList<>(session().workers.values());
+            }
+            for (Worker w : workers) {
+                if (w.hasNotRead(month, offset)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    };
+
+    // ------------------------------------------------------------------ files
+
+    /** The retention period of the configuration, in months. */
+    static int retentionMonths() {
+        return BatchControlGlobalConfiguration.get().getRetentionMonths();
+    }
+
+    static YearMonth currentMonth() {
+        return YearMonth.from(BatchClock.now().atZone(BatchClock.clock().getZone()));
+    }
+
+    /** The month files of a stream, by month. */
+    static TreeMap<YearMonth, Path> monthFiles(String stream) {
+        TreeMap<YearMonth, Path> files = new TreeMap<>();
+        Path dir = store().streamDir(stream);
+        if (!Files.isDirectory(dir)) {
+            return files;
+        }
+        try (DirectoryStream<Path> s = Files.newDirectoryStream(dir, "*.jsonl")) {
+            for (Path p : s) {
+                YearMonth m = ExportingStore.monthOfFile(p.getFileName().toString());
+                if (m != null && Files.isRegularFile(p)) {
+                    files.put(m, p);
+                }
+            }
+        } catch (NoSuchFileException e) {
+            return files;
+        } catch (IOException e) {
+            LOGGER.log(Level.WARNING, "Could not list the {0} files: {1}", new Object[] {stream, e.getClass().getName()});
+        }
+        return files;
+    }
+
+    static long size(Path file) {
+        try {
+            return Files.size(file);
+        } catch (IOException e) {
+            return 0;
+        }
+    }
+
+    /** The oldest retained month of the stored records (runs, changes, incidents), or the current month. */
+    static YearMonth oldestRetained() {
+        YearMonth oldest = currentMonth();
+        for (YearMonth m : store().listStoredMonths()) {
+            if (m.isBefore(oldest)) {
+                oldest = m;
+            }
+        }
+        return oldest;
+    }
+
+    /** The oldest month of the outbox, or {@link #oldestRetained()} if that is earlier. */
+    static YearMonth oldestOutbox() {
+        YearMonth oldest = oldestRetained();
+        TreeMap<YearMonth, Path> files = monthFiles(ExportingStore.OUTBOX_STREAM);
+        if (!files.isEmpty() && files.firstKey().isBefore(oldest)) {
+            oldest = files.firstKey();
+        }
+        return oldest;
+    }
+
+    /** The full SHA-256 of the line that ends at {@code end} (the byte before is its line break), or {@code null}. */
+    @CheckForNull
+    static String hashOfLineEndingAt(Path file, long end) {
+        if (end <= 0) {
+            return null;
+        }
+        try (FileChannel ch = FileChannel.open(file, StandardOpenOption.READ)) {
+            if (ch.size() < end) {
+                return null;
+            }
+            long lineEnd = end - 1; // the '\n'
+            ByteBuffer one = ByteBuffer.allocate(1);
+            if (ch.read(one, lineEnd) != 1 || one.get(0) != '\n') {
+                return "";
+            }
+            long start = lineEnd;
+            int window = 4096;
+            while (start > 0) {
+                long from = Math.max(0, start - window);
+                ByteBuffer buf = ByteBuffer.allocate((int) (start - from));
+                ch.read(buf, from);
+                buf.flip();
+                int found = -1;
+                for (int i = buf.limit() - 1; i >= 0; i--) {
+                    if (buf.get(i) == '\n') {
+                        found = i;
+                        break;
+                    }
+                }
+                if (found >= 0) {
+                    start = from + found + 1;
+                    break;
+                }
+                start = from;
+                window = Math.min(window * 2, 16 * 1024 * 1024);
+            }
+            long len = lineEnd - start;
+            ByteBuffer line = ByteBuffer.allocate((int) len);
+            ch.read(line, start);
+            byte[] bytes = line.array();
+            int n = bytes.length;
+            if (n > 0 && bytes[n - 1] == '\r') {
+                n--;
+            }
+            return ExportJson.sha256Hex(new String(bytes, 0, n, StandardCharsets.UTF_8));
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    /** One complete line of a stream file. */
+    record Line(String stream, YearMonth month, long offset, long end, String text) {
+    }
+
+    /** Up to {@code max} complete lines of {@code file} from {@code offset}. */
+    static List<Line> readLines(String stream, YearMonth month, Path file, long offset, int max) {
+        List<Line> out = new ArrayList<>();
+        try (FileChannel ch = FileChannel.open(file, StandardOpenOption.READ)) {
+            long size = ch.size();
+            long pos = offset;
+            java.io.ByteArrayOutputStream current = new java.io.ByteArrayOutputStream();
+            long lineStart = offset;
+            ByteBuffer buf = ByteBuffer.allocate(64 * 1024);
+            while (pos < size && out.size() < max) {
+                buf.clear();
+                int n = ch.read(buf, pos);
+                if (n <= 0) {
+                    break;
+                }
+                buf.flip();
+                for (int i = 0; i < n && out.size() < max; i++) {
+                    byte b = buf.get(i);
+                    if (b == '\n') {
+                        byte[] bytes = current.toByteArray();
+                        int len = bytes.length;
+                        if (len > 0 && bytes[len - 1] == '\r') {
+                            len--;
+                        }
+                        out.add(new Line(stream, month, lineStart, pos + i + 1, new String(bytes, 0, len, StandardCharsets.UTF_8)));
+                        current.reset();
+                        lineStart = pos + i + 1;
+                    } else {
+                        current.write(b);
+                    }
+                }
+                pos += n;
+            }
+        } catch (NoSuchFileException e) {
+            return out;
+        } catch (IOException e) {
+            LOGGER.log(Level.WARNING, "Could not read a {0} file: {1}", new Object[] {stream, e.getClass().getName()});
+        }
+        return out;
+    }
+
+    // ------------------------------------------------------------------ cursors: start points, lost positions
+
+    /** The first cursor of a new target (design section 9, the start point table). */
+    static ExportCursor initialCursor(ExportTarget t) {
+        Instant now = BatchClock.now();
+        ExportCursor c = new ExportCursor(t.getName(), now);
+        YearMonth oldest = oldestRetained();
+        for (String stream : new String[] {"runs", "changes"}) {
+            ExportCursor.StreamCursor sc;
+            switch (t.getStartPoint()) {
+                case FROM_MONTH:
+                    YearMonth m = t.startYearMonth();
+                    sc = new ExportCursor.StreamCursor(m != null && m.isAfter(oldest) ? m : oldest);
+                    break;
+                case NOW:
+                    sc = atEnd(stream, oldest);
+                    break;
+                default:
+                    sc = new ExportCursor.StreamCursor(oldest);
+            }
+            c.streams.put(stream, sc);
+        }
+        c.streams.put(ExportingStore.OUTBOX_STREAM, atEnd(ExportingStore.OUTBOX_STREAM, oldestOutbox()));
+        c.snapshotPending = true;
+        switch (t.getStartPoint()) {
+            case FROM_MONTH:
+                c.snapshotSince = t.startYearMonth();
+                break;
+            case NOW:
+                c.snapshotOpenOnly = true;
+                break;
+            default:
+                c.snapshotSince = null;
+        }
+        return c;
+    }
+
+    /** A stream cursor at the current end of every file from {@code base} on. */
+    private static ExportCursor.StreamCursor atEnd(String stream, YearMonth base) {
+        ExportCursor.StreamCursor sc = new ExportCursor.StreamCursor(base);
+        for (Map.Entry<YearMonth, Path> f : monthFiles(stream).entrySet()) {
+            if (f.getKey().isBefore(base)) {
+                continue;
+            }
+            long end = completeEnd(f.getValue());
+            if (end > 0) {
+                String hash = hashOfLineEndingAt(f.getValue(), end);
+                sc.files.put(f.getKey(), new ExportCursor.Pos(end, hash == null ? "" : hash));
+            }
+        }
+        return sc;
+    }
+
+    /** The offset after the last complete line of a file. */
+    private static long completeEnd(Path file) {
+        try (FileChannel ch = FileChannel.open(file, StandardOpenOption.READ)) {
+            long size = ch.size();
+            long pos = size;
+            ByteBuffer one = ByteBuffer.allocate(1);
+            while (pos > 0) {
+                one.clear();
+                ch.read(one, pos - 1);
+                if (one.get(0) == '\n') {
+                    return pos;
+                }
+                pos--;
+            }
+            return 0;
+        } catch (IOException e) {
+            return 0;
+        }
+    }
+
+    /** The cursor of a target that lost its position: every stream from the oldest retained month, and a snapshot pass. */
+    static ExportCursor lostCursor(String name, @CheckForNull Instant createdAt) {
+        YearMonth oldest = oldestRetained();
+        ExportCursor c = new ExportCursor(name, createdAt == null ? BatchClock.now() : createdAt);
+        c.streams.put("runs", new ExportCursor.StreamCursor(oldest));
+        c.streams.put("changes", new ExportCursor.StreamCursor(oldest));
+        c.streams.put(ExportingStore.OUTBOX_STREAM, new ExportCursor.StreamCursor(oldestOutbox()));
+        c.snapshotPending = true;
+        c.snapshotSince = oldest;
+        c.positionLostFrom = oldest;
+        return c;
+    }
+
+    /** Whether every stored position still names the line it was written after (design section 9). */
+    static boolean matchesFiles(ExportCursor c) {
+        for (Map.Entry<String, ExportCursor.StreamCursor> s : c.streams.entrySet()) {
+            Map<YearMonth, Path> files = monthFiles(s.getKey());
+            for (Map.Entry<YearMonth, ExportCursor.Pos> p : s.getValue().files.entrySet()) {
+                Path f = files.get(p.getKey());
+                long offset = p.getValue().offset();
+                if (f == null || offset == 0) {
+                    continue; // a month retention deleted, or nothing read yet
+                }
+                if (size(f) < offset) {
+                    return false;
+                }
+                String hash = hashOfLineEndingAt(f, offset);
+                if (hash == null || !hash.equals(p.getValue().hash())) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    // ------------------------------------------------------------------ events
+
+    private static String position12(long offset) {
+        return String.format(Locale.ROOT, "%012d", offset);
+    }
+
+    /** The event of a stream line for {@code t}, or {@code null} for a line that carries none (a marker, an unreadable line). */
+    @CheckForNull
+    static Map<String, Object> streamEvent(ExportTarget t, Line line, String hash) {
+        Map<String, Object> e = new LinkedHashMap<>();
+        e.put("eventId", line.stream() + "/" + line.month() + "/" + position12(line.offset()) + "-" + hash.substring(0, 8));
+        Map<String, Object> position = new LinkedHashMap<>();
+        position.put("stream", line.stream());
+        position.put("month", line.month().toString());
+        position.put("offset", line.offset());
+        switch (line.stream()) {
+            case "runs": {
+                RunRecord r = ExportingStore.parseRunRecordLine(line.text());
+                if (r == null) {
+                    return null;
+                }
+                Instant at = r.getAppendedAt() != null ? r.getAppendedAt()
+                        : r.getStartedAt().plusMillis(Math.max(0, r.getDurationMs()));
+                e.put("category", ExportCategory.RUN.name());
+                e.put("entity", "runRecord");
+                e.put("key", r.getRunId());
+                e.put("op", "APPEND");
+                e.put("transition", null);
+                e.put("position", position);
+                e.put("at", at.truncatedTo(ChronoUnit.MILLIS).toString());
+                e.put("data", ExportFields.data(r));
+                return e;
+            }
+            case "changes": {
+                ChangeRecord r = ExportingStore.parseChangeRecordLine(line.text());
+                if (r == null) {
+                    return null;
+                }
+                Map<String, Object> data = ExportFields.data(r);
+                boolean hasDiff = store().hasDiff(r.getId());
+                data.put("hasDiff", hasDiff);
+                if (hasDiff && t.isIncludeDiffs()) {
+                    data.put("diff", store().readDiff(r.getId()));
+                }
+                e.put("category", ExportCategory.CHANGE.name());
+                e.put("entity", "changeRecord");
+                e.put("key", r.getId());
+                e.put("op", "APPEND");
+                e.put("transition", null);
+                e.put("position", position);
+                e.put("at", r.getAt().truncatedTo(ChronoUnit.MILLIS).toString());
+                e.put("data", data);
+                return e;
+            }
+            default: {
+                Map<String, Object> l;
+                try {
+                    l = ExportJson.parseObject(line.text());
+                } catch (IllegalArgumentException ex) {
+                    return null;
+                }
+                if (!(l.get("entity") instanceof String) || !(l.get("key") instanceof String) || !(l.get("at") instanceof String)) {
+                    return null; // a marker line
+                }
+                @SuppressWarnings("unchecked")
+                Map<String, Object> data = l.get("data") instanceof Map ? new LinkedHashMap<>((Map<String, Object>) l.get("data"))
+                        : new LinkedHashMap<>();
+                if (!t.isIncludeDiffs()) {
+                    data.remove("logTail");
+                }
+                e.put("category", l.get("category"));
+                e.put("entity", l.get("entity"));
+                e.put("key", l.get("key"));
+                e.put("op", l.get("op"));
+                e.put("transition", l.get("transition"));
+                if (Boolean.TRUE.equals(l.get("recovered"))) {
+                    e.put("recovered", Boolean.TRUE);
+                }
+                if (l.get("previousKey") instanceof String) {
+                    e.put("previousKey", l.get("previousKey"));
+                }
+                e.put("position", position);
+                e.put("at", l.get("at"));
+                e.put("data", data);
+                return e;
+            }
+        }
+    }
+
+    /** The {@code SNAPSHOT} event of an entity read at {@code readAt}. */
+    static Map<String, Object> snapshotEvent(ExportTarget t, Object entity, Instant readAt) {
+        Map<String, Object> data = ExportFields.data(entity);
+        if (!t.isIncludeDiffs()) {
+            data.remove("logTail");
+        }
+        String name = ExportFields.entityName(entity.getClass());
+        String key = ExportingStore.keyOf(entity);
+        Map<String, Object> e = new LinkedHashMap<>();
+        e.put("eventId", "snapshot/" + name + "/" + key + "/" + ExportJson.sha256Hex(ExportJson.write(data)).substring(0, 16));
+        e.put("category", ExportingStore.categoryOf(entity.getClass()));
+        e.put("entity", name);
+        e.put("key", key);
+        e.put("op", "SNAPSHOT");
+        e.put("transition", null);
+        e.put("position", null);
+        e.put("at", readAt.truncatedTo(ChronoUnit.MILLIS).toString());
+        e.put("data", data);
+        return e;
+    }
+
+    /** Cuts the diff of an event above 1 MiB (design section 6); returns its size in bytes. */
+    @SuppressWarnings("unchecked")
+    static int fit(Map<String, Object> e) {
+        int size = ExportJson.write(e).getBytes(StandardCharsets.UTF_8).length;
+        if (size <= MAX_BYTES || !(e.get("data") instanceof Map)) {
+            return size;
+        }
+        Map<String, Object> data = (Map<String, Object>) e.get("data");
+        if (data.get("diff") instanceof String) {
+            String diff = (String) data.get("diff");
+            int keep = Math.max(0, diff.length() - (size - MAX_BYTES) - 4096);
+            data.put("diff", diff.substring(0, keep));
+            data.put("diffTruncated", Boolean.TRUE);
+        }
+        return ExportJson.write(e).getBytes(StandardCharsets.UTF_8).length;
+    }
+
+    // ------------------------------------------------------------------ one target
+
+    /** A batch: its events and how far each stream moves once it is acknowledged. */
+    static final class Batch {
+        final long generation;
+        final List<Map<String, Object>> events = new ArrayList<>();
+        final Map<String, Map<YearMonth, ExportCursor.Pos>> advance = new HashMap<>();
+        int snapshotTaken;
+        boolean finishesSnapshot;
+
+        Batch(long generation) {
+            this.generation = generation;
+        }
+    }
+
+    /** An entry of a stream's buffer during the merge. */
+    private record Item(Line line, String hash, @CheckForNull Map<String, Object> event, @CheckForNull Instant at) {
+    }
+
+    final class Worker implements Runnable {
+        final String name;
+        private volatile ExportTarget target;
+        private final Thread thread;
+        private volatile boolean stopping;
+        private final Object wakeLock = new Object();
+        private boolean woken;
+
+        // guarded by this
+        private ExportCursor cursor;
+        private Batch pending;
+        private long generation;
+        private List<Object> snapshotQueue;
+        private int snapshotIndex;
+        private Instant snapshotReadAt;
+        private BatchWriter writer;
+        private String writerFor;
+
+        private volatile Instant lastDeliveredAt;
+        private volatile Instant failingSince;
+        private volatile int failuresInARow;
+        private volatile String lastFailure;
+        private volatile long pendingSinceNanos;
+        private volatile long nextAttemptNanos;
+        private volatile int snapshotDone;
+        private volatile int snapshotTotal;
+
+        Worker(ExportTarget target) {
+            this.name = target.getName();
+            this.target = target;
+            this.cursor = loadCursor(target.getName());
+            this.thread = new Thread(this, "Batch Control record export: " + name);
+            this.thread.setDaemon(true);
+        }
+
+        void start() {
+            thread.start();
+        }
+
+        void update(ExportTarget t) {
+            this.target = t;
+            wake();
+        }
+
+        void stop() {
+            stopping = true;
+            thread.interrupt();
+            wake();
+        }
+
+        void join() {
+            try {
+                thread.join(5000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+
+        void wake() {
+            synchronized (wakeLock) {
+                woken = true;
+                wakeLock.notifyAll();
+            }
+        }
+
+        void retryNow() {
+            nextAttemptNanos = 0;
+            wake();
+        }
+
+        private void sleep(long millis) throws InterruptedException {
+            synchronized (wakeLock) {
+                if (!woken && millis > 0) {
+                    wakeLock.wait(millis);
+                }
+                woken = false;
+            }
+        }
+
+        private ExportCursor loadCursor(String targetName) {
+            Path dir = store().exportDir();
+            String why;
+            try {
+                ExportCursor c = ExportCursor.read(dir, targetName);
+                if (c != null && matchesFiles(c)) {
+                    return c;
+                }
+                why = c == null ? "its cursor is missing" : "its cursor no longer matches the files";
+            } catch (ExportCursor.Unreadable e) {
+                why = "its cursor " + e.getMessage();
+            }
+            ExportCursor lost = lostCursor(targetName, null);
+            LOGGER.log(Level.WARNING, "Record export target {0} lost its position ({1}); it sends again from {2}, and events"
+                    + " it already has are ignored by the target", new Object[] {targetName, why, lost.positionLostFrom});
+            persist(lost);
+            return lost;
+        }
+
+        private void persist(ExportCursor c) {
+            try {
+                c.write(store().exportDir());
+            } catch (IOException | RuntimeException e) {
+                LOGGER.log(Level.WARNING, "Could not save the cursor of the record export target {0}: {1}",
+                        new Object[] {name, e.getClass().getName()});
+            }
+        }
+
+        @Override
+        public void run() {
+            while (!stopping) {
+                try {
+                    store().reconcilePending();
+                    ExportTarget t = target;
+                    if (!t.isEnabled()) {
+                        closeWriter();
+                        sleep(pollMillis());
+                        continue;
+                    }
+                    long wait = nextAttemptNanos - System.nanoTime();
+                    if (failuresInARow > 0 && wait > 0) {
+                        sleep(Math.max(1, wait / 1_000_000));
+                        continue;
+                    }
+                    Batch b;
+                    synchronized (this) {
+                        if (pending == null) {
+                            pending = assemble(t);
+                            pendingSinceNanos = System.nanoTime();
+                        }
+                        b = pending;
+                    }
+                    if (b == null) {
+                        clearLostWhenCaughtUp();
+                        sleep(pollMillis());
+                        continue;
+                    }
+                    if (b.events.isEmpty()) {
+                        acknowledge(b, false);
+                        continue;
+                    }
+                    BatchWriter.Result r = writer(t).deliver(b.events);
+                    if (stopping) {
+                        return;
+                    }
+                    if (r.ok()) {
+                        acknowledge(b, true);
+                    } else {
+                        failed(r);
+                    }
+                } catch (InterruptedException e) {
+                    return;
+                } catch (RuntimeException e) {
+                    if (stopping) {
+                        return;
+                    }
+                    LOGGER.log(Level.WARNING, "Record export target {0}: {1}", new Object[] {name, e.getClass().getName()});
+                    failed(BatchWriter.Result.failed("internal error"));
+                }
+            }
+            closeWriter();
+        }
+
+        private synchronized BatchWriter writer(ExportTarget t) {
+            String settings = t.describe();
+            if (writer == null || !settings.equals(writerFor)) {
+                if (writer != null) {
+                    writer.close();
+                }
+                writer = t instanceof DatabaseExportTarget ? new DatabaseWriter((DatabaseExportTarget) t)
+                        : new WebhookWriter((WebhookExportTarget) t);
+                writerFor = settings;
+            }
+            return writer;
+        }
+
+        private synchronized void closeWriter() {
+            if (writer != null) {
+                writer.close();
+                writer = null;
+            }
+        }
+
+        private void failed(BatchWriter.Result r) {
+            int n = ++failuresInARow;
+            if (failingSince == null) {
+                failingSince = BatchClock.now();
+                LOGGER.log(Level.WARNING, "Record export target {0}: not delivered ({1}); the batch is sent again",
+                        new Object[] {name, r.failure()});
+            }
+            lastFailure = r.failure();
+            List<Long> delays = retryDelaysMillis();
+            long cap = delays.get(delays.size() - 1);
+            long delay = r.retryAfterMillis() != null ? Math.min(r.retryAfterMillis(), cap) : delays.get(Math.min(n - 1, delays.size() - 1));
+            nextAttemptNanos = System.nanoTime() + delay * 1_000_000L;
+        }
+
+        private void acknowledge(Batch b, boolean delivered) {
+            synchronized (this) {
+                if (b.generation != generation || pending != b) {
+                    pending = null;
+                    return;
+                }
+                for (Map.Entry<String, Map<YearMonth, ExportCursor.Pos>> s : b.advance.entrySet()) {
+                    ExportCursor.StreamCursor sc = cursor.stream(s.getKey());
+                    sc.files.putAll(s.getValue());
+                }
+                if (b.snapshotTaken > 0 || b.finishesSnapshot) {
+                    snapshotIndex += b.snapshotTaken;
+                    snapshotDone = snapshotIndex;
+                    if (b.finishesSnapshot) {
+                        finishSnapshot();
+                    }
+                }
+                pending = null;
+                persist(cursor);
+            }
+            if (delivered) {
+                lastDeliveredAt = BatchClock.now();
+                if (failuresInARow > 0) {
+                    LOGGER.log(Level.INFO, "Record export target {0}: delivering again", name);
+                }
+                failuresInARow = 0;
+                failingSince = null;
+                lastFailure = null;
+            }
+            clearLostWhenCaughtUp();
+        }
+
+        /** Called with this worker's monitor held. */
+        private void finishSnapshot() {
+            cursor.snapshotPending = false;
+            cursor.snapshotOpenOnly = false;
+            cursor.snapshotSince = null;
+            snapshotQueue = null;
+            snapshotIndex = 0;
+            snapshotDone = 0;
+            snapshotTotal = 0;
+        }
+
+        private void clearLostWhenCaughtUp() {
+            synchronized (this) {
+                if (cursor.positionLostFrom != null && pending == null && !cursor.snapshotPending && atEndOfFiles()) {
+                    LOGGER.log(Level.INFO, "Record export target {0} caught up after it lost its position", name);
+                    cursor.positionLostFrom = null;
+                    persist(cursor);
+                }
+            }
+        }
+
+        /** Called with this worker's monitor held. */
+        private Batch assemble(ExportTarget t) {
+            Batch b = new Batch(generation);
+            int size = batchSize();
+            boolean webhook = t instanceof WebhookExportTarget;
+            if (cursor.snapshotPending) {
+                if (snapshotQueue == null) {
+                    snapshotQueue = selectSnapshot(cursor);
+                    snapshotReadAt = BatchClock.now();
+                    snapshotIndex = 0;
+                    snapshotDone = 0;
+                    snapshotTotal = snapshotQueue.size();
+                }
+                if (snapshotIndex >= snapshotQueue.size()) {
+                    finishSnapshot();
+                    persist(cursor);
+                } else {
+                    int bytes = 0;
+                    int taken = 0;
+                    for (int i = snapshotIndex; i < snapshotQueue.size() && b.events.size() < size; i++) {
+                        Object entity = snapshotQueue.get(i);
+                        Map<String, Object> e;
+                        try {
+                            e = snapshotEvent(t, entity, snapshotReadAt);
+                        } catch (RuntimeException ex) {
+                            taken++;
+                            continue;
+                        }
+                        int eventBytes = fit(e);
+                        if (webhook && !b.events.isEmpty() && bytes + eventBytes > MAX_BYTES - 4096) {
+                            break;
+                        }
+                        bytes += eventBytes;
+                        b.events.add(e);
+                        taken++;
+                    }
+                    b.snapshotTaken = taken;
+                    b.finishesSnapshot = snapshotIndex + taken >= snapshotQueue.size();
+                    return b;
+                }
+            }
+            Map<String, Deque<Item>> buffers = new LinkedHashMap<>();
+            Map<String, Boolean> more = new HashMap<>();
+            for (String stream : ExportCursor.STREAMS) {
+                List<Line> lines = new ArrayList<>();
+                ExportCursor.StreamCursor sc = cursor.stream(stream);
+                for (Map.Entry<YearMonth, Path> f : monthFiles(stream).entrySet()) {
+                    if (f.getKey().isBefore(sc.base) || lines.size() >= size) {
+                        continue;
+                    }
+                    long offset = sc.offset(f.getKey());
+                    if (size(f.getValue()) <= offset) {
+                        continue;
+                    }
+                    lines.addAll(readLines(stream, f.getKey(), f.getValue(), offset, size - lines.size()));
+                }
+                Deque<Item> items = new ArrayDeque<>();
+                for (Line line : lines) {
+                    String hash = ExportJson.sha256Hex(line.text());
+                    Map<String, Object> e;
+                    try {
+                        e = streamEvent(t, line, hash);
+                    } catch (RuntimeException ex) {
+                        e = null;
+                    }
+                    Instant at = null;
+                    if (e != null) {
+                        try {
+                            at = Instant.parse(String.valueOf(e.get("at")));
+                        } catch (RuntimeException ex) {
+                            at = Instant.EPOCH;
+                        }
+                    }
+                    items.add(new Item(line, hash, e, at));
+                }
+                buffers.put(stream, items);
+                more.put(stream, lines.size() >= size);
+            }
+            int bytes = 0;
+            while (b.events.size() < size) {
+                String pick = null;
+                Item head = null;
+                boolean blocked = false;
+                for (Map.Entry<String, Deque<Item>> s : buffers.entrySet()) {
+                    Item h = s.getValue().peekFirst();
+                    if (h == null) {
+                        if (Boolean.TRUE.equals(more.get(s.getKey()))) {
+                            blocked = true;
+                        }
+                        continue;
+                    }
+                    if (h.at() == null) {
+                        pick = s.getKey();
+                        head = h;
+                        break;
+                    }
+                    if (head == null || h.at().isBefore(head.at())) {
+                        pick = s.getKey();
+                        head = h;
+                    }
+                }
+                if (head == null || (blocked && head.at() != null)) {
+                    break;
+                }
+                Map<String, Object> e = head.event();
+                if (e != null && selects(t, e)) {
+                    int eventBytes = fit(e);
+                    if (webhook && !b.events.isEmpty() && bytes + eventBytes > MAX_BYTES - 4096) {
+                        break;
+                    }
+                    bytes += eventBytes;
+                    b.events.add(e);
+                }
+                buffers.get(pick).pollFirst();
+                b.advance.computeIfAbsent(pick, k -> new HashMap<>())
+                        .put(head.line().month(), new ExportCursor.Pos(head.line().end(), head.hash()));
+            }
+            return b.events.isEmpty() && b.advance.isEmpty() ? null : b;
+        }
+
+        private boolean selects(ExportTarget t, Map<String, Object> e) {
+            try {
+                return t.selects(ExportCategory.valueOf(String.valueOf(e.get("category"))));
+            } catch (IllegalArgumentException ex) {
+                return false;
+            }
+        }
+
+        private List<Object> selectSnapshot(ExportCursor c) {
+            Instant now = BatchClock.now();
+            Instant since = c.snapshotSince == null ? null
+                    : c.snapshotSince.atDay(1).atStartOfDay(BatchClock.clock().getZone()).toInstant();
+            List<Object> out = new ArrayList<>();
+            for (Object e : store().listAllEntities()) {
+                boolean open = ExportingStore.isOpen(e, now);
+                if (c.snapshotOpenOnly) {
+                    if (open) {
+                        out.add(e);
+                    }
+                } else if (since == null || open) {
+                    out.add(e);
+                } else {
+                    Instant last = ExportingStore.lastActivity(e);
+                    if (last != null && !last.isBefore(since)) {
+                        out.add(e);
+                    }
+                }
+            }
+            return out;
+        }
+
+        void resend(YearMonth month) {
+            synchronized (this) {
+                YearMonth oldest = oldestRetained();
+                YearMonth from = month.isAfter(oldest) ? month : oldest;
+                for (String stream : ExportCursor.STREAMS) {
+                    ExportCursor.StreamCursor sc = new ExportCursor.StreamCursor(from);
+                    cursor.streams.put(stream, sc);
+                }
+                cursor.snapshotPending = true;
+                cursor.snapshotOpenOnly = false;
+                cursor.snapshotSince = from;
+                snapshotQueue = null;
+                generation++;
+                pending = null;
+                persist(cursor);
+            }
+            nextAttemptNanos = 0;
+            wake();
+        }
+
+        /** Called with this worker's monitor held. */
+        private boolean atEndOfFiles() {
+            for (String stream : ExportCursor.STREAMS) {
+                ExportCursor.StreamCursor sc = cursor.stream(stream);
+                for (Map.Entry<YearMonth, Path> f : monthFiles(stream).entrySet()) {
+                    if (!f.getKey().isBefore(sc.base) && size(f.getValue()) > sc.offset(f.getKey())) {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
+
+        synchronized boolean snapshotOwesClosedEntities() {
+            return cursor.snapshotPending && !cursor.snapshotOpenOnly;
+        }
+
+        synchronized boolean hasNotRead(YearMonth month, long offset) {
+            ExportCursor.StreamCursor sc = cursor.stream(ExportingStore.OUTBOX_STREAM);
+            return !month.isBefore(sc.base) && sc.offset(month) <= offset;
+        }
+
+        synchronized boolean passedOutbox(YearMonth month, Path file) {
+            ExportCursor.StreamCursor sc = cursor.stream(ExportingStore.OUTBOX_STREAM);
+            return month.isBefore(sc.base) || sc.offset(month) >= size(file);
+        }
+
+        /** The months of runs and changes this target has not read, and those its snapshot pass still owes. */
+        synchronized List<YearMonth> heldMonths() {
+            TreeSet<YearMonth> held = new TreeSet<>();
+            for (String stream : new String[] {"runs", "changes"}) {
+                ExportCursor.StreamCursor sc = cursor.stream(stream);
+                for (Map.Entry<YearMonth, Path> f : monthFiles(stream).entrySet()) {
+                    if (!f.getKey().isBefore(sc.base) && size(f.getValue()) > sc.offset(f.getKey())) {
+                        held.add(f.getKey());
+                    }
+                }
+            }
+            if (cursor.snapshotPending && !cursor.snapshotOpenOnly) {
+                for (YearMonth m : store().listStoredMonths()) {
+                    if (cursor.snapshotSince == null || !m.isBefore(cursor.snapshotSince)) {
+                        held.add(m);
+                    }
+                }
+            }
+            return new ArrayList<>(held);
+        }
+
+        /** The earliest month of runs or changes not read yet, if it is before the current month. */
+        private synchronized YearMonth backfillMonth() {
+            YearMonth current = currentMonth();
+            YearMonth earliest = null;
+            for (String stream : new String[] {"runs", "changes"}) {
+                ExportCursor.StreamCursor sc = cursor.stream(stream);
+                for (Map.Entry<YearMonth, Path> f : monthFiles(stream).entrySet()) {
+                    if (!f.getKey().isBefore(sc.base) && size(f.getValue()) > sc.offset(f.getKey())
+                            && (earliest == null || f.getKey().isBefore(earliest))) {
+                        earliest = f.getKey();
+                    }
+                }
+            }
+            return earliest != null && earliest.isBefore(current) ? earliest : null;
+        }
+
+        ExportStatus status() {
+            ExportTarget t = target;
+            boolean snapshot;
+            YearMonth lost;
+            boolean caughtUp;
+            synchronized (this) {
+                snapshot = cursor.snapshotPending;
+                lost = cursor.positionLostFrom;
+                caughtUp = pending == null && !snapshot && atEndOfFiles();
+            }
+            List<YearMonth> held = heldMonths();
+            YearMonth backfill = backfillMonth();
+            int failures = failuresInARow;
+            ExportStatus.Kind kind;
+            if (!t.isEnabled()) {
+                kind = ExportStatus.Kind.PAUSED;
+            } else if (failures > 0) {
+                kind = ExportStatus.Kind.NOT_DELIVERED;
+            } else if (snapshot || lost != null || backfill != null) {
+                kind = ExportStatus.Kind.SENDING_PAST;
+            } else {
+                kind = ExportStatus.Kind.DELIVERING;
+            }
+            Duration age = failures > 0 && pendingSinceNanos != 0
+                    ? Duration.ofNanos(Math.max(0, System.nanoTime() - pendingSinceNanos)) : null;
+            return new ExportStatus(name, kind, lastDeliveredAt, failingSince, failures, lastFailure, age, held,
+                    kind == ExportStatus.Kind.SENDING_PAST ? (backfill != null ? backfill : lost) : null,
+                    snapshotDone, snapshotTotal, lost, caughtUp && t.isEnabled());
+        }
+    }
+
+    /** Names of the saved targets (for tests and views). */
+    public List<String> savedNames() {
+        synchronized (monitor) {
+            return Collections.unmodifiableList(new ArrayList<>(session().workers.keySet()));
+        }
+    }
+}

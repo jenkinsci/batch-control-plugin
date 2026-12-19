@@ -117,6 +117,9 @@ public final class ExportingStore implements Store {
 
     private volatile State state;
 
+    /** Woken after every exported write (the record exporter's writers); the poll is the safety net. */
+    private volatile Runnable writeListener;
+
     private ExportingStore(FileStore delegate) {
         this.delegate = delegate;
     }
@@ -239,6 +242,22 @@ public final class ExportingStore implements Store {
                 LOGGER.log(Level.WARNING, "Could not write the record export outbox marker: {0}", e.getClass().getName());
             } finally {
                 outboxLock.unlock();
+            }
+        }
+    }
+
+    /** Sets what is run after every exported write, or {@code null}. */
+    public void setWriteListener(@CheckForNull Runnable listener) {
+        this.writeListener = listener;
+    }
+
+    private void written() {
+        Runnable listener = writeListener;
+        if (listener != null && state().capturing) {
+            try {
+                listener.run();
+            } catch (RuntimeException e) {
+                LOGGER.log(Level.FINE, "The record export wake-up failed: {0}", e.getClass().getName());
             }
         }
     }
@@ -616,6 +635,7 @@ public final class ExportingStore implements Store {
         if (!st.unreconciled.isEmpty()) {
             reconcilePending();
         }
+        written();
     }
 
     // ------------------------------------------------------------------ the in-memory map
@@ -913,11 +933,13 @@ public final class ExportingStore implements Store {
     @Override
     public void appendRunRecord(RunRecord record) {
         delegate.appendRunRecord(record);
+        written();
     }
 
     @Override
     public void appendChangeRecord(ChangeRecord record) {
         delegate.appendChangeRecord(record);
+        written();
     }
 
     // ------------------------------------------------------------------ Store: retention with the hold
