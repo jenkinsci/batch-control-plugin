@@ -921,7 +921,7 @@ public final class RecordExporter {
 
         private volatile Instant lastDeliveredAt;
         private volatile Instant failingSince;
-        private volatile int failuresInARow;
+        private final java.util.concurrent.atomic.AtomicInteger failuresInARow = new java.util.concurrent.atomic.AtomicInteger();
         private volatile String lastFailure;
         private volatile long pendingSinceNanos;
         private volatile long nextAttemptNanos;
@@ -1020,7 +1020,7 @@ public final class RecordExporter {
                         continue;
                     }
                     long wait = nextAttemptNanos - System.nanoTime();
-                    if (failuresInARow > 0 && wait > 0) {
+                    if (failuresInARow.get() > 0 && wait > 0) {
                         sleep(Math.max(1, wait / 1_000_000));
                         continue;
                     }
@@ -1052,7 +1052,9 @@ public final class RecordExporter {
                     }
                 } catch (InterruptedException e) {
                     return;
-                } catch (RuntimeException e) {
+                } catch (RuntimeException | LinkageError e) {
+                    // A LinkageError is a driver class that cannot be loaded; the thread must survive it
+                    // and keep retrying, as for any other failure.
                     if (stopping) {
                         return;
                     }
@@ -1084,7 +1086,7 @@ public final class RecordExporter {
         }
 
         private void failed(BatchWriter.Result r) {
-            int n = ++failuresInARow;
+            int n = failuresInARow.incrementAndGet();
             if (failingSince == null) {
                 failingSince = BatchClock.now();
                 LOGGER.log(Level.WARNING, "Record export target {0}: not delivered ({1}); the batch is sent again",
@@ -1119,10 +1121,10 @@ public final class RecordExporter {
             }
             if (delivered) {
                 lastDeliveredAt = BatchClock.now();
-                if (failuresInARow > 0) {
+                if (failuresInARow.get() > 0) {
                     LOGGER.log(Level.INFO, "Record export target {0}: delivering again", name);
                 }
-                failuresInARow = 0;
+                failuresInARow.set(0);
                 failingSince = null;
                 lastFailure = null;
             }
@@ -1397,7 +1399,7 @@ public final class RecordExporter {
             }
             List<YearMonth> held = heldMonths();
             YearMonth backfill = backfillMonth();
-            int failures = failuresInARow;
+            int failures = failuresInARow.get();
             ExportStatus.Kind kind;
             if (!t.isEnabled()) {
                 kind = ExportStatus.Kind.PAUSED;
