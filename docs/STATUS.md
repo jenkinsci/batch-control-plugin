@@ -18,6 +18,17 @@
 - Frozen names for every agent: scratchpad `export-contract.md` (packages `ops.export` and `store.ExportingStore`, form and JCasC fields, the four web methods, `RecordExporter`/`ExportStatus`, the DDL path `ops/sql/postgresql/V1__tables.sql`, timing properties). Matrix rows `T-14-01..`, notes from 408.
 - Order, one writing agent at a time: release-manager (pom: optional `postgresql-api`, embedded PostgreSQL for tests) → test-author (red) → core-dev → ui-dev → gate → e2e-tester (`compose.export.yml`, PostgreSQL with TLS and a webhook receiver) → security-reviewer and spec-guardian → release-manager (USER-GUIDE, LIMITATIONS).
 - Deferred request: ARCHITECTURE §5 (storage) should list `export/outbox/` and `export/targets/` (human-only file).
+- Delegated so far:
+  - release-manager ← ca4e169e: optional `postgresql-api` (42.7.11), embedded PostgreSQL 15.20 for tests (zonky 2.2.3, five platforms). The verify modes use the Java trust store (3cf68d72).
+  - test-author ← faee265e: T-14-01..63, note 408; then bb978ed4, note 409: four premises core-dev reported, all accepted (recording needs a switch on per D-13; model fields by reflection only; a diff's ` </project>` context line; the resend's own change record).
+  - core-dev ← 396d1ca8..d74a24e1: `ExportingStore`, the outbox and reconciliation, `ops.export` (targets, `RecordExporter`, database and webhook writers, `PostgresConnector`, `ExportFields`, three monitors), `V1__tables.sql`, the configuration and the retry/resend endpoints, the retention hold.
+  - ui-dev ← 0e608e1d, 7f662006: the "Record export" entry, the two target blocks, status lines, Retry now / Resend dialog / remove confirmation, the held-months line, the three monitor messages, the read-only table, help for every field.
+  - Main session: design refinements from note 408 (3067a9a4: a mismatched cursor restarts at the oldest retained month; no closed entity deleted during a snapshot pass), 17079080.
+- Results (local, JDK 25, ASCII worktree): `Export*Test` 63/63; 282 tests in the export, channel, configuration, form, monitor and retention classes, 0 failures; `-DskipTests clean verify` and SpotBugs clean. The full suite has not run.
+- Stopped after the screens on the owner's instruction (2026-12-20, "화면까지만 하고 멈춰"). Not done: the full gate, the Docker e2e (brief ready: unit `r32-export`, scenarios A–O), security-reviewer and spec-guardian, USER-GUIDE and LIMITATIONS, the PR.
+- Open requests:
+  - core-dev: a permission check (or an empty answer without Overall/Administer) on `doFillTlsModeItems`, `doFillStartPointItems`, `doCheckHost`, `doCheckSchema`, `doCheckTlsMode`, `doCheckName`, `doCheckStartMonth` (ui-dev).
+  - ui.html differs from the screens in eight places (absolute times, no "added on" date, backfill without a range, the action row, the always-shown Enabled hint, no Database entry without the driver plugin, an extra lost-position line, Retry now only when not delivering); five UX notes wait for the owner.
 
 ## 2026-12-19 — D-89: record export to an external store (design only)
 - Asked by the owner: keep a copy of the records in a database, "a kind of CDC". Designed with the owner over four AskUserQuestion rounds and two follow-ups: `docs/DESIGN-RECORD-EXPORT.md`.
