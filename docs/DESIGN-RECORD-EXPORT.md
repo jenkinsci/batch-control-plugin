@@ -422,10 +422,11 @@ start point (for example "from now") could then skip records it has not sent.
    the configuration.
 3. Events the target already has are ignored.
 
-A cursor that no longer matches its file is handled the same way, for that
-stream only, from the beginning of the cursor's month: the file is shorter than
-the offset, or the line before the offset has another hash. That happens when
-`$JENKINS_HOME` is restored from a backup.
+A cursor that no longer matches its file is handled the same way, as SPEC item
+14 states: the file is shorter than the offset, or the line before the offset
+has another hash. That happens when `$JENKINS_HOME` is restored from a backup,
+which can change older months too, so every stream starts again at the oldest
+retained month.
 
 **Resend from month M** (POST, `Overall/Administer`, crumb):
 
@@ -445,7 +446,9 @@ Events the target already has are ignored.
   never holds a month before its start point. A target that lost its cursor
   holds from the oldest retained month until it catches up.
 - **Closed entities.** `deleteClosedEntitiesBefore` skips an entity whose last
-  outbox line is beyond some target's cursor, that is, not yet exported.
+  outbox line is beyond some target's cursor, that is, not yet exported. While a
+  target's snapshot pass has not finished, it deletes no closed entity at all,
+  since one the pass has not reached yet is owed only as a snapshot.
 - **The outbox's own months** are deleted once every target has passed them and
   they are older than the retention period.
 - **Releasing a hold.** Removing a target releases its hold at the next
