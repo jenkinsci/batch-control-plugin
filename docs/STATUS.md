@@ -32,6 +32,16 @@
   - U+2028/U+2029 in Google Chat card text.
 - Open requests: none.
 
+## 2026-12-19 — T-RT-22 proves the recovery ran while the executor was held (note 405)
+- The open item of note 395 (#215): T-RT-22 (#203) released its executor hold 2 s after startup whether or not the deferred restart recovery had run, so a late recovery made the row pass without testing the overlap it is about.
+- Delegated: test-author ← the guard (branch `test/rt-22-recovery-guard`, 7b88bf20; merged with main and renumbered from 404 to 405 in 54a0b22d after #216 took 404). The hold now keeps the executor until startup has completed and note 395's sentinel request has been recovered, then 2 s more, and the row fails ("fixture (note 405)") unless the recovery acted while the executor was held. Every existing assertion is unchanged.
+- Results:
+  - Red proof: with core's Timer held 35 s the row fails at the new guard, on the branch and on 7674b35b (before the #203 fix); on 7674b35b without the hold it fails at "exactly one build" (2 builds); main's unguarded row passes on 7674b35b with a 4 s hold, which is the gap.
+  - Local (JDK 25): nine restart and recovery classes 3 runs of 25/0; T-RT-22 alone 5 of 5; `mvn clean verify` 1624/0, SpotBugs 0 on 7b88bf20. The merged result is left to CI.
+- Merged upstream as #217 (17122e13), every check green (E2E skipped by the changes filter: tests only).
+- Open (note 405, Limits): the signal is the sentinel's recovery, not the row's own request; a recovery that waits for the starting executor before submitting anything would fail the guard although SPEC allows it.
+- Open requests: none.
+
 ## 2026-12-19 — CONFIGURE diffs apply core's Extended Read redactions
 - `SecretMasker` masks encrypted `Secret` values and elements named after its four keywords. It did not apply the `ExtendedReadRedaction` extensions that core uses for the Extended Read view of `config.xml`. The credentials plugin registers one for `SecretBytes`, so the uploaded keystore of a certificate credential (`<uploadedKeystoreBytes>`) was stored and shown as its `SecretBytes` value.
 - Delegated:
