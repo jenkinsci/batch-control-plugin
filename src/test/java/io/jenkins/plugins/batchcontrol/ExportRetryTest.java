@@ -23,6 +23,7 @@ import static io.jenkins.plugins.batchcontrol.ExportFixtures.eventually;
 import static io.jenkins.plugins.batchcontrol.ExportFixtures.install;
 import static io.jenkins.plugins.batchcontrol.ExportFixtures.manageText;
 import static io.jenkins.plugins.batchcontrol.ExportFixtures.run;
+import static io.jenkins.plugins.batchcontrol.ExportFixtures.runControl;
 import static io.jenkins.plugins.batchcontrol.ExportFixtures.status;
 import static io.jenkins.plugins.batchcontrol.ExportFixtures.webhook;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -88,6 +89,7 @@ public class ExportRetryTest {
     public void t_14_29_tooManyRequestsHonoursRetryAfter() throws Exception {
         String m = ChannelFixtures.marker("busy");
         ChannelFixtures.secretText("hook", receiver.url(m));
+        runControl(true); // records are written only while a switch is on (SPEC 9, D-13; T-10-15; note 409)
         String runId = build(j, "busy-run");
         receiver.script(429);
         receiver.retryAfter("2");
@@ -114,6 +116,7 @@ public class ExportRetryTest {
     public void t_14_30_retryNowSendsThePendingBatchAtOnce() throws Exception {
         String m = ChannelFixtures.marker("now");
         ChannelFixtures.secretText("hook", receiver.url(m));
+        runControl(true); // records are written only while a switch is on (SPEC 9, D-13; T-10-15; note 409)
         String runId = build(j, "now-run");
         receiver.answer(503);
         install(webhook("retry-now", "hook", "sig"));

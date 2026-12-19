@@ -59,6 +59,7 @@ public class ExportWithoutPostgresqlApiTest {
                     ExportFixtures.yamlItem("webhook", "name", "hook-target", "credentialsId", "hook", "signingCredentialsId", "sig")));
             assertEquals(java.util.List.of("stored-db", "hook-target"), ExportFixtures.storedNames(), "premise: JCasC stored both targets");
 
+            ExportFixtures.runControl(true); // records are written only while a switch is on (SPEC 9, D-13; T-10-15; note 409)
             String runId = ExportFixtures.build(r, "nd-run");
             receiver.awaitAcknowledged(marker, "the webhook delivers without the driver", ExportFixtures.run(runId));
             ExportFixtures.awaitKind("stored-db", ExportStatus.Kind.NOT_DELIVERED);
@@ -69,6 +70,8 @@ public class ExportWithoutPostgresqlApiTest {
             WebResponse page = ExportFixtures.get(r, "admin", ExportFixtures.CONFIG_PAGE);
             assertEquals(200, page.getStatusCode(), "the Batch Control page renders without the driver");
             String html = page.getContentAsString();
+            assertTrue(html.contains("Record export"), "guard: the Record export entry renders without the driver, so the absence"
+                    + " below is measured on it ('Webhook' alone is also the D-88 channel kind; note 409)");
             assertTrue(html.contains("Webhook"), "guard: the webhook kind is offered");
             assertFalse(html.contains("Database (PostgreSQL)"), "without the driver the database kind is not offered");
             assertFalse(html.contains("NoClassDefFoundError") || html.contains("ClassNotFoundException"), "no class-loading error");

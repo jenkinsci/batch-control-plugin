@@ -230,6 +230,7 @@ public class ExportRestartTest {
             BatchControlGlobalConfiguration cfg = BatchControlGlobalConfiguration.get();
             cfg.setPendingTimeoutHours(50);
             cfg.save();
+            runControl(true); // records are written only while a switch is on (SPEC 9, D-13; T-10-15; note 409)
             String before = build(r, "jc-before");
             install(startingAt(webhook("startup", "hook", "sig"), StartPoint.NOW, null));
             String first = build(r, "jc-run");
@@ -309,6 +310,7 @@ public class ExportRestartTest {
             setUpSession(r);
             credentials(m);
             install(webhook("short-target", "hook", "sig"));
+            runControl(true); // records are written only while a switch is on (SPEC 9, D-13; T-10-15; note 409)
             for (String job : new String[] {"sh-a", "sh-b", "sh-c"}) {
                 String id = build(r, job);
                 ids.put(id, eventId(receiver.awaitAcknowledged(m, job, run(id))));
@@ -356,6 +358,7 @@ public class ExportRestartTest {
             setUpSession(r);
             credentials(m);
             install(webhook("swap-target", "hook", "sig"));
+            runControl(true); // records are written only while a switch is on (SPEC 9, D-13; T-10-15; note 409)
             build(r, "sw-a");
             String second = build(r, "sw-b");
             oldId.set(eventId(receiver.awaitAcknowledged(m, "the second run", run(second))));
@@ -402,6 +405,7 @@ public class ExportRestartTest {
             setUpSession(r);
             old.set(thisMonth().minusMonths(3));
             credentials(m);
+            runControl(true); // records are written only while a switch is on (SPEC 9, D-13; T-10-15; note 409)
             pastRun("lp-old", old.get());
             install(startingAt(webhook(target, "hook", "sig"), StartPoint.NOW, null));
             String later = build(r, "lp-later");

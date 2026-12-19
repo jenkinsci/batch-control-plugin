@@ -36,6 +36,7 @@ import static io.jenkins.plugins.batchcontrol.ExportFixtures.lower;
 import static io.jenkins.plugins.batchcontrol.ExportFixtures.paused;
 import static io.jenkins.plugins.batchcontrol.ExportFixtures.recordText;
 import static io.jenkins.plugins.batchcontrol.ExportFixtures.run;
+import static io.jenkins.plugins.batchcontrol.ExportFixtures.runControl;
 import static io.jenkins.plugins.batchcontrol.ExportFixtures.startingAt;
 import static io.jenkins.plugins.batchcontrol.ExportFixtures.stored;
 import static io.jenkins.plugins.batchcontrol.ExportFixtures.storedNames;
@@ -302,6 +303,7 @@ public class ExportAdministrationTest {
     @Test
     public void t_14_46_resendNeedsPostAndAdministerAndIsRecorded() throws Exception {
         install(webhook("resend-target", "hook", "sig"));
+        runControl(true); // records are written only while a switch is on (SPEC 9, D-13; T-10-15; note 409)
         String runId = build(j, "adm-resend");
         receiver.awaitAcknowledged(marker, "the run", run(runId));
         ExportFixtures.awaitCaughtUp("resend-target");

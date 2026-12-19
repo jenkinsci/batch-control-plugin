@@ -159,6 +159,7 @@ public class ExportDatabaseTest {
         String db = freshDatabase("created");
         assertTrue(pg.tables(db, SCHEMA).isEmpty(), "premise: the schema is empty");
         install(target("tables", db));
+        runControl(true); // records are written only while a switch is on (SPEC 9, D-13; T-10-15; note 409)
         String runId = build(j, "db-created");
         awaitCount("the run reaches bc_run", db, 1, "SELECT count(*) FROM " + SCHEMA + ".bc_run WHERE run_id = ?", runId);
 
@@ -214,6 +215,7 @@ public class ExportDatabaseTest {
                 + visible(before.getContentAsString()));
 
         install(database("limited", "127.0.0.1", pg.port(), db, "nocreate", "limited"));
+        runControl(true); // records are written only while a switch is on (SPEC 9, D-13; T-10-15; note 409)
         String runId = build(j, "db-limited");
         awaitKind("limited", ExportStatus.Kind.NOT_DELIVERED);
         assertTrue(pg.tables(db, "nocreate").isEmpty(), "nothing is created without the right: " + pg.tables(db, "nocreate"));
@@ -238,6 +240,7 @@ public class ExportDatabaseTest {
                 "INSERT INTO " + SCHEMA + ".bc_schema_version (version) VALUES (2)");
         String guardDb = freshDatabase("newerguard");
         install(target("newer", db), target("current", guardDb));
+        runControl(true); // records are written only while a switch is on (SPEC 9, D-13; T-10-15; note 409)
         String runId = build(j, "db-newer");
         awaitCount("guard: the other target delivers", guardDb, 1, "SELECT count(*) FROM " + SCHEMA + ".bc_run WHERE run_id = ?", runId);
         eventually("the target names both versions", () -> {
@@ -272,6 +275,7 @@ public class ExportDatabaseTest {
         String plain = freshDatabase("plain");
         targets.add(target("plain", plain));
         install(targets.toArray(new DatabaseExportTarget[0]));
+        runControl(true); // records are written only while a switch is on (SPEC 9, D-13; T-10-15; note 409)
         String runId = build(j, "db-tls");
         awaitCount("guard: the DISABLE target delivers", plain, 1, "SELECT count(*) FROM " + SCHEMA + ".bc_run WHERE run_id = ?", runId);
         for (DatabaseExportTarget t : targets.subList(0, 3)) {
@@ -293,6 +297,7 @@ public class ExportDatabaseTest {
         String db = freshDatabase("outage");
         proxy = new ExportDatabaseFixtures.TcpProxy(pg.port(), ExportDatabaseFixtures.TcpProxy.Mode.UP);
         install(database("outage", "127.0.0.1", proxy.port(), db, SCHEMA, "db"));
+        runControl(true); // records are written only while a switch is on (SPEC 9, D-13; T-10-15; note 409)
         String first = build(j, "db-outage");
         awaitCount("the first run", db, 1, "SELECT count(*) FROM " + SCHEMA + ".bc_run WHERE run_id = ?", first);
         awaitCaughtUp("outage");
@@ -536,7 +541,11 @@ public class ExportDatabaseTest {
      * {@code bc_incident_transition} are identical; {@code bc_request_transition} and
      * {@code bc_event} are identical outside the snapshot events; every current table is identical
      * apart from {@code last_event_id} and {@code last_event_at}; {@code bc_source} apart from
-     * {@code last_seen_at}. Guard: the resend did write: {@code bc_event} gained snapshot events.
+     * {@code last_seen_at}. The resend itself is recorded as one CONFIG_CHANGE (design section 9;
+     * T-14-46), a new change record that is exported like any other: its {@code bc_change} row and
+     * its {@code bc_event} row are the only rows the comparison leaves out, and they are the only
+     * difference (matrix note 409). Guard: the resend did write: {@code bc_event} gained snapshot
+     * events, and the resend's record arrived once.
      */
     @Test
     public void t_14_59_sameEventsAgainInOtherBatchesLeaveTheSameRows() throws Exception {
@@ -562,19 +571,37 @@ public class ExportDatabaseTest {
         Map<String, List<String>> first = snapshotOfTables(db);
         long snapshots = pg.count(db, "SELECT count(*) FROM " + SCHEMA + ".bc_event WHERE event_id LIKE 'snapshot/%'");
         rowTunables.exporter("batchSize", "3");
+        String month = StoreDataFixtures.monthName(thisMonth());
         WebResponse resend = ChannelFixtures.postQuery(j, "admin", ExportFixtures.CONFIG_PAGE + "exportResend",
-                "target=replay&month=" + StoreDataFixtures.monthName(thisMonth()));
+                "target=replay&month=" + month);
         assertTrue(resend.getStatusCode() < 400, "premise: the resend is accepted, got " + resend.getStatusCode());
         awaitCount("guard: the resend writes snapshot events", db, snapshots + 1,
                 "SELECT count(*) FROM " + SCHEMA + ".bc_event WHERE event_id LIKE 'snapshot/%'");
+        List<ChangeRecord> resendRecords = ExportFixtures.configChanges().stream()
+                .filter(r -> ExportFixtures.recordText(r).contains("Record export target replay: resend from " + month))
+                .collect(java.util.stream.Collectors.toList());
+        assertEquals(1, resendRecords.size(), "premise (design section 9, T-14-46): the resend is recorded as one CONFIG_CHANGE: "
+                + resendRecords.stream().map(ExportFixtures::recordText).toList());
+        String resendId = resendRecords.get(0).getId();
+        awaitCount("the resend's CONFIG_CHANGE reaches bc_change", db, 1,
+                "SELECT count(*) FROM " + SCHEMA + ".bc_change WHERE change_id = ?", resendId);
         eventually("the resend is finished", () -> {
             ExportStatus s = status("replay");
             return s.isCaughtUp() && s.getKind() == ExportStatus.Kind.DELIVERING;
         });
+        List<Map<String, String>> resendRows = pg.query(db, "SELECT event_id FROM " + SCHEMA + ".bc_change WHERE change_id = ?", resendId);
+        assertEquals(1, resendRows.size(), "the resend's record is stored once: " + resendRows);
+        String resendEvent = resendRows.get(0).get("event_id");
+        assertNotNull(resendEvent, "the resend's bc_change row names its event");
 
         Map<String, List<String>> second = snapshotOfTables(db);
+        second.put("bc_change", withoutTheOneRowHolding(second.get("bc_change"), "change_id=" + resendId + "|",
+                "bc_change: the resend's CONFIG_CHANGE"));
+        second.put("bc_event", withoutTheOneRowHolding(second.get("bc_event"), "event_id=" + resendEvent + "|",
+                "bc_event: the event of the resend's CONFIG_CHANGE"));
         for (Map.Entry<String, List<String>> e : first.entrySet()) {
-            assertEquals(e.getValue(), second.get(e.getKey()), e.getKey() + " must hold the same rows after the same events again");
+            assertEquals(e.getValue(), second.get(e.getKey()), e.getKey() + " must hold the same rows after the same events again"
+                    + " (the resend's own CONFIG_CHANGE left out)");
         }
     }
 
@@ -592,6 +619,18 @@ public class ExportDatabaseTest {
         assertEquals(kind, rows.get(0).get("request_kind"), "request_kind");
         assertEquals(actor, rows.get(0).get("actor"), "the actor of " + id + " " + from + " -> " + to);
         assertNotNull(rows.get(0).get("event_id"), "a transition row names its event");
+    }
+
+    /**
+     * {@code rows} without the one row that holds {@code needle} (a {@code column=value|} cell of
+     * {@link ExportDatabaseFixtures.Pg#rows}); fails unless exactly one row holds it.
+     */
+    private static List<String> withoutTheOneRowHolding(List<String> rows, String needle, String what) {
+        List<String> holding = rows.stream().filter(r -> r.contains(needle)).toList();
+        assertEquals(1, holding.size(), what + " is exactly one row: " + holding);
+        List<String> rest = new ArrayList<>(rows);
+        rest.remove(holding.get(0));
+        return rest;
     }
 
     /** The rows that the same events again must leave unchanged (see T-14-59). */

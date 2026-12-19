@@ -15,15 +15,14 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Arrays;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
-import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 
@@ -40,7 +39,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * exported (with its column) or internal, and a test fails on a field in neither"), for SPEC item
  * 14, first D-89 criterion ("every run record and change record, and every change of a run, grant or
  * activation request, grant, activation state or incident, reaches the target"). Matrix rows
- * T-14-02 and T-14-03 (note 408). Unit rows: no Jenkins.
+ * T-14-02 and T-14-03 (notes 408, 409). Unit rows: no Jenkins.
  *
  * <p>Written from docs/SPEC.md items 3 and 14, docs/DESIGN-RECORD-EXPORT.md sections 5 and 11 and the
  * frozen D-89 contract (section 4: {@code ExportingStore.classification()},
@@ -53,8 +52,72 @@ public class ExportClassificationTest {
     static final List<Class<?>> ENTITIES = List.of(RunRequest.class, GrantRequest.class, ActivationRequest.class, Grant.class,
             ActivationState.class, Incident.class);
 
-    /** A snake-case SQL identifier (design section 11: "every column is the snake-case name of the exported field"). */
-    static final Pattern COLUMN = Pattern.compile("[a-z][a-z0-9_]*");
+    /** The design section 11 table that holds the rows of each model class. */
+    static final Map<Class<?>, String> TABLE_OF = tables();
+
+    /**
+     * Columns that carry the event or the controller, never a model field (design section 11: "Every
+     * table has {@code instance_id}"; "Every current table also has {@code last_event_id},
+     * {@code last_event_at} and {@code deleted_at}", rules 3 and 4; {@code event_id} names the event
+     * that carried a {@code bc_run} or {@code bc_change} row, design section 6).
+     */
+    static final Set<String> EVENT_COLUMNS = Set.of("instance_id", "event_id", "last_event_id", "last_event_at", "deleted_at");
+
+    /**
+     * Columns of design section 11 that a model field may supply but need not, because the design
+     * fills them from something other than the record or entity file (matrix note 409):
+     * <ul>
+     * <li>{@code bc_run.appended_at}: the time the line was appended, a property of the stream line
+     * (ARCHITECTURE section 5, D-81: "each line carries {@code appendedAt}");</li>
+     * <li>{@code bc_change.diff}: the diff lives in {@code changes/diff/<id>.patch}, not on the record
+     * line (ARCHITECTURE section 5), and is exported only when the target includes diffs (design
+     * section 6); {@code bc_change.has_diff}: says a diff exists, set also when the target leaves the
+     * diff out (design section 6); {@code bc_change.diff_truncated}: set by the exporter for an event
+     * above 1 MiB (design section 6, "Size");</li>
+     * <li>{@code bc_activation_state.job_full_name}: the entity key, the job the state file is named
+     * after (ARCHITECTURE section 5, activation store; design section 11 key); and
+     * {@code bc_activation_state.previous_key}: written by the UPSERT of a rename or move (design
+     * section 5, rule 4).</li>
+     * </ul>
+     */
+    static final Map<String, Set<String>> DERIVED = Map.of(
+            "bc_run", Set.of("appended_at"),
+            "bc_change", Set.of("diff", "has_diff", "diff_truncated"),
+            "bc_activation_state", Set.of("job_full_name", "previous_key"));
+
+    /**
+     * Column pairs filled from one structured field: SPEC item 3's {@code scope{type, fullName}} of a
+     * grant request and a grant becomes {@code scope_type} and {@code scope_full_name}. A field maps
+     * to one column ({@code ExportFields.of}), so at least one of the pair is a field's column and the
+     * other may be taken from the same field (matrix note 409).
+     */
+    static final Map<String, Set<String>> ONE_OF = Map.of(
+            "bc_grant_request", Set.of("scope_type", "scope_full_name"),
+            "bc_grant", Set.of("scope_type", "scope_full_name"));
+
+    /**
+     * Export names whose content design section 11 writes as rows of a history table instead of a
+     * column of the current table: an incident's transitions (SPEC item 3:
+     * {@code transitions[{status, by, at, comment}]}) become {@code bc_incident_transition} rows
+     * (rule 3: "An incident event inserts the transitions that {@code bc_incident_transition} does not
+     * have yet"). The incident event must therefore carry them in {@code data} under that name
+     * (design section 6: {@code data} keys are the model names, the columns their snake case), so the
+     * field is exported, not internal, and holds a list (matrix note 409).
+     */
+    static final Map<String, Set<String>> HISTORY_ROWS = Map.of("bc_incident", Set.of("transitions"));
+
+    private static Map<Class<?>, String> tables() {
+        Map<Class<?>, String> out = new LinkedHashMap<>();
+        out.put(RunRecord.class, "bc_run");
+        out.put(ChangeRecord.class, "bc_change");
+        out.put(RunRequest.class, "bc_run_request");
+        out.put(GrantRequest.class, "bc_grant_request");
+        out.put(ActivationRequest.class, "bc_activation_request");
+        out.put(Grant.class, "bc_grant");
+        out.put(ActivationState.class, "bc_activation_state");
+        out.put(Incident.class, "bc_incident");
+        return out;
+    }
 
     /**
      * T-14-02 (design section 5): {@code ExportingStore.classification()} has an entry for every
@@ -117,99 +180,95 @@ public class ExportClassificationTest {
     }
 
     /**
-     * T-14-03 (design section 11; SPEC item 3): {@code ExportFields.of(c)} has exactly one entry per
-     * non-static field of each of the eight model classes (fields inherited from a model superclass
-     * included); a value is null (internal) or a snake-case column; no two fields name the same
-     * column; a field typed with {@code ParameterValue} (typed values, D-72/D-74) and
-     * {@code expiringNotified} (named internal by the design) are internal. The SPEC item 3 fields
-     * map to the columns design section 11 lists for their table (for example {@code RunRecord.number}
-     * to {@code build_number}, {@code RunRecord.user} to {@code started_by}, {@code ChangeRecord.id}
-     * to {@code change_id}, {@code Grant.user} to {@code holder}). Guard: every class has at least
-     * one exported field and the pinned fields exist (premise).
+     * T-14-03 (design section 11, "Exported and internal fields": "The code keeps one table of every
+     * model field, as exported (with its column) or internal, and a test fails on a field in
+     * neither"). The fields are read by reflection only; no field name is assumed (the stored model
+     * fields keep the names their released XStream files use, matrix note 409). For each of the eight
+     * model classes, {@code ExportFields.of(c)}:
+     * <ul>
+     * <li>has exactly one entry per non-static field of the class and of its plugin superclasses, and
+     * nothing else (guard: a field added later and classified nowhere fails here);</li>
+     * <li>maps each field to null (internal) or to a column that design section 11 lists for the
+     * class's table, never to a column that carries the event or the controller
+     * ({@link #EVENT_COLUMNS}), and no two fields to the same column; the one exception is an
+     * incident's transition list, which design section 11 writes as {@code bc_incident_transition}
+     * rows and which maps to {@code transitions} ({@link #HISTORY_ROWS}) on a field that holds a
+     * list;</li>
+     * <li>covers every column design section 11 lists for that table, and {@code transitions} for
+     * incidents, except the event's own columns, the {@link #DERIVED} ones, and one of each
+     * {@link #ONE_OF} pair: each is the column of some field, so a column the design promises is
+     * never left without a source;</li>
+     * <li>keeps a field typed with {@code ParameterValue} (typed values, D-72, D-74) and a field named
+     * {@code expiringNotified} (named internal by the design) internal.</li>
+     * </ul>
+     * Which field fills which column is pinned by behaviour, not here: T-14-57 reads the actors,
+     * holders and statuses back from the tables.
      */
     @Test
     public void t_14_03_everyModelFieldIsClassified() {
-        Map<Class<?>, Map<String, String>> pinned = pinnedColumns();
-        for (Map.Entry<Class<?>, Map<String, String>> entry : pinned.entrySet()) {
+        Map<String, List<String>> design = ExportDatabaseFixtures.COLUMNS;
+        for (Map.Entry<Class<?>, String> entry : TABLE_OF.entrySet()) {
             Class<?> model = entry.getKey();
+            String name = model.getSimpleName();
+            String tableName = entry.getValue();
             Map<String, Field> fields = instanceFields(model);
-            for (String name : entry.getValue().keySet()) {
-                assertTrue(fields.containsKey(name), "premise (SPEC 3): " + model.getSimpleName() + " has the field " + name
-                        + "; fields: " + fields.keySet());
-            }
+            assertFalse(fields.isEmpty(), "premise: " + name + " has instance fields");
             Map<String, String> table = ExportFields.of(model);
-            assertNotNull(table, "ExportFields.of(" + model.getSimpleName() + ") must not be null");
-            assertEquals(new TreeSet<>(fields.keySet()), new TreeSet<>(table.keySet()),
-                    model.getSimpleName() + ": every non-static field must be classified, and nothing else");
+            assertNotNull(table, "ExportFields.of(" + name + ") must not be null");
 
-            Map<String, String> byColumn = new HashMap<>();
-            for (Map.Entry<String, String> f : table.entrySet()) {
+            List<String> unclassified = fields.keySet().stream().filter(f -> !table.containsKey(f)).sorted()
+                    .collect(Collectors.toList());
+            assertTrue(unclassified.isEmpty(), name + ": every non-static field must be classified as exported (with its column)"
+                    + " or internal; not in ExportFields.of: " + unclassified);
+            List<String> stale = table.keySet().stream().filter(f -> !fields.containsKey(f)).sorted().collect(Collectors.toList());
+            assertTrue(stale.isEmpty(), name + ": ExportFields.of names fields the class does not have: " + stale);
+
+            Set<String> allowed = new TreeSet<>(design.get(tableName));
+            allowed.removeAll(EVENT_COLUMNS);
+            Set<String> historyRows = HISTORY_ROWS.getOrDefault(tableName, Set.of());
+            allowed.addAll(historyRows);
+            Map<String, String> byColumn = new TreeMap<>();
+            for (Map.Entry<String, String> f : new TreeMap<>(table).entrySet()) {
                 String column = f.getValue();
                 if (column == null) {
                     continue;
                 }
-                assertTrue(COLUMN.matcher(column).matches(), model.getSimpleName() + "." + f.getKey() + " maps to '" + column
-                        + "', which is not a snake-case column");
+                assertTrue(allowed.contains(column), name + "." + f.getKey() + " maps to '" + column + "', which is not a column"
+                        + " design section 11 lists for " + tableName + " (the event's own columns excluded) nor the rows of"
+                        + " its history table: " + allowed);
                 String other = byColumn.put(column, f.getKey());
-                assertNull(other, model.getSimpleName() + ": fields " + other + " and " + f.getKey() + " both map to " + column);
+                assertNull(other, name + ": fields " + other + " and " + f.getKey() + " both map to " + column);
+                if (historyRows.contains(column)) {
+                    Class<?> type = fields.get(f.getKey()).getType();
+                    assertTrue(Collection.class.isAssignableFrom(type) || type.isArray(), name + "." + f.getKey() + " maps to '"
+                            + column + "', whose elements are the rows of a history table, so it must hold a list; it is " + type);
+                }
             }
-            assertFalse(byColumn.isEmpty(), "guard: " + model.getSimpleName() + " exports at least one field");
+            assertFalse(byColumn.isEmpty(), "guard: " + name + " exports at least one field");
+
+            Set<String> required = new TreeSet<>(allowed);
+            required.removeAll(DERIVED.getOrDefault(tableName, Set.of()));
+            Set<String> pair = ONE_OF.getOrDefault(tableName, Set.of());
+            required.removeAll(pair);
+            List<String> uncovered = required.stream().filter(c -> !byColumn.containsKey(c)).collect(Collectors.toList());
+            assertTrue(uncovered.isEmpty(), name + ": every column design section 11 lists for " + tableName
+                    + " (besides the event's own and the derived ones) must be the column of some field; no field fills "
+                    + uncovered + "; the table is " + new TreeMap<>(table));
+            if (!pair.isEmpty()) {
+                assertTrue(pair.stream().anyMatch(byColumn::containsKey), name + ": the scope field must name one of " + pair
+                        + "; the table is " + new TreeMap<>(table));
+            }
 
             for (Field field : fields.values()) {
                 if (field.getGenericType().getTypeName().contains("ParameterValue")) {
-                    assertNull(table.get(field.getName()), model.getSimpleName() + "." + field.getName()
+                    assertNull(table.get(field.getName()), name + "." + field.getName()
                             + " holds typed parameter values, which are never exported (D-72, design section 3)");
                 }
             }
             if (fields.containsKey("expiringNotified")) {
-                assertNull(table.get("expiringNotified"), model.getSimpleName() + ".expiringNotified is internal (design section 11)");
-            }
-            for (Map.Entry<String, String> p : entry.getValue().entrySet()) {
-                assertEquals(p.getValue(), table.get(p.getKey()), model.getSimpleName() + "." + p.getKey()
-                        + " must map to the column design section 11 lists");
+                assertNull(table.get("expiringNotified"), name + ".expiringNotified is internal (design section 11)");
             }
         }
-    }
-
-    /**
-     * The SPEC item 3 fields of each model class and the column design section 11 gives them.
-     * ActivationState is pinned by the fields ARCHITECTURE section 5 lists for its file.
-     */
-    private static Map<Class<?>, Map<String, String>> pinnedColumns() {
-        Map<Class<?>, Map<String, String>> out = new LinkedHashMap<>();
-        out.put(RunRecord.class, columns("runId=run_id", "jobFullName=job_full_name", "number=build_number",
-                "causeType=cause_type", "user=started_by", "parameters=parameters", "result=result", "startedAt=started_at",
-                "durationMs=duration_ms", "abortedBy=aborted_by", "runRequestId=run_request_id"));
-        out.put(ChangeRecord.class, columns("id=change_id", "type=change_type", "target=target", "user=changed_by", "at=at",
-                "grantId=grant_id", "detail=detail"));
-        out.put(RunRequest.class, columns("id=id", "jobFullName=job_full_name", "parameters=parameters", "reason=reason",
-                "requester=requester", "approvers=approvers", "decidedBy=decided_by", "status=status", "createdAt=created_at",
-                "decidedAt=decided_at", "decisionComment=decision_comment", "selfApproved=self_approved",
-                "approverChanges=approver_changes", "incidentId=incident_id", "executedRunId=executed_run_id"));
-        out.put(GrantRequest.class, columns("id=id", "itemKind=item_kind", "actions=actions", "durationMinutes=duration_minutes",
-                "reason=reason", "requester=requester", "approvers=approvers", "decidedBy=decided_by",
-                "createNamePattern=create_name_pattern", "status=status", "createdAt=created_at", "decidedAt=decided_at",
-                "decisionComment=decision_comment", "approverChanges=approver_changes"));
-        out.put(ActivationRequest.class, columns("id=id", "jobFullName=job_full_name", "action=action", "reason=reason",
-                "requester=requester", "approvers=approvers", "decidedBy=decided_by", "status=status", "createdAt=created_at",
-                "decidedAt=decided_at", "decisionComment=decision_comment", "approverChanges=approver_changes"));
-        out.put(Grant.class, columns("id=id", "grantRequestId=grant_request_id", "user=holder", "itemKind=item_kind", "actions=actions",
-                "grantedAt=granted_at", "expiresAt=expires_at", "revokedAt=revoked_at", "revokedBy=revoked_by",
-                "revokedReason=revoked_reason"));
-        out.put(ActivationState.class, columns("activated=activated", "activatedBy=activated_by", "activatedAt=activated_at",
-                "requestId=request_id", "deactivatedBy=deactivated_by", "deactivatedAt=deactivated_at"));
-        out.put(Incident.class, columns("id=id", "runId=run_id", "jobFullName=job_full_name", "result=result", "status=status",
-                "logTail=log_tail", "rerunRequestIds=rerun_request_ids", "resolvedByRunId=resolved_by_run_id"));
-        return out;
-    }
-
-    private static Map<String, String> columns(String... pairs) {
-        Map<String, String> out = new TreeMap<>();
-        for (String p : pairs) {
-            String[] kv = p.split("=", 2);
-            out.put(kv[0], kv[1]);
-        }
-        return out;
     }
 
     /** Non-static, non-synthetic fields of {@code model} and of its superclasses in the plugin's packages. */

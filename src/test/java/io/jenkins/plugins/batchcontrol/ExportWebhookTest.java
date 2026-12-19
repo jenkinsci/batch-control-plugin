@@ -116,6 +116,7 @@ public class ExportWebhookTest {
     public void t_14_06_bodyHeadersAndSignature() throws Exception {
         String m = ChannelFixtures.marker("body");
         ChannelFixtures.secretText("hook", receiver.url(m));
+        runControl(true); // records are written only while a switch is on (SPEC 9, D-13; T-10-15; note 409)
         install(webhook("audit-copy", "hook", "sig"));
         String first = build(j, "body-1");
         receiver.awaitAcknowledged(m, "the first run", run(first));
@@ -180,6 +181,7 @@ public class ExportWebhookTest {
     public void t_14_25_unacknowledgedBatchIsSentAgain() throws Exception {
         String m = ChannelFixtures.marker("retry");
         ChannelFixtures.secretText("hook", receiver.url(m));
+        runControl(true); // records are written only while a switch is on (SPEC 9, D-13; T-10-15; note 409)
         String r1 = build(j, "retry-1");
         String r2 = build(j, "retry-2");
         receiver.hold();
@@ -258,8 +260,8 @@ public class ExportWebhookTest {
         install(webhook("ids", "hook", "sig"));
         YearMonth month = thisMonth();
         String monthName = StoreDataFixtures.monthName(month);
+        runControl(true); // records are written only while a switch is on (SPEC 9, D-13; T-10-15; note 409)
         String runId = build(j, "ids-run");
-        runControl(true);
         FreeStyleProject job = controlledJob(j, "ids-batch");
         String request = runRequest(job, "event id row");
         Map<String, Object> runEvent = receiver.awaitAcknowledged(m, "the run", run(runId));

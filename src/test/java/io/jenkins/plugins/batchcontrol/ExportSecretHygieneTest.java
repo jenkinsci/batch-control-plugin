@@ -32,6 +32,7 @@ import static io.jenkins.plugins.batchcontrol.ExportFixtures.eventually;
 import static io.jenkins.plugins.batchcontrol.ExportFixtures.install;
 import static io.jenkins.plugins.batchcontrol.ExportFixtures.recordText;
 import static io.jenkins.plugins.batchcontrol.ExportFixtures.run;
+import static io.jenkins.plugins.batchcontrol.ExportFixtures.runControl;
 import static io.jenkins.plugins.batchcontrol.ExportFixtures.thisMonth;
 import static io.jenkins.plugins.batchcontrol.ExportFixtures.webhook;
 import static io.jenkins.plugins.batchcontrol.ExportFixtures.withExportTargets;
@@ -111,6 +112,7 @@ public class ExportSecretHygieneTest {
 
     /** Runs every path that handles a secret and waits until each target has reached its state. */
     private void everyPath() throws Exception {
+        runControl(true); // records are written only while a switch is on (SPEC 9, D-13; T-10-15; note 409)
         install(webhook("ok-hook-target", "ok-hook", "sig"), webhook("fail-hook-target", "fail-hook", "sig"),
                 database("ok-db-target", "127.0.0.1", pg.port(), db, SCHEMA, "export-db-cred"),
                 database("missing-db-target", "127.0.0.1", pg.port(), "no_such_database", SCHEMA, "export-db-cred"));
