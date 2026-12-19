@@ -1333,7 +1333,12 @@ channels ([user guide](USER-GUIDE.md#chat-and-webhook-notifications), D-88).
     whether its client still turns some text into a link, a mention or
     formatting, is checked only by hand against real workspaces, not on every
     build. A change on the platform's side can break a message's appearance
-    without any Batch Control test failing (security-41 S-41-10).
+    without any Batch Control test failing (security-41 S-41-10). A check on
+    2026-12-19 compared the Slack, Teams and Google Chat bodies captured from a
+    running Jenkins with the Adaptive Card schema, the Google Chat API
+    discovery document and Slack's Block Kit rules and found nothing a
+    platform would reject, but how the real services render them is still
+    unverified.
 63. **Web addresses, domain names and e-mail addresses in user text do not
     paste back exactly.** So that a chat client cannot turn user-written text
     into a working link, the Slack, Teams and Google Chat messages put an
@@ -1427,6 +1432,14 @@ channels ([user guide](USER-GUIDE.md#chat-and-webhook-notifications), D-88).
     (`2000,10000`), use at most their first two entries: a delivery is never
     retried more than twice, and further entries are ignored with one
     `WARNING` naming the property (SPEC 13, D-88).
+72. **Google Chat's Open request button needs an HTTPS Jenkins URL.** Google
+    Chat converts an `http://` link on a card's button into `https://`, so
+    with a Jenkins URL (Manage Jenkins → System, Jenkins Location) that
+    starts with `http://`, the button opens the same address over HTTPS. It
+    works only if Jenkins answers there; otherwise the page does not load,
+    and approvers find the request under **Batch Control**. Batch Control
+    sends the configured link unchanged; the conversion is Google's (design
+    section 8).
 
 ## Activation and other plugins' buttons
 

@@ -3,13 +3,15 @@ package io.jenkins.plugins.batchcontrol.ops;
 import hudson.Extension;
 import java.util.List;
 import net.sf.json.JSONArray;
+import net.sf.json.JSONNull;
 import net.sf.json.JSONObject;
 import org.jenkinsci.Symbol;
 import org.kohsuke.stapler.DataBoundConstructor;
 
 /**
  * A Microsoft Teams Workflows webhook ("post to a channel when a webhook request is received",
- * D-88). The message is an Adaptive Card 1.4 in a {@code message} attachment.
+ * D-88). The message is an Adaptive Card 1.4 in a {@code message} attachment whose
+ * {@code contentUrl} is sent as an explicit JSON {@code null}, as Microsoft's webhook schema requires.
  *
  * <p>Neutralisation (D-88 section 7): all text, user-controlled or not, is a {@code TextRun} inside a
  * {@code RichTextBlock}, which Teams does not parse as Markdown; there is no {@code TextBlock}. No
@@ -84,6 +86,9 @@ public class TeamsChannel extends NotificationChannel {
 
         JSONObject attachment = new JSONObject();
         attachment.put("contentType", CARD_CONTENT_TYPE);
+        // PC-1: Microsoft's webhook schema (AdaptiveCardItemSchema) lists contentUrl as required, "always null".
+        // A plain null would drop the key in json-lib, so the explicit JSON null is put.
+        attachment.put("contentUrl", JSONNull.getInstance());
         attachment.put("content", card);
         JSONArray attachments = new JSONArray();
         attachments.add(attachment);

@@ -13,12 +13,32 @@
 
 ---
 
+## 2026-12-19 — D-88 payloads match the published formats (note 406)
+- Owner request: check that Slack, Teams and Google Chat really get the data. With no account on those platforms yet, e2e-tester captured the eight real bodies (test message and REQUEST_CREATED per type) of 605ecde5 at a mock receiver and checked them against the Adaptive Card schema, the Chat API discovery document, Slack's Block Kit rules and the generic webhook docs (HMAC recomputed). Nothing a platform would reject. The Teams card rendered cleanly in the Adaptive Cards Designer (main session, Chrome).
+- Contract PC-1..PC-4 (scratchpad payload-conformance-contract.md), from the gaps found:
+  - PC-1: Teams `attachments[0].contentUrl` is sent as JSON null (Microsoft's webhook schema lists it as required).
+  - PC-2: Google Chat gets `fallbackText` = `Batch Control: <channel title>`, plugin strings only; still no top-level `text`.
+  - PC-3: Google Chat card text sends line breaks as `<br>`, after the HTML escaping.
+  - PC-4: docs. Google Chat turns http button links into https; the generic example uses a UUID request id (D-68).
+- Delegated:
+  - test-author ← T-13-127..132, note 406. Red 6 of 6 on f9eae6dd (no implementation); green with the fix.
+  - core-dev ← ab6afda3 (TeamsChannel, GoogleChatChannel).
+  - release-manager ← USER-GUIDE and LIMITATIONS (62 updated, 72 new), ad7b94c4.
+  - main session ← DESIGN-CHAT-NOTIFICATIONS (f9eae6dd).
+- Results: `Channel*Test` 109/0, SpotBugs 0 (local, JDK 25); the full suite is left to CI.
+- Not covered:
+  - real rendering on the three platforms (needs accounts; a free Slack workspace is the next step);
+  - whether Slack shows `&` and `>` in `plain_text` as typed (Slack's docs disagree);
+  - U+2028/U+2029 in Google Chat card text.
+- Open requests: none.
+
 ## 2026-12-19 — T-RT-22 proves the recovery ran while the executor was held (note 405)
 - The open item of note 395 (#215): T-RT-22 (#203) released its executor hold 2 s after startup whether or not the deferred restart recovery had run, so a late recovery made the row pass without testing the overlap it is about.
 - Delegated: test-author ← the guard (branch `test/rt-22-recovery-guard`, 7b88bf20; merged with main and renumbered from 404 to 405 in 54a0b22d after #216 took 404). The hold now keeps the executor until startup has completed and note 395's sentinel request has been recovered, then 2 s more, and the row fails ("fixture (note 405)") unless the recovery acted while the executor was held. Every existing assertion is unchanged.
 - Results:
   - Red proof: with core's Timer held 35 s the row fails at the new guard, on the branch and on 7674b35b (before the #203 fix); on 7674b35b without the hold it fails at "exactly one build" (2 builds); main's unguarded row passes on 7674b35b with a 4 s hold, which is the gap.
   - Local (JDK 25): nine restart and recovery classes 3 runs of 25/0; T-RT-22 alone 5 of 5; `mvn clean verify` 1624/0, SpotBugs 0 on 7b88bf20. The merged result is left to CI.
+- Merged upstream as #217 (17122e13), every check green (E2E skipped by the changes filter: tests only).
 - Open (note 405, Limits): the signal is the sentinel's recovery, not the row's own request; a recovery that waits for the starting executor before submitting anything would fail the guard although SPEC allows it.
 - Open requests: none.
 

@@ -2,6 +2,7 @@ package io.jenkins.plugins.batchcontrol.ops;
 
 import hudson.Extension;
 import java.util.List;
+import java.util.regex.Pattern;
 import net.sf.json.JSONArray;
 import net.sf.json.JSONObject;
 import org.jenkinsci.Symbol;
@@ -13,9 +14,10 @@ import org.kohsuke.stapler.DataBoundConstructor;
  * <p>Neutralisation (D-88 section 7): card text accepts an HTML subset, so every user-controlled
  * value goes only into a {@code decoratedText.text} with {@code &}, {@code <}, {@code >} and
  * {@code "} HTML-escaped, after its bidirectional controls are removed and its URLs, domains and
- * addresses broken ({@link ChannelMessage#chatText}). The header title is the fixed {@code Batch Control}, the subtitle the
- * plugin's event title, and every {@code topLabel} a fixed label. There is no top-level
- * {@code text} (where {@code <users/all>} would ping everyone). The link is a button with
+ * addresses broken ({@link ChannelMessage#chatText}); its line breaks then become {@code <br>}. The header title is the
+ * fixed {@code Batch Control}, the subtitle the plugin's event title, and every {@code topLabel} a fixed label. There
+ * is no top-level {@code text} (where {@code <users/all>} would ping everyone); the top-level {@code fallbackText}, used
+ * for mobile notifications, is {@code Batch Control: <event title>}, plugin strings only. The link is a button with
  * {@code onClick.openLink}.
  */
 public class GoogleChatChannel extends NotificationChannel {
@@ -25,6 +27,9 @@ public class GoogleChatChannel extends NotificationChannel {
 
     /** Longest widget text. */
     static final int MAX_TEXT = 3000;
+
+    /** A line break in card text: {@code \r\n}, {@code \r} or {@code \n} (PC-3). */
+    private static final Pattern LINE_BREAK = Pattern.compile("\r\n|\r|\n");
 
     @DataBoundConstructor
     public GoogleChatChannel(String name, String credentialsId) {
@@ -91,20 +96,36 @@ public class GoogleChatChannel extends NotificationChannel {
         cards.add(entry);
 
         JSONObject payload = new JSONObject();
+        // PC-2: the mobile notification text. Plugin strings only (the event title is fixed), never user text.
+        payload.put("fallbackText", fallbackText(message));
         payload.put("cardsV2", cards);
         return payload.toString();
     }
 
-    /** A {@code decoratedText} widget: a fixed label and the value HTML-escaped, wrapped. */
+    /** {@code Batch Control: <channel title>}, the same title the header subtitle shows. */
+    static String fallbackText(ChannelMessage message) {
+        return HEADER_TITLE + ": " + message.getTitle();
+    }
+
+    /** A {@code decoratedText} widget: a fixed label and the value as card text ({@link #cardText}), wrapped. */
     private static JSONObject decoratedText(String label, String value) {
         JSONObject text = new JSONObject();
         text.put("topLabel", label);
-        // D-88 A8: capped before escaping, so a field never ends inside an entity.
-        text.put("text", ChannelMessage.cap(value, MAX_TEXT, GoogleChatChannel::escape));
+        // D-88 A8: capped before escaping, so a field never ends inside an entity or a <br>.
+        text.put("text", ChannelMessage.cap(value, MAX_TEXT, GoogleChatChannel::cardText));
         text.put("wrapText", true);
         JSONObject widget = new JSONObject();
         widget.put("decoratedText", text);
         return widget;
+    }
+
+    /**
+     * The value as card text: HTML-escaped ({@link #escape}), then every line break ({@code \r\n},
+     * {@code \n} or {@code \r}) turned into {@code <br>}, the line break Google documents for card text
+     * (PC-3). The order matters: a {@code <br>} the user typed is escaped first and stays text.
+     */
+    static String cardText(String text) {
+        return LINE_BREAK.matcher(escape(text)).replaceAll("<br>");
     }
 
     /** HTML escaping of {@code &}, {@code <}, {@code >} and {@code "}. */
