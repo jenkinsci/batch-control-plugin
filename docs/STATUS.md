@@ -13,6 +13,17 @@
 
 ---
 
+## 2026-12-19 — CONFIGURE diffs apply core's Extended Read redactions
+- `SecretMasker` masks encrypted `Secret` values and elements named after its four keywords. It did not apply the `ExtendedReadRedaction` extensions that core uses for the Extended Read view of `config.xml`. The credentials plugin registers one for `SecretBytes`, so the uploaded keystore of a certificate credential (`<uploadedKeystoreBytes>`) was stored and shown as its `SecretBytes` value.
+- Delegated:
+  - test-author ← T-09-95 and T-09-96 (note 404): a new CONFIGURE record, and a diff stored as earlier releases wrote it, both viewed by a user with only Overall/Read and BatchControl/ViewHistory.
+  - core-dev ← `ConfigSnapshotListener` applies `ExtendedReadRedaction.applyAll` to both sides before masking and diffing. `FileStore#attachDiff` redacts a stored diff when it is read. A redaction that throws leaves the record without a diff.
+- Results (local, JDK 25):
+  - Red on main dd8b4d5f with only the test: 2 of 2, on the value assertions.
+  - Green on the branch: 21 change-record, config-audit and store classes (87 tests), SpotBugs 0.
+  - JDK 21, Windows and the rest of the suite are left to CI.
+- Waiting on the human: the release; the cd workflow is run by hand.
+
 ## 2026-12-18 — D-88 follow-up: UX items and code-review fixes (#207, PR #210)
 - Owner request: apply the D-88 UX notes, and run `/code-review high` on the branch. PR #210 stays unmerged until the owner says so.
 - Contract: UX-1..UX-9 (e2e-22 UX observations, spec-review m-2/m-3, ui-dev notes) and R1..R7 (10 review findings, 8 accepted). No SPEC change; e-mail wording unchanged.
