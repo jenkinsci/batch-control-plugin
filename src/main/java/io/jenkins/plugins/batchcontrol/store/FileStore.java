@@ -1279,7 +1279,19 @@ public final class FileStore implements Store {
 
     @Override
     public RetentionResult deleteClosedEntitiesBefore(Instant cutoff) {
+        return deleteClosedEntitiesBefore(cutoff, entity -> false);
+    }
+
+    /**
+     * {@link #deleteClosedEntitiesBefore(Instant)}, keeping every closed entity {@code keep} names
+     * (D-89, docs/DESIGN-RECORD-EXPORT.md section 10: one a record export target has not
+     * acknowledged yet). {@code keep} is asked with {@code <entity>/<id>}, the entity named as
+     * record export names it ({@code runRequest}, {@code grantRequest}, {@code activationRequest},
+     * {@code grant}).
+     */
+    RetentionResult deleteClosedEntitiesBefore(Instant cutoff, Predicate<String> keep) {
         Objects.requireNonNull(cutoff, "cutoff");
+        Objects.requireNonNull(keep, "keep");
         EntityIndex idx = index();
         int runRequests = 0;
         for (EntityIndex.RunEntry entry : new ArrayList<>(idx.runRequests.values())) {
@@ -1293,6 +1305,9 @@ public final class FileStore implements Store {
                 idx.put(request);
                 EntityIndex.RunEntry fresh = idx.runRequests.get(id);
                 if (fresh == null || fresh.summary().isOpen() || !fresh.lastActivity().isBefore(cutoff)) {
+                    continue;
+                }
+                if (keep.test("runRequest/" + id)) {
                     continue;
                 }
                 deleteRunRequestValues(id); // normally gone already, when the request ended (D-74)
@@ -1314,6 +1329,9 @@ public final class FileStore implements Store {
                 idx.put(grant);
                 EntityIndex.GrantEntry fresh = idx.grants.get(id);
                 if (fresh == null || !fresh.endedAt().isBefore(cutoff)) {
+                    continue;
+                }
+                if (keep.test("grant/" + id)) {
                     continue;
                 }
                 if (!grant.getChangedItems().isEmpty()) {
@@ -1345,6 +1363,9 @@ public final class FileStore implements Store {
                 if (fresh == null || EntityIndex.isOpen(fresh) || !fresh.lastActivity().isBefore(cutoff)) {
                     continue;
                 }
+                if (keep.test("grantRequest/" + id)) {
+                    continue;
+                }
                 if (deleteFile(PathCodec.resolveId(grantRequestDir(), id, ".xml"), "grant request " + id)) {
                     grantRequests++;
                 }
@@ -1362,6 +1383,9 @@ public final class FileStore implements Store {
                 idx.put(request);
                 EntityIndex.GrantRequestEntry fresh = idx.activationRequests.get(id);
                 if (fresh == null || EntityIndex.isOpen(fresh) || !fresh.lastActivity().isBefore(cutoff)) {
+                    continue;
+                }
+                if (keep.test("activationRequest/" + id)) {
                     continue;
                 }
                 if (deleteFile(PathCodec.resolveId(activationRequestDir(), id, ".xml"),
@@ -2306,5 +2330,133 @@ public final class FileStore implements Store {
                 optString(json, "grantId"),
                 null,
                 optString(json, "detail"));
+    }
+
+    // ---------------------------------------------------------------- record export (D-89)
+
+    /** The store's directory, {@code $JENKINS_HOME/batch-control}, resolved on every call. */
+    Path exportRoot() {
+        return root();
+    }
+
+    /** The write lock of {@code file}: the one {@link #saveXmlFile} and {@link #appendLine} take. */
+    ReentrantLock writeLockOf(Path file) {
+        return lockFor(file);
+    }
+
+    /**
+     * The file of an exported entity (a run, grant or activation request, a grant, an activation
+     * state or an incident), or {@code null} for a key that names no file.
+     */
+    @CheckForNull
+    Path entityFile(Class<?> type, String key) {
+        Objects.requireNonNull(key, "key");
+        if (type == ActivationState.class) {
+            return PathCodec.resolveUnder(activationDir(), PathCodec.encode(key) + ".xml");
+        }
+        if (!PathCodec.isId(key)) {
+            return null;
+        }
+        if (type == RunRequest.class) {
+            return runRequestFile(key);
+        }
+        if (type == GrantRequest.class) {
+            return PathCodec.resolveId(grantRequestDir(), key, ".xml");
+        }
+        if (type == Grant.class) {
+            return PathCodec.resolveId(grantDir(), key, ".xml");
+        }
+        if (type == ActivationRequest.class) {
+            return PathCodec.resolveId(activationRequestDir(), key, ".xml");
+        }
+        if (type == Incident.class) {
+            return PathCodec.resolveId(incidentDir(), key, ".xml");
+        }
+        return null;
+    }
+
+    /**
+     * Every exported entity whose file was last modified at or after {@code since} (the
+     * reconciliation of docs/DESIGN-RECORD-EXPORT.md section 5). Unreadable files are skipped, as
+     * by the listings.
+     */
+    List<Object> entitiesModifiedSince(Instant since) {
+        List<Object> found = new ArrayList<>();
+        collectModified(found, runRequestDir(), RunRequest.class, "run request", since);
+        collectModified(found, grantRequestDir(), GrantRequest.class, "grant request", since);
+        collectModified(found, grantDir(), Grant.class, "grant", since);
+        collectModified(found, activationRequestDir(), ActivationRequest.class, "activation request", since);
+        collectModified(found, activationDir(), ActivationState.class, "activation state", since);
+        collectModified(found, incidentDir(), Incident.class, "incident", since);
+        return found;
+    }
+
+    private void collectModified(List<Object> found, Path dir, Class<?> type, String what, Instant since) {
+        for (Path file : listXmlFiles(dir, what)) {
+            String name = file.getFileName().toString();
+            if (endsWithIgnoreCase(name, VALUES_SUFFIX)) {
+                continue;
+            }
+            try {
+                if (Files.getLastModifiedTime(file).toInstant().isBefore(since)) {
+                    continue;
+                }
+                Object entity = readXml(file, type, what);
+                if (type.isInstance(entity)) {
+                    found.add(entity);
+                }
+            } catch (NoSuchFileException e) {
+                // Deleted between listing and reading; skip.
+            } catch (IOException | RuntimeException e) {
+                warnSkipped(what, file, e);
+            }
+        }
+    }
+
+    /** Every incident file (the incidents of every retained month). */
+    List<Incident> listAllIncidents() {
+        return listXmlEntities(incidentDir(), Incident.class, "incident");
+    }
+
+    /** The run record of one {@code runs/YYYY-MM.jsonl} line, or {@code null} for a line that is not one. */
+    @CheckForNull
+    static RunRecord parseRunRecordLine(String line) {
+        try {
+            return runRecordFromJson(JSONObject.fromObject(line.strip()));
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** The change record of one {@code changes/YYYY-MM.jsonl} line (without its diff), or {@code null}. */
+    @CheckForNull
+    static ChangeRecord parseChangeRecordLine(String line) {
+        try {
+            return changeRecordFromJson(JSONObject.fromObject(line.strip()));
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** Whether change record {@code id} has a diff file. */
+    boolean hasDiff(String id) {
+        return PathCodec.isId(id) && Files.isRegularFile(PathCodec.resolveUnder(diffDir(), id + ".patch"));
+    }
+
+    /** The diff of change record {@code id} as the History screens show it (redacted), or {@code null}. */
+    @CheckForNull
+    String readDiff(String id) {
+        if (!PathCodec.isId(id)) {
+            return null;
+        }
+        ChangeRecord probe = ChangeRecord.restore(id, ChangeType.CONFIG_CHANGE, null, null, Instant.EPOCH, null, null, null);
+        attachDiff(probe);
+        return probe.getDiff();
+    }
+
+    /** {@code YYYY-MM} of a month file name, or {@code null}. */
+    @CheckForNull
+    static YearMonth monthOfFileName(String fileName) {
+        return parseMonthFileName(fileName);
     }
 }

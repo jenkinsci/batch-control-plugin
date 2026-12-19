@@ -275,6 +275,36 @@ public final class WebhookPoster {
         }
     }
 
+    /** D-89: one attempt's outcome and the server's {@code Retry-After} for a 429 (uncapped), or {@code null}. */
+    record Single(Outcome outcome, @CheckForNull Long retryAfterMillis) {
+    }
+
+    /**
+     * D-89: one attempt of a record export batch, with the same client settings as {@link #post}
+     * (the Jenkins proxy, no redirects, the same timeouts) and no retry: the record exporter owns
+     * the retries of its batches. Never throws for an HTTP or I/O failure.
+     */
+    static Single postOnce(URI uri, byte[] body, Map<String, String> headers, String logContext) {
+        HttpClient client;
+        try {
+            client = ProxyConfiguration.newHttpClientBuilder()
+                    .followRedirects(HttpClient.Redirect.NEVER)
+                    .version(HttpClient.Version.HTTP_1_1)
+                    .connectTimeout(Duration.ofSeconds(positive(CONNECT_TIMEOUT_SECONDS, DEFAULT_CONNECT_TIMEOUT_SECONDS)))
+                    .build();
+        } catch (RuntimeException e) {
+            LOGGER.log(Level.WARNING, "Could not create the HTTP client for {0}: {1}",
+                    new Object[] {logContext, e.getClass().getName()});
+            return new Single(Outcome.ofFailure(DeliveryFailure.CONNECTION_FAILED), null);
+        }
+        try {
+            Attempt result = attempt(client, uri, body, headers, logContext);
+            return new Single(result.outcome, result.retryAfterMillis);
+        } finally {
+            client.shutdownNow();
+        }
+    }
+
     /** One attempt's outcome, whether it may be retried, and the server's Retry-After for a 429. */
     private record Attempt(Outcome outcome, boolean retryable, @CheckForNull Long retryAfterMillis) {
     }

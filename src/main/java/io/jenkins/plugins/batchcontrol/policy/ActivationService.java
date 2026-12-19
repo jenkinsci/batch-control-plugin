@@ -783,7 +783,11 @@ public final class ActivationService {
                 // entry it cached for the old spelling ("another file"), and deleting that name then
                 // deletes the state just written.
                 boolean oneFile = store.isSameActivationFile(oldFullName, newFullName);
-                saveState(state.copyFor(newFullName));
+                // D-89: the new key's record export event names the old one (previousKey).
+                try (io.jenkins.plugins.batchcontrol.store.ExportingStore.Scope renamed =
+                             io.jenkins.plugins.batchcontrol.store.ExportingStore.relocating(oldFullName)) {
+                    saveState(state.copyFor(newFullName));
+                }
                 if (oneFile) {
                     // A case-only rename on a case-insensitive file system: the atomic write replaced
                     // the one file both names find, so it is never deleted (that would end the
