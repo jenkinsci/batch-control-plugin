@@ -521,8 +521,9 @@ Times are `timestamptz`. Parameters are the masked text the plugin shows.
 **Exported and internal fields.** Fields the plugin keeps for its own
 bookkeeping, such as `expiringNotified`, the expiry base and the item identity,
 are not exported. The code keeps one table of every model field, as exported
-(with its column) or internal, and a test fails on a field in neither, as for
-the `Store` methods (section 5).
+(with its column, or, for an incident's transitions, as the rows of
+`bc_incident_transition`) or internal, and a test fails on a field in neither,
+as for the `Store` methods (section 5).
 
 **Mapping rules.** They are applied in the same transaction as the `bc_event`
 insert:
