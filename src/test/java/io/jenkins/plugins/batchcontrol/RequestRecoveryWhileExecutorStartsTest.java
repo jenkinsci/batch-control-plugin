@@ -2,6 +2,7 @@ package io.jenkins.plugins.batchcontrol;
 
 import hudson.model.AbstractProject;
 import hudson.model.Build;
+import hudson.model.FreeStyleProject;
 import hudson.model.Item;
 import hudson.model.ItemGroup;
 import hudson.model.ParameterValue;
@@ -55,18 +56,28 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * between, the build exists without the request's marker and the item is no longer queued.
  * {@link HeldProject} answers {@code getEstimatedDuration()} through {@link ExecutorStartHold},
  * which holds the restored item's executor in that gap until Jenkins has completed its startup
- * and two more seconds have passed, so a recovery that runs after startup completes runs while
- * the executor is held. Its startup gate holds the {@code COMPLETED} milestone until that catch,
- * so core's queue maintenance dispatches the restored item before startup completes, as it does
- * when the remaining initializers are slow. The run waits in the queue at the restart as in
- * T-RT-17 (approved under quiet-down). Persistable security as in RestartRecoveryTest and T-RT-21.
+ * and the restart recovery has acted, and two more seconds have passed. Its startup gate holds the
+ * {@code COMPLETED} milestone until that catch, so core's queue maintenance dispatches the restored
+ * item before startup completes, as it does when the remaining initializers are slow. The run
+ * waits in the queue at the restart as in T-RT-17 (approved under quiet-down). Persistable
+ * security as in RestartRecoveryTest and T-RT-21.
+ *
+ * <p>The recovery runs after startup has completed, from a timer (issue #200, docs/LIMITATIONS.md
+ * item 57), and must leave this request alone, so the request itself shows no sign of it. A
+ * sentinel request on {@code recovery-sentinel} (note 395 (d)), approved before the restart while
+ * the queue refused it, is what the recovery must submit: the hold waits until the sentinel is
+ * queued or built, and the row asserts that this happened while the executor was held, not before
+ * the catch or after the release (note 405). Without that guard a recovery that ran after the hold
+ * would find the build already carrying the request's marker, and the row would pass without the
+ * #203 fix.
  *
  * <p>Tagged {@code core} like T-RT-21 (note 330 (a) an approved run is queued exactly once, (c)
  * persistence across a restart).
  *
- * <p>Written from docs/SPEC.md item 4, docs/TEST-MATRIX.md (T-RT-17, T-RT-21), docs/ARCHITECTURE.md
- * section 2, issue #203 and core 2.568.3's {@code Executor#run}, {@code Run#getEstimatedDuration},
- * {@code Queue#init} and {@code jenkins.InitReactorRunner} (no src/main knowledge).
+ * <p>Written from docs/SPEC.md item 4, docs/TEST-MATRIX.md (T-RT-17, T-RT-21, notes 395 and 405),
+ * docs/ARCHITECTURE.md section 2, docs/LIMITATIONS.md item 57, issue #203 and core 2.568.3's
+ * {@code Executor#run}, {@code Run#getEstimatedDuration}, {@code Queue#init} and
+ * {@code jenkins.InitReactorRunner} (no src/main knowledge).
  */
 @Tag("core")
 public class RequestRecoveryWhileExecutorStartsTest {
@@ -78,6 +89,7 @@ public class RequestRecoveryWhileExecutorStartsTest {
     final JenkinsSessionExtension session = new JenkinsSessionExtension();
 
     private String requestId;
+    private String sentinelId;
     private long restoredItemId;
 
     /**
@@ -139,15 +151,18 @@ public class RequestRecoveryWhileExecutorStartsTest {
      * quiet-down, so its run waits in the queue at the restart (premise: APPROVED, one queue item
      * carrying the request's marker, no build, next build number 1). At the next startup core
      * restores the item; the executor that starts it is held after the build exists and before the
-     * item's actions are on the build, until Jenkins has reached COMPLETED and 2 s more have passed
-     * (at most 15 s; the COMPLETED milestone waits for the catch, at most 15 s). After startup the
-     * job has exactly one build; no queue item carrying the request's marker appeared while the
+     * item's actions are on the build, until Jenkins has reached COMPLETED and the restart recovery
+     * has submitted the sentinel, and 2 s more have passed (it waits for the two at most 30 s from
+     * the catch; the COMPLETED milestone waits for the catch, at most 15 s). After startup the job
+     * has exactly one build; no queue item carrying the request's marker appeared while the
      * executor was held, and none is left; the request is EXECUTED and names that build, which
      * received TARGET=started-once and an {@code ApprovedCause} naming the request; the next build
      * number is 2. Fixture guards: the hold caught the restored item's executor exactly once, with
-     * the build already listed and the item no longer queued, and Jenkins reached COMPLETED while
-     * that executor was held. A hold that never caught the executor fails the guards, never
-     * passes.
+     * the build already listed and the item no longer queued; Jenkins reached COMPLETED while that
+     * executor was held; the recovery submitted the sentinel while that executor was held (not
+     * before the catch, not after the release; note 405), and the sentinel ran once and is EXECUTED.
+     * A hold that never caught the executor, or a recovery that never overlapped the hold, fails the
+     * guards, never passes.
      */
     @Test
     public void t_rt_22_recoveryWhileAnExecutorStartsTheRestoredRunStillRunsTheRequestExactlyOnce() throws Throwable {
@@ -158,6 +173,9 @@ public class RequestRecoveryWhileExecutorStartsTest {
             setBatchControl(job, new BatchControlJobProperty(true));
             String id = createAsU1(job, List.of(new StringParameterValue("TARGET", VALUE)));
             requestId = id;
+            // note 405: what the recovery must submit after the restart, so that it is seen acting while the
+            // executor is held (this row's own request must be left alone and shows no sign of it)
+            sentinelId = plantSentinel(r);
 
             r.jenkins.doQuietDown();
             approveAsA1(id);
@@ -172,9 +190,14 @@ public class RequestRecoveryWhileExecutorStartsTest {
             assertEquals(1, job.getNextBuildNumber(), "premise: no build number was consumed before the restart");
         });
         String id = requestId;
-        ExecutorStartHold.arm(JOB, restoredItemId, item -> carriesMarker(item, id));
+        String sentinel = sentinelId;
+        ExecutorStartHold.arm(JOB, restoredItemId, item -> carriesMarker(item, id),
+                RequestRecoveryWhileExecutorStartsTest::sentinelSubmitted);
         try {
             session.then(r -> {
+                // the sentinel's run is the recovery's visible effect (note 395 (d)); wait for it, then for
+                // the restored run, which the hold releases 2 s after it saw the sentinel submitted
+                RecoveryWaitFixtures.awaitSentinelRecovered(r, sentinel);
                 r.waitUntilNoActivity();
                 String seen = ExecutorStartHold.observed();
                 assertEquals(1, ExecutorStartHold.restoredCatches(),
@@ -188,6 +211,13 @@ public class RequestRecoveryWhileExecutorStartsTest {
                 assertTrue(ExecutorStartHold.completedWhileHeld(),
                         "fixture: Jenkins must reach InitMilestone.COMPLETED while the executor is held; is"
                                 + " META-INF/services/hudson.init.InitReactorListener read? " + seen);
+                assertTrue(ExecutorStartHold.recoveryActedWhileHeld(),
+                        "fixture (note 405): the restart recovery must run while the restored item's executor is"
+                                + " held: its submission of the sentinel request " + sentinel + " (job "
+                                + RecoveryWaitFixtures.SENTINEL_JOB + ") must be first seen after the catch and"
+                                + " before the release, within " + ExecutorStartHold.RECOVERY_LIMIT_SECONDS
+                                + " s of the catch; otherwise the row did not test the overlap of issue #203 and"
+                                + " would pass without its fix: " + seen);
 
                 HeldProject job = r.jenkins.getItemByFullName(JOB, HeldProject.class);
                 assertNotNull(job);
@@ -217,6 +247,44 @@ public class RequestRecoveryWhileExecutorStartsTest {
     }
 
     // ---------------------------------------------------------------- helpers
+
+    /** Refuses armed jobs before Batch Control's queue gate (QueueRefusalFixtures; the sentinel of notes 395 and 405). */
+    @TestExtension
+    public static final class RefuseBeforeGate extends QueueRefusalFixtures.RefusingHandler {
+    }
+
+    /**
+     * Note 405: u1's request on the sentinel job, approved by a1 while the queue refuses it, so it
+     * is APPROVED and never queued: the restart recovery must submit it.
+     */
+    private static String plantSentinel(JenkinsRule r) throws Exception {
+        FreeStyleProject job = RecoveryWaitFixtures.sentinelJob(r);
+        String id;
+        try (ACLContext ignored = ACL.as2(User.getById("u1", true).impersonate2())) {
+            id = RunRequestService.get().create(job, List.of(), "recovery sentinel (note 405)", "a1").getId();
+        }
+        QueueRefusalFixtures.refusedBeforeTheGate(job, () -> {
+            try (ACLContext ignored = ACL.as2(User.getById("a1", true).impersonate2())) {
+                RunRequestService.get().approve(id, "approved before the restart");
+            }
+        });
+        RecoveryWaitFixtures.assertSentinelPlanted(r, id);
+        return id;
+    }
+
+    /**
+     * The hold's signal (note 405): the sentinel's job has a queue item or a build. Nothing but the
+     * restart recovery submits it after the restart (the row later asserts that its one build names
+     * the sentinel), and once true it stays true.
+     */
+    private static boolean sentinelSubmitted() {
+        // SYSTEM: the hold reads this on an executor thread, whatever that thread's authentication; it
+        // only looks at the sentinel's job and the queue, and no permission check of the row runs here
+        try (ACLContext ignored = ACL.as2(ACL.SYSTEM2)) {
+            FreeStyleProject job = Jenkins.get().getItemByFullName(RecoveryWaitFixtures.SENTINEL_JOB, FreeStyleProject.class);
+            return job != null && (Jenkins.get().getQueue().getItem(job) != null || job.getLastBuild() != null);
+        }
+    }
 
     private static boolean carriesMarker(Queue.Item item, String id) {
         ApprovedRunAction marker = item.getAction(ApprovedRunAction.class);
