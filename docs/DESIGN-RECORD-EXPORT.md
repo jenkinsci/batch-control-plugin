@@ -315,8 +315,8 @@ offers the two kinds.
   no free-form URL and no extra driver properties, because some PostgreSQL
   driver properties load classes or write files.
 - **Schema:** default `batch_control`, a lower-case identifier.
-- **TLS mode:** `verify-full` (default), `verify-ca` or `require`. A connection
-  without TLS is accepted only to a loopback address.
+- **TLS mode:** `verify-full` (default), `verify-ca` or `require`. `disable`, a
+  connection without TLS, is accepted only to a loopback address.
 - **Credential:** a Username with password credential.
 - The kind is offered only while the PostgreSQL API plugin, which carries the
   driver, is installed. It is an optional dependency, as in Pipeline Maven
