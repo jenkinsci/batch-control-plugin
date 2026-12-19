@@ -84,7 +84,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * signature, and the content rules of the third criterion: the message names the job or scope,
  * the requester, the designated approvers, the decider or canceller, the D-38a notices and the
  * link; the reason and details only with {@code includeReason}. Matrix rows T-13-28 .. T-13-32 and
- * T-13-51 .. T-13-56 (note 388).
+ * T-13-51 .. T-13-56 (note 397).
  *
  * <p>Users have display names that differ from their ids ({@code u1} "Una Requester", {@code a1}
  * "Alma Approver", {@code a2} "Abel Approver", {@code nb} "Nora NoBuild"), so a row can tell a
@@ -459,7 +459,7 @@ public class ChannelPayloadTest {
         assertTrue(details.stream().anyMatch(d -> String.valueOf(d).contains("zqdetail-7")), "generic: details name the restriction: " + details);
     }
 
-    // ================================================================== review regressions (note 389)
+    // ================================================================== review regressions (note 398)
 
     /**
      * T-13-78 (spec-review-d88 M-2): on Slack, Teams and Google Chat the APPROVED message names the

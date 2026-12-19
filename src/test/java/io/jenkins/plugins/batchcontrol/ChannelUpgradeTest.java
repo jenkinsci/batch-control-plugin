@@ -39,7 +39,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * SPEC item 13, first D-88 criterion: "The list is empty by default and an empty list opens no
  * connection, so an upgrade changes nothing." spec-review-d88 m-10 (a): a global configuration
  * file written before D-88 has no {@code notificationChannels} element. Matrix row T-13-100
- * (note 389).
+ * (note 398).
  *
  * <p>Written from docs/SPEC.md item 13 (D-88), docs/reports/spec-review-d88.md m-10 and the
  * frozen D-88 contract; no src/main knowledge.

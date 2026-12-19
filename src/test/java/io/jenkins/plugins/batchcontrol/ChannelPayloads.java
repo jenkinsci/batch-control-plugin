@@ -237,7 +237,7 @@ final class ChannelPayloads {
         return strings(p).stream().filter(s -> !"$schema".equals(s.key)).map(s -> s.value).collect(Collectors.toList());
     }
 
-    // ------------------------------------------------------------------ shared by the review regressions (note 389)
+    // ------------------------------------------------------------------ shared by the review regressions (note 398)
 
     /** The three chat formats, by the label their rows use. */
     static final List<String> CHAT_PLATFORMS = List.of("Slack", "Teams", "Google Chat");

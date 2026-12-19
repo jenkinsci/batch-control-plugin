@@ -72,7 +72,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * Shared fixtures for the D-88 rows (SPEC item 13, the five criteria ending "(D-88)"; matrix rows
- * T-13-24 .. T-13-77, note 388): a local webhook receiver, Secret text credentials, the delivery
+ * T-13-24 .. T-13-77, note 397): a local webhook receiver, Secret text credentials, the delivery
  * tunables, a strict JSON reader for the payloads, the walkers that say where a string sits in a
  * payload, log and file scans for the webhook URL, and a tap on the configuration form's JSON.
  *
@@ -104,7 +104,7 @@ final class ChannelFixtures {
 
     /**
      * The {@code requestTimeoutSeconds} of a row that holds a delivery until it releases it (note
-     * 393). Since R3 a timed-out delivery is one attempt, after which the channel takes its next
+     * 402). Since R3 a timed-out delivery is one attempt, after which the channel takes its next
      * delivery, so a request timeout shorter than the hold frees the channel early; how long the
      * hold lasts depends on how fast the runner creates requests (T-13-72 failed on CI at 0.27 s
      * per request). An hour is far above any row's hold; the row's release, or the receiver's
@@ -351,7 +351,7 @@ final class ChannelFixtures {
          * Holds the request until {@code latch} opens, then answers {@code status}. There is no
          * time limit: the hold ends when the row opens the latch or the receiver closes (which
          * opens {@link Receiver#gate} and interrupts every handler), never because the row's own
-         * work took long (note 393).
+         * work took long (note 402).
          */
         static Answer stalled(CountDownLatch latch, int status) {
             Answer a = new Answer(status);
@@ -449,7 +449,7 @@ final class ChannelFixtures {
                 hits.add(new Hit(exchange.getRequestMethod(), uri, Collections.unmodifiableMap(headers), body));
                 Answer a = next(uri);
                 if (a.stall != null) {
-                    a.stall.await(); // no cap (note 393): the row's latch or close() ends the hold
+                    a.stall.await(); // no cap (note 402): the row's latch or close() ends the hold
                 }
                 if (a.drop) {
                     return; // closed in finally before any status line: the client sees an IOException
@@ -958,7 +958,7 @@ final class ChannelFixtures {
      * Opens {@code path} and returns its settings form: on the Batch Control page the form carrying
      * {@code _.pendingTimeoutHours}, on {@code manage/configure} the form named {@code config}.
      * Background JavaScript (list boxes filled from the server) is given time to finish, and the
-     * page is awaited until it is settled (notes 393, 394; see {@link #awaitSettled}). Submit the
+     * page is awaited until it is settled (notes 402, 403; see {@link #awaitSettled}). Submit the
      * form with {@link #submitSettings}, which checks the page again right before the submit.
      */
     static HtmlForm settingsForm(JenkinsRule j, JenkinsRule.WebClient wc, String path) throws Exception {
@@ -980,7 +980,7 @@ final class ChannelFixtures {
 
     /**
      * Submits a settings form opened by {@link #settingsForm} and returns the answer. Right before
-     * the submit it waits again until the page is settled (note 394), so the form document the
+     * the submit it waits again until the page is settled (note 403), so the form document the
      * page's script builds on submit is the one the row means to send: the rows assert the
      * server's answer to that document, not to a list box a background script was still changing.
      */
@@ -990,7 +990,7 @@ final class ChannelFixtures {
     }
 
     /**
-     * Waits, up to 60 s, until the page of {@code form} is settled (note 394): its background
+     * Waits, up to 60 s, until the page of {@code form} is settled (note 403): its background
      * scripts have had time to finish, no prototype container ({@code .to-be-removed}, whose fields
      * the page's script would send as extra list items) is left in the form, and every credential
      * list box shows the value the server rendered for it.
@@ -999,7 +999,7 @@ final class ChannelFixtures {
      * its {@code value} attribute; the page's scripts then fill it from the server, sometimes more
      * than once (core's {@code SELECT.select} behaviour, and the credentials plugin re-applies the
      * behaviours from a timer). HtmlUnit runs timers and fills on its own thread, at the same time
-     * as the parser and the load handlers. Note 393's wait compared the selected option with the
+     * as the parser and the load handlers. Note 402's wait compared the selected option with the
      * {@code value} attribute, which holds from the first byte, so it never waited; and core's
      * script removes that attribute on one path. The expected values are therefore read from the
      * response itself, parsed without scripts, leaving out what sits in prototype containers.
@@ -1074,7 +1074,7 @@ final class ChannelFixtures {
     /**
      * Name and {@code value} attribute of each credential list box of {@code page} as the server
      * rendered it: the page's response parsed again by a client without scripts or styles,
-     * prototype containers left out, in document order (note 394).
+     * prototype containers left out, in document order (note 403).
      */
     static List<String[]> servedCredentialLists(HtmlPage page) throws IOException {
         List<String[]> out = new ArrayList<>();
@@ -1091,13 +1091,13 @@ final class ChannelFixtures {
         return out;
     }
 
-    // ------------------------------------------------------------------ what a form save answered (note 394)
+    // ------------------------------------------------------------------ what a form save answered (note 403)
 
     /** The most of a page's text an assertion message quotes. */
     private static final int ANSWER_TEXT_LIMIT = 1500;
 
     /**
-     * What a form save answered, for an assertion message (note 394): {@code HTTP <status>} and the
+     * What a form save answered, for an assertion message (note 403): {@code HTTP <status>} and the
      * refusal the page shows. That is the visible text of its error and alert elements (a refused
      * save of the Batch Control page re-shows the page with "Nothing was saved. ..." in one), else
      * the start of its main panel, else the start of the answer's text. A status code alone does
@@ -1128,12 +1128,12 @@ final class ChannelFixtures {
         return text.length() > ANSWER_TEXT_LIMIT ? text.substring(0, ANSWER_TEXT_LIMIT) + "..." : text;
     }
 
-    /** Asserts that a form save went through (HTTP below 400); the message carries what the page showed (note 394). */
+    /** Asserts that a form save went through (HTTP below 400); the message carries what the page showed (note 403). */
     static void assertSaved(Page answer, String what) {
         assertTrue(answer.getWebResponse().getStatusCode() < 400, () -> what + "; the save answered " + answered(answer));
     }
 
-    /** Asserts that a form save answered {@code status}; the message carries what the page showed (note 394). */
+    /** Asserts that a form save answered {@code status}; the message carries what the page showed (note 403). */
     static void assertAnswered(int status, Page answer, String what) {
         assertEquals(status, answer.getWebResponse().getStatusCode(), () -> what + "; the save answered " + answered(answer));
     }

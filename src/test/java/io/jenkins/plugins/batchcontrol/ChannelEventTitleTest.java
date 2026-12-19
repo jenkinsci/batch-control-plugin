@@ -16,7 +16,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * Unit row (no Jenkins) of the D-88 UX follow-up UX-1 (spec-review-d88 m-2): channels are read by
  * several people and configured by an administrator, so they use their own event titles; the mail
- * keeps its second-person ones. Matrix row T-13-101 (note 391).
+ * keeps its second-person ones. Matrix row T-13-101 (note 400).
  *
  * <p>This is the only class that calls {@code NotificationEvent#getChannelTitle()}; the payload,
  * form and mail rows ({@link ChannelUxTest}) compare against the frozen texts, so they compile and

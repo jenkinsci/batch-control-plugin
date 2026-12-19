@@ -61,7 +61,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * SPEC item 13, fourth D-88 criterion: "user-controlled text (reason, item names, display names)
  * cannot produce a mention, a link or formatting in any channel's rendering." One row per
- * platform (design section 9, point 4). Matrix rows T-13-57 .. T-13-60 (note 388).
+ * platform (design section 9, point 4). Matrix rows T-13-57 .. T-13-60 (note 397).
  *
  * <p>The reason and the display names of the requester and both approvers each start with a token
  * and continue with {@value ChannelFixtures#INJECTION}; the job is named
@@ -245,7 +245,7 @@ public class ChannelInjectionTest {
         assertEquals("a2", hits.get(1).json().get("actor"), "generic: the APPROVED actor is the decider's id");
     }
 
-    // ================================================================== review regressions (note 389)
+    // ================================================================== review regressions (note 398)
 
     /** Link-like user text (contract amendment A2, security-41 S-41-01). */
     static final String LINKS = "https://evil.example/x www.evil.example evil.example a@b.example";

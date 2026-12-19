@@ -64,7 +64,7 @@ import static org.junit.jupiter.api.Assertions.fail;
  * twice on connection failure, 429 or 5xx", with the contract's HTTP rules (any 2xx is success; a
  * 3xx is a failure; no retry on another 4xx; {@code Retry-After} in seconds or as an HTTP-date,
  * capped; one attempt while a channel is failing; a bounded queue of 1000 whose overflow is
- * dropped and logged). Matrix rows T-13-61 .. T-13-72 (note 388). Code-review fix R3 (note 391)
+ * dropped and logged). Matrix rows T-13-61 .. T-13-72 (note 397). Code-review fix R3 (note 400)
  * narrows the retries to failures where nothing can have reached the receiver (a refused
  * connection, a connect timeout, an unknown host) and to 429 and 5xx, as SPEC 13 says "a channel
  * receives each subscribed event once": T-13-68 and T-13-69 now expect one attempt, T-13-122 shows
@@ -122,13 +122,13 @@ public class ChannelDeliveryTest {
 
     /**
      * T-13-61: one channel's receiver stalls past the request timeout (10 s here; one attempt since
-     * R3, three before, note 391). Two requests submitted one after the other each return in under
+     * R3, three before, note 400). Two requests submitted one after the other each return in under
      * 4 s, and for each the other channel's delivery and the approver's e-mail arrive within 4 s of
      * the submission, while the stalled channel still holds the first request. A request that
      * waited for the stalled channel would take at least 10 s; a shared delivery thread would hold
      * the second request's deliveries behind the stalled one for at least 10 s. A first submission
      * before any channel exists
-     * takes the web client's and the mail's start-up cost out of the measured rounds (note 389:
+     * takes the web client's and the mail's start-up cost out of the measured rounds (note 398:
      * the first full run measured 4.8 s for round 1 under four parallel forks).
      */
     @Test
@@ -280,7 +280,7 @@ public class ChannelDeliveryTest {
      * the delay is rounded down to whole seconds) gives a gap of at least 1.5 s;
      * {@code Retry-After: 120} with the cap set to 1 s is retried within 10 s. The date is computed
      * when the answer is served, not when it is scripted, so the time the first delivery takes to
-     * arrive cannot shorten it (note 390).
+     * arrive cannot shorten it (note 399).
      */
     @Test
     public void t_13_67_retryAfterIsHonouredAndCapped() throws Exception {
@@ -312,7 +312,7 @@ public class ChannelDeliveryTest {
     }
 
     /**
-     * T-13-68 (changed by R3, note 391; was "retried twice"): a connection that closes after the
+     * T-13-68 (changed by R3, note 400; was "retried twice"): a connection that closes after the
      * request was sent, without an answer, is an IOException after which the receiver may hold the
      * request, so it is not retried: three such deliveries make one attempt each (a fourth scripted
      * drop goes to the barrier), and the monitor names the channel with the failure kind
@@ -337,7 +337,7 @@ public class ChannelDeliveryTest {
     }
 
     /**
-     * T-13-69 (changed by R3, note 391; was "retried twice"): a receiver that accepts the request
+     * T-13-69 (changed by R3, note 400; was "retried twice"): a receiver that accepts the request
      * and does not answer within the request timeout (1 s here) is not retried: three such
      * deliveries make one attempt each (a fourth scripted stall goes to the barrier), and the
      * monitor names the channel with the failure kind "timed out".
@@ -369,7 +369,7 @@ public class ChannelDeliveryTest {
      * refused port 8 s after that, between the second attempt (about 2 s) and the third (about
      * 22 s). It receives the delivery once, at least 15 s after the mark, so it came after the
      * second delay: the first two attempts were refused and the third was made. The next delivery
-     * (the barrier) also reaches it, so the first one's attempts are over. The margins (note 393)
+     * (the barrier) also reaches it, so the first one's attempts are over. The margins (note 402)
      * hold if the two channels' first attempts are up to 6 s apart.
      */
     @Test
@@ -465,7 +465,7 @@ public class ChannelDeliveryTest {
      * T-13-72: with one channel's receiver stalled, its bounded queue (1000) fills: request creation
      * stays fast, a log record names the channel, the event and a request id of a dropped delivery,
      * and once released the channel delivers what it held (the one in flight and up to 1000 queued),
-     * no more. The hold lasts until the release whatever the runner's speed (note 393): the
+     * no more. The hold lasts until the release whatever the runner's speed (note 402): the
      * receiver has no cap and the request timeout is an hour; the drain is awaited while it makes
      * progress.
      */
@@ -669,7 +669,7 @@ public class ChannelDeliveryTest {
     /**
      * Waits until {@code count} reaches {@code target}; fails only if it stops growing for
      * {@link ChannelFixtures#DELIVERY_TIMEOUT_MS}, so a slow runner's drain is not cut off by a
-     * fixed deadline (note 393).
+     * fixed deadline (note 402).
      */
     private static void awaitWhileProgressing(String what, java.util.function.IntSupplier count, int target) throws InterruptedException {
         int last = count.getAsInt();

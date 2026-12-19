@@ -52,7 +52,7 @@ import static org.junit.jupiter.api.Assertions.fail;
  * SPEC item 13, third D-88 criterion: "a channel receives each subscribed event once, whatever its
  * recipients, when the request's job or scope is the filter folder or below it", the default
  * subscription (all but GRANT_EXPIRING), and the two {@code Notification} getters the contract
- * adds ({@code getApprovers()}, {@code getActor()}). Matrix rows T-13-46 .. T-13-50 (note 388).
+ * adds ({@code getApprovers()}, {@code getActor()}). Matrix rows T-13-46 .. T-13-50 (note 397).
  *
  * <p>All channels are generic webhooks, whose {@code requestId} and {@code X-Batch-Control-Event}
  * identify each delivery. Absence on a channel is shown with a later barrier event that the

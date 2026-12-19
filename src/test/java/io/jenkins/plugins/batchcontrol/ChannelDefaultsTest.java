@@ -60,10 +60,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * SPEC item 13, first D-88 criterion: the channel list, its per-channel defaults, and "the list is
  * empty by default and an empty list opens no connection, so an upgrade changes nothing". Matrix
- * rows T-13-24 .. T-13-26 (note 388). The D-88 UX follow-up UX-9 (spec-review-d88 m-3) keeps a
+ * rows T-13-24 .. T-13-26 (note 397). The D-88 UX follow-up UX-9 (spec-review-d88 m-3) keeps a
  * default subscription stored as "never set", so a later plugin version's new events reach it:
  * T-13-115 (the form) and T-13-117 (the API, as a script uses it); the JCasC row is T-13-116 in
- * {@link ChannelCascTest}. Note 391.
+ * {@link ChannelCascTest}. Note 400.
  *
  * <p>T-13-25 and its guard T-13-26 drive every {@link NotificationEvent} (all nine of SPEC 13) with
  * the plugin clock fixed and moved ({@code BatchClock}, {@code ExpiryPeriodicWork.doRun()}), so no

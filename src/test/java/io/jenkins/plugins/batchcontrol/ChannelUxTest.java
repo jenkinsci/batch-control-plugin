@@ -79,7 +79,7 @@ import static org.junit.jupiter.api.Assertions.fail;
  * The D-88 UX follow-up (frozen 2026-12-18, the owner's go) on the screens and in the payloads:
  * UX-1 channel titles for events (spec-review-d88 m-2), UX-2 the failure warning's time in the
  * plugin clock's zone (e2e-22), and UX-3 (b) the inline mark on duplicate channel names
- * (e2e-22). Matrix rows T-13-102 .. T-13-105, T-13-108 and T-13-109 (note 391). None of these
+ * (e2e-22). Matrix rows T-13-102 .. T-13-105, T-13-108 and T-13-109 (note 400). None of these
  * changes a SPEC 13 criterion; the e-mail's wording and behaviour stay as they are (T-13-104 is
  * that guard).
  *

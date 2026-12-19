@@ -36,8 +36,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * is shown on an administrative monitor until it succeeds" (contract: {@code ChannelFailureMonitor};
  * the message names the channel and the last HTTP status or failure kind, never the URL; a
  * credential that no longer exists or has the wrong type, and a URL that is not http or https,
- * count as failed deliveries). Matrix rows T-13-73 .. T-13-75 (note 388); code-review fix R2 adds
- * T-13-120 (a changed channel leaves the monitor, note 391).
+ * count as failed deliveries). Matrix rows T-13-73 .. T-13-75 (note 397); code-review fix R2 adds
+ * T-13-120 (a changed channel leaves the monitor, note 400).
  *
  * <p>The monitor is observed through {@code isActivated()} and through what an administrator sees
  * on {@code manage/}.
@@ -86,7 +86,7 @@ public class ChannelFailureMonitorTest {
      * not the healthy channel, and never the URL; the next successful delivery clears it. The
      * third delivery is held until the row releases it, whatever the runner's speed: the request
      * timeout is an hour, so it cannot time out (and count as the third failure, "timed out")
-     * while the row reads {@code manage/} (note 393).
+     * while the row reads {@code manage/} (note 402).
      */
     @Test
     public void t_13_73_threeFailedDeliveriesShowTheChannelUntilASuccess() throws Exception {
@@ -126,7 +126,7 @@ public class ChannelFailureMonitorTest {
      * T-13-74: a channel whose credential no longer exists and a channel whose credential is a
      * username/password (not Secret text) count as failing: after three deliveries both are named
      * on the monitor with their failure kinds, "credential not found" and "not a Secret text
-     * credential" (note 389: tightened from the word "credential", which the monitor's advice
+     * credential" (note 398: tightened from the word "credential", which the monitor's advice
      * sentence alone satisfied), and nothing is ever sent to the URL held in the wrong-type
      * credential's password. Guard: a healthy channel received the three events.
      */
@@ -163,7 +163,7 @@ public class ChannelFailureMonitorTest {
     /**
      * T-13-75: a credential whose URL is not http or https ({@code ftp:}, {@code file:}) counts as a
      * failed delivery: after three deliveries both channels are named on the monitor with the
-     * failure kind "unsupported URL" (note 389), and nothing reaches the receiver behind the ftp
+     * failure kind "unsupported URL" (note 398), and nothing reaches the receiver behind the ftp
      * URL's host and port.
      */
     @Test

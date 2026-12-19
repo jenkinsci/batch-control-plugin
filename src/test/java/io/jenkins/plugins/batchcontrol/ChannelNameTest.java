@@ -42,12 +42,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * monitor are keyed by the channel name, so a name is trimmed and a blank name or two channels
  * with the same trimmed name (case-sensitive) are refused, through the API, the configuration
  * form and JCasC. Without this a healthy channel clears a failing namesake from the monitor and
- * SPEC item 13 criterion 5 is not met. Matrix rows T-13-83 .. T-13-85 (note 389).
+ * SPEC item 13 criterion 5 is not met. Matrix rows T-13-83 .. T-13-85 (note 398).
  *
  * <p>The D-88 UX follow-up UX-3 (a) makes the refusal name both positions (1-based, page order)
  * and the name, on the setter and on the form (T-13-106, T-13-107); code-review fix R4 gives the
  * setter, and so JCasC, the form's other checks: a credentials id and a valid Slack
- * {@code mentionGroupId} (T-13-123, T-13-124). Note 391.
+ * {@code mentionGroupId} (T-13-123, T-13-124). Note 400.
  *
  * <p>Written from docs/SPEC.md item 13 (D-88), docs/reports/spec-review-d88.md B-1, the
  * frozen D-88 contract with its amendments and the frozen UX follow-up contract (UX-3, R4); no

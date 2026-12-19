@@ -77,10 +77,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * or list credentials for it; a save by a BatchControl/Manage holder without Administer leaves the
  * list unchanged. The test button requires POST and Administer, sends a fixed sample, and shows
  * only the HTTP status." Plus the contract's D-52 record for a channel change and the
- * {@code mentionGroupId} check. Matrix rows T-13-33 .. T-13-45 (note 388). The D-88 UX follow-up
+ * {@code mentionGroupId} check. Matrix rows T-13-33 .. T-13-45 (note 397). The D-88 UX follow-up
  * adds the credential list's labels (UX-6, T-13-110 .. T-13-112) and the order of the credential
  * checks (UX-7, T-13-113, T-13-114); the code-review fixes add the partial submission (R1,
- * T-13-118) and the per-type URLs after the descriptor refactor (R6, T-13-126). Note 391.
+ * T-13-118) and the per-type URLs after the descriptor refactor (R6, T-13-126). Note 400.
  *
  * <p>Actors: {@code admin} (Overall/Administer), {@code manager} (Overall/Read, Item/Read,
  * BatchControl/Manage: enough to open and save the Batch Control page, SPEC 6), {@code reader}
@@ -499,7 +499,7 @@ public class ChannelConfigurationSecurityTest {
                 + storedChannels());
     }
 
-    // ================================================================== review regressions (note 389)
+    // ================================================================== review regressions (note 398)
 
     /**
      * T-13-91 (contract amendment A4, security-41 S-41-04): POST {@code checkCredentialsId} on each
@@ -955,7 +955,7 @@ public class ChannelConfigurationSecurityTest {
         tap.rewrite = rewrite;
         Page answer = submitSettings(j, settingsForm(j, wc, CONFIG_PAGE));
         if (answer.getWebResponse().getStatusCode() >= 400) {
-            // diagnostics only (the callers assert the stored state; a Manage holder's crafted save may be refused): note 394
+            // diagnostics only (the callers assert the stored state; a Manage holder's crafted save may be refused): note 403
             System.err.println("crafted(" + user + "): " + answered(answer));
         }
         return tap;
