@@ -67,14 +67,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * sentinel request on {@code recovery-sentinel} (note 395 (d)), approved before the restart while
  * the queue refused it, is what the recovery must submit: the hold waits until the sentinel is
  * queued or built, and the row asserts that this happened while the executor was held, not before
- * the catch or after the release (note 404). Without that guard a recovery that ran after the hold
+ * the catch or after the release (note 405). Without that guard a recovery that ran after the hold
  * would find the build already carrying the request's marker, and the row would pass without the
  * #203 fix.
  *
  * <p>Tagged {@code core} like T-RT-21 (note 330 (a) an approved run is queued exactly once, (c)
  * persistence across a restart).
  *
- * <p>Written from docs/SPEC.md item 4, docs/TEST-MATRIX.md (T-RT-17, T-RT-21, notes 395 and 404),
+ * <p>Written from docs/SPEC.md item 4, docs/TEST-MATRIX.md (T-RT-17, T-RT-21, notes 395 and 405),
  * docs/ARCHITECTURE.md section 2, docs/LIMITATIONS.md item 57, issue #203 and core 2.568.3's
  * {@code Executor#run}, {@code Run#getEstimatedDuration}, {@code Queue#init} and
  * {@code jenkins.InitReactorRunner} (no src/main knowledge).
@@ -160,7 +160,7 @@ public class RequestRecoveryWhileExecutorStartsTest {
      * number is 2. Fixture guards: the hold caught the restored item's executor exactly once, with
      * the build already listed and the item no longer queued; Jenkins reached COMPLETED while that
      * executor was held; the recovery submitted the sentinel while that executor was held (not
-     * before the catch, not after the release; note 404), and the sentinel ran once and is EXECUTED.
+     * before the catch, not after the release; note 405), and the sentinel ran once and is EXECUTED.
      * A hold that never caught the executor, or a recovery that never overlapped the hold, fails the
      * guards, never passes.
      */
@@ -173,7 +173,7 @@ public class RequestRecoveryWhileExecutorStartsTest {
             setBatchControl(job, new BatchControlJobProperty(true));
             String id = createAsU1(job, List.of(new StringParameterValue("TARGET", VALUE)));
             requestId = id;
-            // note 404: what the recovery must submit after the restart, so that it is seen acting while the
+            // note 405: what the recovery must submit after the restart, so that it is seen acting while the
             // executor is held (this row's own request must be left alone and shows no sign of it)
             sentinelId = plantSentinel(r);
 
@@ -212,7 +212,7 @@ public class RequestRecoveryWhileExecutorStartsTest {
                         "fixture: Jenkins must reach InitMilestone.COMPLETED while the executor is held; is"
                                 + " META-INF/services/hudson.init.InitReactorListener read? " + seen);
                 assertTrue(ExecutorStartHold.recoveryActedWhileHeld(),
-                        "fixture (note 404): the restart recovery must run while the restored item's executor is"
+                        "fixture (note 405): the restart recovery must run while the restored item's executor is"
                                 + " held: its submission of the sentinel request " + sentinel + " (job "
                                 + RecoveryWaitFixtures.SENTINEL_JOB + ") must be first seen after the catch and"
                                 + " before the release, within " + ExecutorStartHold.RECOVERY_LIMIT_SECONDS
@@ -248,20 +248,20 @@ public class RequestRecoveryWhileExecutorStartsTest {
 
     // ---------------------------------------------------------------- helpers
 
-    /** Refuses armed jobs before Batch Control's queue gate (QueueRefusalFixtures; the sentinel of notes 395 and 404). */
+    /** Refuses armed jobs before Batch Control's queue gate (QueueRefusalFixtures; the sentinel of notes 395 and 405). */
     @TestExtension
     public static final class RefuseBeforeGate extends QueueRefusalFixtures.RefusingHandler {
     }
 
     /**
-     * Note 404: u1's request on the sentinel job, approved by a1 while the queue refuses it, so it
+     * Note 405: u1's request on the sentinel job, approved by a1 while the queue refuses it, so it
      * is APPROVED and never queued: the restart recovery must submit it.
      */
     private static String plantSentinel(JenkinsRule r) throws Exception {
         FreeStyleProject job = RecoveryWaitFixtures.sentinelJob(r);
         String id;
         try (ACLContext ignored = ACL.as2(User.getById("u1", true).impersonate2())) {
-            id = RunRequestService.get().create(job, List.of(), "recovery sentinel (note 404)", "a1").getId();
+            id = RunRequestService.get().create(job, List.of(), "recovery sentinel (note 405)", "a1").getId();
         }
         QueueRefusalFixtures.refusedBeforeTheGate(job, () -> {
             try (ACLContext ignored = ACL.as2(User.getById("a1", true).impersonate2())) {
@@ -273,7 +273,7 @@ public class RequestRecoveryWhileExecutorStartsTest {
     }
 
     /**
-     * The hold's signal (note 404): the sentinel's job has a queue item or a build. Nothing but the
+     * The hold's signal (note 405): the sentinel's job has a queue item or a build. Nothing but the
      * restart recovery submits it after the restart (the row later asserts that its one build names
      * the sentinel), and once true it stays true.
      */

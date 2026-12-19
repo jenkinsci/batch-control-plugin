@@ -19,7 +19,7 @@ import org.jvnet.hudson.reactor.Milestone;
 /**
  * Holds the executor that starts one restored queue item inside core's start of a build, after
  * the build exists and before the item's actions are copied onto it, while Jenkins completes its
- * startup and the restart recovery runs (matrix notes 383 and 404, issue #203), or, armed by
+ * startup and the restart recovery runs (matrix notes 383 and 405, issue #203), or, armed by
  * {@link #armUntilReleased}, holds the executor that starts one queue item there until the test
  * releases it or the executor is interrupted (matrix notes 385 and 387, issues #204 and #206).
  *
@@ -56,7 +56,7 @@ import org.jvnet.hudson.reactor.Milestone;
  * <p>A test that arms it must assert {@link #restoredCatches()} is 1, {@link #completedWhileHeld()}
  * is true and {@link #recoveryActedWhileHeld()} is true: otherwise the hold never sat in the gap
  * while startup completed, or the restart recovery, which runs after startup has completed (since
- * issue #200, from a timer), did not run while the executor was held (matrix note 404), and the
+ * issue #200, from a timer), did not run while the executor was held (matrix note 405), and the
  * test measured nothing.
  *
  * <p>The second mode, {@link #armUntilReleased}, is for a running Jenkins (no restart). The hold
@@ -342,7 +342,7 @@ public final class ExecutorStartHold implements InitReactorListener {
 
     /**
      * Whether the restart recovery acted while the restored item's executor was held (matrix note
-     * 404): the test's signal was false at the catch, turned true before the release, and the hold
+     * 405): the test's signal was false at the catch, turned true before the release, and the hold
      * then kept the executor {@link #MARGIN_MILLIS} more. False if the recovery acted before the
      * catch, only after the release, or not at all.
      */
