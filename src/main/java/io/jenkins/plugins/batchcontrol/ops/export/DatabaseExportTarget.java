@@ -24,6 +24,7 @@ import org.kohsuke.stapler.DataBoundConstructor;
 import org.kohsuke.stapler.DataBoundSetter;
 import org.kohsuke.stapler.QueryParameter;
 import org.kohsuke.stapler.interceptor.RequirePOST;
+import org.kohsuke.stapler.verb.POST;
 
 /**
  * D-89: a PostgreSQL record export target (docs/DESIGN-RECORD-EXPORT.md section 8). The plugin
@@ -196,8 +197,20 @@ public class DatabaseExportTarget extends ExportTarget {
             return isDriverAvailable();
         }
 
+        /*
+         * The form methods below follow D-88's channel descriptors: POST only, and nothing useful
+         * for anyone without Overall/Administer (an empty list, an OK check, only the current
+         * credential id). Only an administrator sees a target's editable block (config.jelly).
+         */
+
+        /** The TLS modes, for an {@code Overall/Administer} holder; anyone else gets an empty list. */
+        @Restricted(NoExternalUse.class)
+        @POST
         public ListBoxModel doFillTlsModeItems() {
             ListBoxModel m = new ListBoxModel();
+            if (!Jenkins.get().hasPermission(Jenkins.ADMINISTER)) {
+                return m;
+            }
             m.add("verify-full (default): encrypted, the certificate and host name are checked", TlsMode.VERIFY_FULL.name());
             m.add("verify-ca: encrypted, the certificate is checked", TlsMode.VERIFY_CA.name());
             m.add("require: encrypted, the certificate is not checked", TlsMode.REQUIRE.name());
@@ -209,6 +222,8 @@ public class DatabaseExportTarget extends ExportTarget {
          * The Username with password credentials of the system store, for an Overall/Administer
          * holder; anyone else gets only the current value.
          */
+        @Restricted(NoExternalUse.class)
+        @POST
         public ListBoxModel doFillCredentialsIdItems(@QueryParameter String credentialsId) {
             StandardListBoxModel result = new StandardListBoxModel();
             String value = Util.fixEmptyAndTrim(credentialsId);
@@ -240,7 +255,13 @@ public class DatabaseExportTarget extends ExportTarget {
             return result;
         }
 
+        /** The host: required, a host name or an IP address. Read-only; OK without {@code Overall/Administer}. */
+        @Restricted(NoExternalUse.class)
+        @POST
         public FormValidation doCheckHost(@QueryParameter String value) {
+            if (!Jenkins.get().hasPermission(Jenkins.ADMINISTER)) {
+                return FormValidation.ok();
+            }
             String h = Util.fixEmptyAndTrim(value);
             if (h == null) {
                 return FormValidation.error("Enter the database host.");
@@ -248,7 +269,13 @@ public class DatabaseExportTarget extends ExportTarget {
             return HOST.matcher(h).matches() ? FormValidation.ok() : FormValidation.error("Enter a host name or an IP address.");
         }
 
+        /** The schema: a lower-case identifier. Read-only; OK without {@code Overall/Administer}. */
+        @Restricted(NoExternalUse.class)
+        @POST
         public FormValidation doCheckSchema(@QueryParameter String value) {
+            if (!Jenkins.get().hasPermission(Jenkins.ADMINISTER)) {
+                return FormValidation.ok();
+            }
             String s = Util.fixEmptyAndTrim(value);
             if (s == null || SCHEMA.matcher(s).matches()) {
                 return FormValidation.ok();
@@ -257,7 +284,16 @@ public class DatabaseExportTarget extends ExportTarget {
                     + " digits or _.");
         }
 
+        /**
+         * The TLS mode: {@code disable} only to a loopback address. Read-only (no name is looked up);
+         * OK without {@code Overall/Administer}.
+         */
+        @Restricted(NoExternalUse.class)
+        @POST
         public FormValidation doCheckTlsMode(@QueryParameter String value, @QueryParameter String host) {
+            if (!Jenkins.get().hasPermission(Jenkins.ADMINISTER)) {
+                return FormValidation.ok();
+            }
             if (TlsMode.DISABLE.name().equals(value) && !isLoopback(host)) {
                 return FormValidation.error("A connection without TLS is accepted only to a loopback address (localhost,"
                         + " 127.0.0.0/8, ::1).");
@@ -265,6 +301,12 @@ public class DatabaseExportTarget extends ExportTarget {
             return FormValidation.ok();
         }
 
+        /**
+         * The credential: a Username with password credential of the system store. Read-only (only
+         * its type is read); OK without {@code Overall/Administer}.
+         */
+        @Restricted(NoExternalUse.class)
+        @POST
         public FormValidation doCheckCredentialsId(@QueryParameter String value) {
             if (!Jenkins.get().hasPermission(Jenkins.ADMINISTER)) {
                 return FormValidation.ok();
@@ -285,6 +327,7 @@ public class DatabaseExportTarget extends ExportTarget {
          * Test connection (contract section 3): connects with the values of the block, saved or not,
          * and reports the TLS mode, the table version and whether the role may write. Writes nothing.
          */
+        @Restricted(NoExternalUse.class)
         @RequirePOST
         public FormValidation doTestConnection(@QueryParameter String host, @QueryParameter String port,
                                                @QueryParameter String database, @QueryParameter String schema,

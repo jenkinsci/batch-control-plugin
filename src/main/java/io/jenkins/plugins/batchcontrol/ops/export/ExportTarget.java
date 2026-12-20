@@ -27,6 +27,7 @@ import org.kohsuke.accmod.restrictions.NoExternalUse;
 import org.kohsuke.stapler.DataBoundSetter;
 import org.kohsuke.stapler.QueryParameter;
 import org.kohsuke.stapler.StaplerRequest2;
+import org.kohsuke.stapler.verb.POST;
 
 /**
  * D-89: a record export target (docs/DESIGN-RECORD-EXPORT.md section 8): a PostgreSQL database
@@ -362,20 +363,45 @@ public abstract class ExportTarget extends AbstractDescribableImpl<ExportTarget>
             return out;
         }
 
+        /*
+         * The form methods below follow D-88's channel descriptors: POST only, and nothing useful
+         * for anyone without Overall/Administer (an empty list, an OK check). Only an administrator
+         * sees a target's editable block (each kind's config.jelly with bc:exportTargetCommon), so
+         * no view of anyone else calls them.
+         */
+
+        /** The start points, for an {@code Overall/Administer} holder; anyone else gets an empty list. */
+        @Restricted(NoExternalUse.class)
+        @POST
         public ListBoxModel doFillStartPointItems() {
             ListBoxModel m = new ListBoxModel();
+            if (!Jenkins.get().hasPermission(Jenkins.ADMINISTER)) {
+                return m;
+            }
             m.add("Everything retained", StartPoint.ALL_RETAINED.name());
             m.add("From a month", StartPoint.FROM_MONTH.name());
             m.add("From now", StartPoint.NOW.name());
             return m;
         }
 
+        /** The target name (contract section 2). Read-only; OK without {@code Overall/Administer}. */
+        @Restricted(NoExternalUse.class)
+        @POST
         public FormValidation doCheckName(@QueryParameter String value) {
+            if (!Jenkins.get().hasPermission(Jenkins.ADMINISTER)) {
+                return FormValidation.ok();
+            }
             String problem = nameProblem(value);
             return problem == null ? FormValidation.ok() : FormValidation.error(problem);
         }
 
+        /** The start month, with {@link StartPoint#FROM_MONTH} only. Read-only; OK without {@code Overall/Administer}. */
+        @Restricted(NoExternalUse.class)
+        @POST
         public FormValidation doCheckStartMonth(@QueryParameter String value, @QueryParameter String startPoint) {
+            if (!Jenkins.get().hasPermission(Jenkins.ADMINISTER)) {
+                return FormValidation.ok();
+            }
             if (!StartPoint.FROM_MONTH.name().equals(startPoint)) {
                 return FormValidation.ok();
             }

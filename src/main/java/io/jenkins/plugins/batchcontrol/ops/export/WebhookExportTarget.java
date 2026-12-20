@@ -18,6 +18,7 @@ import org.kohsuke.accmod.restrictions.NoExternalUse;
 import org.kohsuke.stapler.DataBoundConstructor;
 import org.kohsuke.stapler.QueryParameter;
 import org.kohsuke.stapler.interceptor.RequirePOST;
+import org.kohsuke.stapler.verb.POST;
 
 /**
  * D-89: a webhook record export target (docs/DESIGN-RECORD-EXPORT.md section 8): signed JSON POSTs
@@ -119,14 +120,34 @@ public class WebhookExportTarget extends ExportTarget {
             return "Webhook";
         }
 
+        /*
+         * The form methods below follow D-88's channel descriptors: POST only, and nothing useful
+         * for anyone without Overall/Administer (only the current credential id, an OK check).
+         */
+
+        /**
+         * The Secret text credentials of the system store for the webhook URL (D-88 UX-6), for an
+         * {@code Overall/Administer} holder; anyone else gets only the current value.
+         */
+        @Restricted(NoExternalUse.class)
+        @POST
         public ListBoxModel doFillCredentialsIdItems(@QueryParameter String credentialsId) {
             return ExportBridge.secretTextItems(Jenkins.get().hasPermission(Jenkins.ADMINISTER), credentialsId);
         }
 
+        /** As {@link #doFillCredentialsIdItems} for the signing secret. */
+        @Restricted(NoExternalUse.class)
+        @POST
         public ListBoxModel doFillSigningCredentialsIdItems(@QueryParameter String signingCredentialsId) {
             return ExportBridge.secretTextItems(Jenkins.get().hasPermission(Jenkins.ADMINISTER), signingCredentialsId);
         }
 
+        /**
+         * The webhook URL credential: required, a URL that may be used, and D-88's UX-7 check
+         * (found, Secret text, not scope Global). Read-only; OK without {@code Overall/Administer}.
+         */
+        @Restricted(NoExternalUse.class)
+        @POST
         public FormValidation doCheckCredentialsId(@QueryParameter String value) {
             if (!Jenkins.get().hasPermission(Jenkins.ADMINISTER)) {
                 return FormValidation.ok();
@@ -141,6 +162,12 @@ public class WebhookExportTarget extends ExportTarget {
             return ExportBridge.credentialValidation(id, URL_HELD, GLOBAL_WARNING);
         }
 
+        /**
+         * The signing secret credential: required, and D-88's UX-7 check. Read-only; OK without
+         * {@code Overall/Administer}.
+         */
+        @Restricted(NoExternalUse.class)
+        @POST
         public FormValidation doCheckSigningCredentialsId(@QueryParameter String value) {
             if (!Jenkins.get().hasPermission(Jenkins.ADMINISTER)) {
                 return FormValidation.ok();
@@ -158,6 +185,7 @@ public class WebhookExportTarget extends ExportTarget {
          * {@code X-Batch-Control-Event: export-test}; shows only the HTTP status or a fixed failure
          * kind, as D-88's test button does. Saves nothing.
          */
+        @Restricted(NoExternalUse.class)
         @RequirePOST
         public FormValidation doSendTestBatch(@QueryParameter String credentialsId,
                                               @QueryParameter String signingCredentialsId) {
