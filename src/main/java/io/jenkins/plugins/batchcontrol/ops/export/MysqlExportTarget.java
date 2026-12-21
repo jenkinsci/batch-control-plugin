@@ -158,9 +158,19 @@ public class MysqlExportTarget extends ExportTarget {
         return this;
     }
 
-    @Extension
+    /** Second in the "Add target" menu (design section 8; see {@link ExportTarget#availableDescriptors()}). */
+    @Extension(ordinal = 200)
     @Symbol("mysql")
     public static class DescriptorImpl extends ExportTargetDescriptor {
+
+        /**
+         * The warning of {@link #doCheckTlsMode} for {@code verify-ca} or {@code require} to a host
+         * that is not a loopback address (design section 11a "Passwords").
+         */
+        static final String CACHING_SHA2_WARNING = "An account that uses caching_sha2_password, MySQL's default, cannot"
+                + " log in with verify-ca or require to a host that is not a loopback address: that method can send the"
+                + " password itself, and these modes do not check that the certificate belongs to this host. Choose"
+                + " verify-full, or give the account mysql_native_password, client_ed25519 or parsec.";
 
         @NonNull
         @Override
@@ -227,13 +237,37 @@ public class MysqlExportTarget extends ExportTarget {
         }
 
         /**
-         * The TLS mode: {@code disable} only to a loopback address. Read-only (no name is looked up);
-         * OK without {@code Overall/Administer}.
+         * The TLS mode: {@code disable} only to a loopback address, as for PostgreSQL (an error).
+         * {@code verify-ca} or {@code require} to any other host is a warning: an account that uses
+         * {@code caching_sha2_password}, MySQL's default, cannot log in then, since this plugin
+         * allows that method only with {@code verify-full} or to a loopback address (design section
+         * 11a "Passwords"; {@code MariadbConnector.allowsCachingSha2}). Read-only (no name is looked
+         * up); OK without {@code Overall/Administer}.
          */
         @Restricted(NoExternalUse.class)
         @POST
         public FormValidation doCheckTlsMode(@QueryParameter String value, @QueryParameter String host) {
-            return DatabaseForms.checkTlsMode(value, host);
+            FormValidation shared = DatabaseForms.checkTlsMode(value, host);
+            if (shared.kind != FormValidation.Kind.OK || !Jenkins.get().hasPermission(Jenkins.ADMINISTER)) {
+                return shared;
+            }
+            TlsMode mode = tlsModeOf(value);
+            if ((mode == TlsMode.VERIFY_CA || mode == TlsMode.REQUIRE) && !MariadbConnector.allowsCachingSha2(mode, host)) {
+                return FormValidation.warning(CACHING_SHA2_WARNING);
+            }
+            return shared;
+        }
+
+        /** The TLS mode named by a form value, or {@code null} for a blank or unknown one. */
+        @CheckForNull
+        private static TlsMode tlsModeOf(@CheckForNull String value) {
+            String v = Util.fixEmptyAndTrim(value);
+            for (TlsMode m : TlsMode.values()) {
+                if (m.name().equals(v)) {
+                    return m;
+                }
+            }
+            return null;
         }
 
         /**

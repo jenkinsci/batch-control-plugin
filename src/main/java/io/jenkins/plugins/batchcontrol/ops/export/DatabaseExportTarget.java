@@ -184,7 +184,8 @@ public class DatabaseExportTarget extends ExportTarget {
         return this;
     }
 
-    @Extension
+    /** First in the "Add target" menu (design section 8; see {@link ExportTarget#availableDescriptors()}). */
+    @Extension(ordinal = 300)
     @Symbol("database")
     public static class DescriptorImpl extends ExportTargetDescriptor {
 

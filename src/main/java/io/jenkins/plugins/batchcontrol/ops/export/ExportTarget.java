@@ -364,7 +364,9 @@ public abstract class ExportTarget extends AbstractDescribableImpl<ExportTarget>
 
     /**
      * The kinds the "Add target" menu offers: a database kind only while the plugin that carries its
-     * driver (PostgreSQL API, MariaDB API) is installed.
+     * driver (PostgreSQL API, MariaDB API) is installed. In the order of design section 8, which
+     * the descriptors' ordinals give: Database (PostgreSQL) 300, Database (MySQL / MariaDB) 200,
+     * Webhook 100. Without them core would sort the kinds by display name and offer MySQL first.
      */
     public static List<Descriptor<ExportTarget>> availableDescriptors() {
         List<Descriptor<ExportTarget>> out = new ArrayList<>();
