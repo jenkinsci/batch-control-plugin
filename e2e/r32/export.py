@@ -5,7 +5,8 @@ against real MySQL 8.4 and MariaDB 11.4 servers with TLS (sections P..W, after U
 MariaDB 10.11 and 11.8.
 
 usage: python r32/export.py [ABCDFGHIJLNMKEUPQRTVXW]   rows: r32/out/export.jsonl, shots: screenshots/run-32/R32-*.png
-(BC_R32_DOC_IMAGES=1 also writes docs/images/record-export-*.png). Needs the stack of compose.export.yml.
+(BC_R32_DOC_IMAGES=1 also writes docs/images/record-export-*.png; BC_R32_SECTIONS=<letters> stands for the argument
+when there is none, for ci/run.sh). Needs the stack of compose.export.yml.
 
 Every verdict reads two sides: the rows in PostgreSQL (`docker exec psql` as the superuser, reading only) or the
 receiver's log, and Jenkins' own files (the stream files line by line with the event id design section 6 gives each
@@ -96,26 +97,32 @@ Q  an approval flow, a rejection and a configuration change: on both servers the
 R  docker stop of MySQL: a save, a run request and an approval; the block says Not delivered with a fixed failure text;
    docker start, Retry now in the browser: caught up (the full caching_sha2_password authentication with verify-full),
    every record exactly once, still the same rows as pg-cmp.
-T  (T-14-127, T-14-128) caching_sha2_password with require in the browser: the TLS mode field's warning, Test
-   connection refused and says why, saved Not delivered, no login; verify-ca refused, verify-full connects; through a
-   loopback address of the controller (r32/Forward.java in the Jenkins container) with require it delivers;
-   MariaDB ed25519 (Test connection in all three modes) delivers with require; mysql_native_password with require on
-   MySQL 8.4 as installed (authentication_policy '*,,'; if refused, a NOTE with the policy naming it first); a PAM account
-   (r32/mariadb-pam) and MySQL's sha256_password are refused, and the PAM server never receives the password (its
-   pam_exec log stays empty, while the server's own client's password does appear there); verify-full to
-   export-mysql-alias, not in the certificate: the fixed TLS text in Test connection and on the saved target.
+T  (T-14-127, T-14-128, after e2e-24 F-10 and fbb5e46d) MySQL 8.4 with its default authentication_policy '*,,':
+   caching_sha2_password with require in the browser (the TLS mode field's warning that MySQL needs verify-full;
+   Test connection refused naming caching_sha2_password and why); saved, it and the targets of caching_sha2_password
+   with verify-ca and of mysql_native_password with require and verify-ca are Not delivered with that fixed text, make
+   no table and no login; Test connection of both accounts with verify-ca (and require), refused; with verify-full,
+   connected. Delivering: mysql_native_password with verify-full, caching_sha2_password through a loopback address of
+   the controller (r32/Forward.java in the Jenkins container) with require, MariaDB ed25519 with require (Test
+   connection in all three modes) and MariaDB's mysql_native_password account connects with verify-ca and require. A
+   PAM account (r32/mariadb-pam; dialog) in every mode and MySQL's sha256_password are refused naming the method,
+   saved PAM target Not delivered the same way, and the PAM server never receives the password (its pam_exec log
+   stays empty, while the server's own client's password does appear there); verify-full to export-mysql-alias, not
+   in the certificate: the fixed TLS text in Test connection and on the saved target.
 V  (T-14-126) another session holds bc_event for 45 s on both servers: each batch is stopped by the session's 30 s
    limit, then sent again; the change arrives once.
 X  manager: the read-only table names "Database (MySQL / MariaDB)" and "Database (PostgreSQL)", and no host,
    database, credential id or password.
 W  MySQL 9.7 (caching_sha2_password, verify-full), MariaDB 10.11 (mysql_native_password, verify-full) and 11.8 (parsec,
-   require), started on the stack's network by this driver: each target creates the 13 tables at version 1 in the
+   require), started on the stack's network by this driver: Test connection in the two other modes (MySQL 9.7 refused
+   with verify-ca and require; the MariaDB accounts connect); each target creates the 13 tables at version 1 in the
    flavour's collation and delivers one new run; the containers are removed.
 Z  cleanup: retention 24, the plugin clock reset, pending r32 requests cancelled, open r32 windows revoked, the JCasC
    file removed, the targets and the r32 credentials removed (a dev stack keeps working), W's containers and the
    forwarder removed.
 """
 import json
+import os
 import re
 import subprocess
 import sys
@@ -1389,10 +1396,18 @@ def sec_J():
           and re.match(r"^\d+$", hdr.get("x-batch-control-timestamp", "")) is not None,
           delivered_posts=len(ok), events=sum(len(x["body"]["events"]) for x in ok), bad=bad_shape[:5],
           headers={k: v for k, v in hdr.items() if k.startswith("x-batch")}, status=st2)
-    sent = {e["eventId"] for x in ok for e in x["body"]["events"]}
-    lines = [l for l in lib.stream_lines() if l["offset"] >= mark.get(l["stream"], {}).get(l["month"], 0)
-             or l["month"] not in mark.get(l["stream"], {})]
-    miss = [l["id"] for l in lines if l["id"] not in sent]
+    end = time.time() + 30
+    while True:
+        # the stream is read after the target caught up, so a record the stack's cron job appended in between (e2e-24
+        # rerun: batch-cron #2, 0.3 s after) is not yet sent: wait until caught up again and read both sides again
+        sent = {e["eventId"] for x in lib.deliveries() if x["answered"] == 204 for e in x["body"]["events"]}
+        lines = [l for l in lib.stream_lines() if l["offset"] >= mark.get(l["stream"], {}).get(l["month"], 0)
+                 or l["month"] not in mark.get(l["stream"], {})]
+        miss = [l["id"] for l in lines if l["id"] not in sent]
+        if not miss or time.time() >= end:
+            break
+        time.sleep(2)  # noqa: the worker picks the new line up; then it must be caught up again
+        lib.caught_up("hook", 30)
     snaps = [i for i in sent if i.startswith("snapshot/")]
     opens = [e for e in lib.entities_now() if e["open"]]
     snap_keys = {i.split("/", 2)[2].rsplit("/", 1)[0] for i in snaps}  # snapshot/<entity>/<key, may hold '/'>/<hash>
@@ -1977,20 +1992,39 @@ MY_UPDATED = ["bc_source", "bc_run_request", "bc_grant_request", "bc_activation_
               "bc_activation_state", "bc_incident"]
 MY_DBS = ["bc_my84", "bc_my_native", "bc_my_loop"]
 MDB_DBS = ["bc_mdb", "bc_mdb_ed"]
-AUTH_REFUSED = "the server asked for an authentication method this plugin does not allow"
 TLS_FAILED = ("the TLS handshake failed: the server's certificate is not trusted by the Java trust store of the "
               "controller, or the server's TLS is not usable")
-SHA2_HINT = ("With verify-ca or require to a host that is not a loopback address, this plugin does not allow "
-             "caching_sha2_password (MySQL's default), which can send the password itself to a server whose certificate "
-             "was not checked. Choose verify-full, or give the account mysql_native_password, client_ed25519 or parsec.")
-METHODS_HINT = "This plugin allows mysql_native_password, client_ed25519, parsec and caching_sha2_password only."
-SHA2_WARNING = ("An account that uses caching_sha2_password, MySQL's default, cannot log in with verify-ca or require "
-                "to a host that is not a loopback address: that method can send the password itself, and these modes do "
-                "not check that the certificate belongs to this host. Choose verify-full, or give the account "
-                "mysql_native_password, client_ed25519 or parsec.")
+# A refused login (design 11a "Passwords" as amended in fbb5e46d, e2e-24 F-10, 1fc3eff2): the status says "Last failure:
+# <text>." and Test connection "Could not connect (TLS mode <mode>): <text>. <hint>", by the method the server asked for.
+# 1. caching_sha2_password (refused with verify-ca or require to a host that is not loopback; MySQL asks for it first for
+#    every account)
+SHA2_REFUSED = ("the server asked for caching_sha2_password, which this plugin allows only with verify-full or to a "
+                "loopback address, so MySQL needs verify-full to this host")
+SHA2_HINT = ("A MySQL server asks for caching_sha2_password first by default, whatever method the account uses, and that "
+             "method can send the password itself to a server whose host name was not checked.")
+# 2. another method the plugin names (dialog, sha256_password, mysql_clear_password, ...)
+METHOD_REFUSED = "the server asked for {}, an authentication method this plugin does not allow"
+METHODS_HINT = ("Give the account a method this plugin allows: mysql_native_password, ed25519 or parsec, or "
+                "caching_sha2_password with verify-full or to a loopback address.")
+# 3. a method it does not name (no run here: every refusal of this stack names a known method)
+AUTH_REFUSED = "the server asked for an authentication method this plugin does not allow"
+MYSQL_WARNING = ("Every login to a MySQL server is refused in this mode to a host that is not a loopback address, so MySQL "
+                 "needs verify-full. MariaDB accounts using mysql_native_password, ed25519 or parsec work in this mode.")
+# the method names a refusal may carry (case 2), as the plugin names them (1fc3eff2); nothing else may stand there
+NAMED_METHODS = ["sha256_password", "mysql_clear_password", "dialog", "mysql_old_password", "auth_gssapi_client",
+                 "authentication_kerberos_client", "authentication_ldap_sasl_client", "authentication_windows_client",
+                 "authentication_oci_client", "authentication_fido_client", "authentication_webauthn_client",
+                 "authentication_openid_connect_client"]
 # the fixed failure texts a MySQL / MariaDB target shows (design 8: an SQL state or a fixed failure kind)
-MY_FIXED = re.compile(r"^(SQL state [0-9A-Z]{5}|cannot connect|" + re.escape(TLS_FAILED) + "|"
-                      + re.escape(AUTH_REFUSED) + "|the server does not offer TLS)$")
+MY_FIXED = re.compile(r"^(SQL state [0-9A-Z]{5}|cannot connect|" + re.escape(TLS_FAILED) + "|" + re.escape(AUTH_REFUSED)
+                      + "|" + re.escape(SHA2_REFUSED) + "|"
+                      + METHOD_REFUSED.format("(?:" + "|".join(NAMED_METHODS) + ")")  # no regex character in the text
+                      + "|the server does not offer TLS)$")
+
+
+def refused(mode, text, hint):
+    """Test connection's answer to a refused login (1fc3eff2)."""
+    return f"Could not connect (TLS mode {mode}): {text}. {hint}"
 FORWARD_PORT = 13306
 FORWARD_PID = "/tmp/r32-forward.pid"
 
@@ -2363,68 +2397,110 @@ def pam_received():
     return [l for l in p.stdout.splitlines() if l.strip()]
 
 
+def my_target(name, host, database, tls, cred, port=3306):
+    return {"kind": "mysql", "name": name, "host": host, "port": port, "database": database, "tlsMode": tls,
+            "credentialsId": cred, "startPoint": "NOW"}
+
+
+def statuses(names, until, timeout=90):
+    """Each target's status once every one satisfies `until` (or `timeout` passes): {name: status}."""
+    sts = {}
+
+    def done():
+        for n in names:
+            sts[n] = lib.status(n)
+        return all(until(v) for v in sts.values())
+    lib.poll(done, timeout=timeout, interval=1, what=f"{names} settled")
+    return sts
+
+
 def sec_T():
     need_my()
     mo = S["pw"]
     mark_my, mark_mdb = lib.my_log_mark(lib.MY), lib.my_log_mark(lib.MDB)
-    # T-14-127: caching_sha2_password with require, in the browser
+    policy = lib.my_one(lib.MY, "SELECT @@authentication_policy AS p")
+    # T-14-127 (after F-10): caching_sha2_password with require, in the browser
     s = Session("admin", fresh=True)
     s.go(lib.CONFIG)
     p = s.page
     blk = lib.add_block(p, MY_KIND)
     fill_my_block(blk, "my-sha2-req", "export-mysql", "bc_my_loop", MYC["sha2"], tls="REQUIRE")
-    warn = lib.field_message(blk, "tlsMode", p, re.escape(SHA2_WARNING[:40]))
+    warn = lib.field_message(blk, "tlsMode", p, re.escape(MYSQL_WARNING[:40]))
     answer = lib.button_answer(blk, p, "Test connection", r"Connected|Could not connect")
     lib.shoot(s, blk, "R32-T-sha2-require")
-    want = f"Could not connect (TLS mode require): {AUTH_REFUSED}. {SHA2_HINT}"
-    check("T", "[T-14-127; design 11a 'Passwords'] a block for MySQL with the caching_sha2_password account and TLS "
-               "require: the TLS mode field warns (" + SHA2_WARNING[:60] + "...), and Test connection answers 'Could not "
-               "connect (TLS mode require): " + AUTH_REFUSED + ".' and says why (caching_sha2_password is not allowed "
-               "with verify-ca or require to a host that is not a loopback address)",
-          warn == SHA2_WARNING and answer == want, tls_field=warn, answer=answer)
+    check("T", "[T-14-127; design 11a 'Passwords' (fbb5e46d)] a block for MySQL with the caching_sha2_password account and "
+               "TLS require: the TLS mode field warns '" + MYSQL_WARNING + "', and Test connection answers 'Could not "
+               "connect (TLS mode require): " + SHA2_REFUSED + ". " + SHA2_HINT + "'",
+          warn == MYSQL_WARNING and answer == refused("require", SHA2_REFUSED, SHA2_HINT), tls_field=warn, answer=answer)
     lib.save_config(p)
-    st = {}
-
-    def refused():
-        nonlocal st
-        st = lib.status("my-sha2-req")
-        return st.get("kind") == "NOT_DELIVERED"
-    lib.poll(refused, timeout=60, interval=1, what="my-sha2-req not delivered")
+    # the other refused pairs of T-14-127 as saved targets: caching_sha2_password with verify-ca, mysql_native_password
+    # with require and verify-ca; a change gives each something to send
+    nope = [my_target("my-sha2-ca", "export-mysql", "bc_my_loop", "VERIFY_CA", MYC["sha2"]),
+            my_target("my-native-req", "export-mysql", "bc_my_native", "REQUIRE", MYC["native"]),
+            my_target("my-native-ca", "export-mysql", "bc_my_native", "VERIFY_CA", MYC["native"])]
+    for t in nope:
+        lib.put_target(t)
+    save_job(CFGJOB, "e2e-32 T: a change the refused MySQL targets cannot deliver")
+    names = ["my-sha2-req"] + [t["name"] for t in nope]
+    sts = statuses(names, lambda v: v.get("kind") == "NOT_DELIVERED" and (v.get("failures") or 0) >= 1)
     s.go(lib.CONFIG)
     kind, text = lib.status_box(s.page, "my-sha2-req")
     s.done()
-    tests = {m: lib.my_test("export-mysql", "bc_my_loop", m, MYC["sha2"]) for m in ("VERIFY_CA", "VERIFY_FULL")}
-    sha2_logins = lib.my_logins(lib.MY, "bc_sha2", mark_my)
-    full_ok = tests["VERIFY_FULL"][0] == ("Connected (TLS mode verify-full). Tables: none yet; this account may create "
-                                          "them in database bc_my_loop.")
-    check("T", "[T-14-127] saved with require, the target is 'Not delivered' with the fixed text '" + AUTH_REFUSED + "'; "
-               "verify-ca is refused the same way and names the mode; verify-full with the same account connects; the "
-               "server's general log has exactly one authorised login of bc_sha2 in all this, verify-full's",
-          kind == "NOT_DELIVERED" and st.get("lastFailure") == AUTH_REFUSED and f"Last failure: {AUTH_REFUSED}." in text
-          and tests["VERIFY_CA"][0] == f"Could not connect (TLS mode verify-ca): {AUTH_REFUSED}. {SHA2_HINT}" and full_ok
-          and len(sha2_logins) == 1 and "using SSL/TLS" in sha2_logins[0][1],
-          status=st, block=text, tests=tests, bc_sha2_logins=[l for _, l in sha2_logins])
-    lib.remove_target("my-sha2-req")
-    # the loopback twin (caching_sha2_password, require, 127.0.0.1) and MariaDB ed25519 in every mode; saved with
-    # require, each must deliver
+    tests = {f"bc_sha2 {m}": lib.my_test("export-mysql", "bc_my_loop", m, MYC["sha2"]) for m in ("VERIFY_CA", "VERIFY_FULL")}
+    tests.update({f"bc_native {m}": lib.my_test("export-mysql", "bc_my_native", m, MYC["native"])
+                  for m in ("REQUIRE", "VERIFY_CA", "VERIFY_FULL")})
+    want = {"bc_sha2 VERIFY_CA": (refused("verify-ca", SHA2_REFUSED, SHA2_HINT), "error"),
+            "bc_native REQUIRE": (refused("require", SHA2_REFUSED, SHA2_HINT), "error"),
+            "bc_native VERIFY_CA": (refused("verify-ca", SHA2_REFUSED, SHA2_HINT), "error"),
+            **{f"{a} VERIFY_FULL": f"Connected (TLS mode verify-full). Tables: none yet; this account may create them in "
+                                   f"database {d}." for a, d in (("bc_sha2", "bc_my_loop"), ("bc_native", "bc_my_native"))}}
+    tests_ok = all(tests[k] == v if isinstance(v, tuple) else tests[k][0] == v for k, v in want.items())
+    logins = {a: lib.my_logins(lib.MY, a, mark_my) for a in ("bc_sha2", "bc_native")}
+    tables = {d: lib.my_tables(lib.MY, d) for d in ("bc_my_loop", "bc_my_native")}
+    check("T", "[T-14-127; design 11a 'Passwords' (fbb5e46d); e2e-24 F-10] MySQL 8.4 with its default authentication_policy "
+               "'*,,': verify-ca and require to a host that is not loopback refuse both accounts, mysql_native_password "
+               "included. The targets my-sha2-req (require), my-sha2-ca, my-native-req and my-native-ca are 'Not "
+               "delivered' with the fixed text '" + SHA2_REFUSED + "' (the block: 'Last failure: <it>.'); Test connection "
+               "answers the error 'Could not connect (TLS mode <mode>): <it>. <why>' for bc_sha2 with verify-ca and for "
+               "bc_native with require and verify-ca, and connects with verify-full for both; no table was made in "
+               "bc_my_loop or bc_my_native; the general log has exactly one login of each account, its verify-full Test "
+               "connection, over TLS",
+          policy == "*,," and all(v.get("kind") == "NOT_DELIVERED" and v.get("lastFailure") == SHA2_REFUSED
+                                  for v in sts.values())
+          and kind == "NOT_DELIVERED" and f"Last failure: {SHA2_REFUSED}." in text and tests_ok
+          and tables == {"bc_my_loop": [], "bc_my_native": []}
+          and all(len(v) == 1 and "using SSL/TLS" in v[0][1] for v in logins.values()),
+          authentication_policy=policy, status={k: (v.get("kind"), v.get("failures"), v.get("lastFailure"))
+                                                for k, v in sts.items()},
+          block=text, tests={k: list(v) for k, v in tests.items()}, tables=tables,
+          logins={k: [l for _, l in v] for k, v in logins.items()})
+    for n in names:
+        lib.remove_target(n)
+    # T-14-127's targets that deliver: mysql_native_password with verify-full, caching_sha2_password through a loopback
+    # address of the controller with require (bc_writer's verify-full delivery is P's my84); T-14-128: MariaDB ed25519 in
+    # every mode (delivers with require) and MariaDB's mysql_native_password account (bc_owner of mdb114, verify-full in
+    # P) with verify-ca and require
     fwd = forward_start()
     tests = {"loopback require": lib.my_test("127.0.0.1", "bc_my_loop", "REQUIRE", MYC["sha2"], port=FORWARD_PORT),
              **{f"ed25519 {m}": lib.my_test("export-mariadb", "bc_mdb_ed", m, MYC["ed"])
-                for m in ("VERIFY_FULL", "VERIFY_CA", "REQUIRE")}}
+                for m in ("VERIFY_FULL", "VERIFY_CA", "REQUIRE")},
+             **{f"MariaDB native {m}": lib.my_test("export-mariadb", "bc_mdb", m, MYC["mdb"]) for m in ("VERIFY_CA", "REQUIRE")}}
     expect = {"loopback require": "Connected (TLS mode require). Tables: none yet; this account may create them in "
                                   "database bc_my_loop.",
               **{f"ed25519 {m}": f"Connected (TLS mode {m.lower().replace('_', '-')}). Tables: none yet; this account may "
                                  "create them in database bc_mdb_ed." for m in ("VERIFY_FULL", "VERIFY_CA", "REQUIRE")}}
+    # the owner of mdb114's tables: "Tables: version 1." and then the rights it should not have (P's owner warning)
+    native_ok = all(tests[f"MariaDB native {m}"][0].startswith(f"Connected (TLS mode {m.lower().replace('_', '-')}). "
+                                                               "Tables: version 1. ") for m in ("VERIFY_CA", "REQUIRE"))
     check("T", "[T-14-127, T-14-128; design 11a 'Passwords'] Test connection: the caching_sha2_password account through "
                "a loopback address of the controller (127.0.0.1, a forwarder to MySQL) with require connects; the "
-               "MariaDB ed25519 account connects with verify-full, verify-ca and require",
-          fwd and all(tests[k][0] == v for k, v in expect.items()), answers={k: v[0] for k, v in tests.items()})
-    twins = [{"kind": "mysql", "name": "my-loop", "host": "127.0.0.1", "port": FORWARD_PORT, "database": "bc_my_loop",
-              "tlsMode": "REQUIRE", "credentialsId": MYC["sha2"], "startPoint": "NOW"},
-             {"kind": "mysql", "name": "mdb-ed", "host": "export-mariadb", "database": "bc_mdb_ed",
-              "tlsMode": "REQUIRE", "credentialsId": MYC["ed"], "startPoint": "NOW"},
-             {"kind": "mysql", "name": "my-native", "host": "export-mysql", "database": "bc_my_native",
-              "tlsMode": "REQUIRE", "credentialsId": MYC["native"], "startPoint": "NOW"}]
+               "MariaDB ed25519 account connects with verify-full, verify-ca and require; MariaDB's "
+               "mysql_native_password account (bc_owner of bc_mdb) connects with verify-ca and require",
+          fwd and all(tests[k][0] == v for k, v in expect.items()) and native_ok,
+          answers={k: v[0] for k, v in tests.items()})
+    twins = [my_target("my-loop", "127.0.0.1", "bc_my_loop", "REQUIRE", MYC["sha2"], port=FORWARD_PORT),
+             my_target("mdb-ed", "export-mariadb", "bc_mdb_ed", "REQUIRE", MYC["ed"]),
+             my_target("my-native-full", "export-mysql", "bc_my_native", "VERIFY_FULL", MYC["native"])]
     for t in twins:
         lib.put_target(t)
     since = lib.now_ms()
@@ -2437,70 +2513,54 @@ def sec_T():
         if "bc_change" not in lib.my_tables(ct, t["database"]):
             return "no tables"
         return lib.my_rows(ct, f"SELECT change_type, changed_by FROM {t['database']}.bc_change WHERE change_id = '{cid}'")
-    sts = all_caught_up([t["name"] for t in twins[:2]], timeout=120)
-    rows = {t["name"]: change_row(t) for t in twins[:2]}
-    logins = {"bc_sha2": lib.my_logins(lib.MY, "bc_sha2", mark_my), "bc_ed": lib.my_logins(lib.MDB, "bc_ed", mark_mdb)}
-    check("T", "[T-14-127, T-14-128] saved with require, each delivers: the loopback twin (caching_sha2_password) and "
-               "MariaDB ed25519 created their tables and hold the new CONFIGURE change; every login of the two accounts "
-               "was over TLS",
+    sts = all_caught_up([t["name"] for t in twins], timeout=120)
+    rows = {t["name"]: change_row(t) for t in twins}
+    logins = {"bc_sha2": lib.my_logins(lib.MY, "bc_sha2", mark_my), "bc_native": lib.my_logins(lib.MY, "bc_native", mark_my),
+              "bc_ed": lib.my_logins(lib.MDB, "bc_ed", mark_mdb)}
+    check("T", "[T-14-127, T-14-128] saved, each delivers: the loopback twin (caching_sha2_password, require), MariaDB "
+               "ed25519 (require) and MySQL mysql_native_password with verify-full created their tables and hold the new "
+               "CONFIGURE change; every login of the three accounts was over TLS",
           all(v[0] == "DELIVERING" and v[1] for v in sts.values())
           and all(r == [{"change_type": "CONFIGURE", "changed_by": "admin"}] for r in rows.values())
           and all(v and all("using SSL/TLS" in l for _, l in v) for v in logins.values()),
           status=sts, rows=rows, logins={k: len(v) for k, v in logins.items()})
-    # mysql_native_password with require (design 11a: "mysql_native_password,client_ed25519,parsec in every mode";
-    # T-14-128; the TLS mode help: "give the account a method that never sends the password: mysql_native_password")
-    native = lib.my_test("export-mysql", "bc_my_native", "REQUIRE", MYC["native"])[0]
-    st_n = {}
-
-    def native_settled():
-        nonlocal st_n
-        st_n = lib.status("my-native")
-        return st_n.get("kind") in ("DELIVERING", "NOT_DELIVERED") and (st_n.get("caughtUp") or st_n.get("failures"))
-    lib.poll(native_settled, timeout=60, interval=1, what="my-native settled")
-    policy = lib.my_one(lib.MY, "SELECT @@authentication_policy AS p")
-    check("T", "[T-14-128; design 11a 'Passwords'] MySQL 8.4 as installed (authentication_policy '" + str(policy) + "'): "
-               "the mysql_native_password account with require connects in Test connection, and saved it delivers the "
-               "new CONFIGURE change",
-          native.startswith("Connected (TLS mode require).") and st_n.get("kind") == "DELIVERING"
-          and change_row(twins[2]) == [{"change_type": "CONFIGURE", "changed_by": "admin"}],
-          answer=native, status=st_n, authentication_policy=policy,
-          bc_native_logins=[l for _, l in lib.my_logins(lib.MY, "bc_native", mark_my)])
-    if st_n.get("kind") != "DELIVERING":
-        # what a database administrator can change: the method the server names first in its greeting
-        rc, _, err = lib.my_sql(lib.MY, "SET GLOBAL authentication_policy = 'mysql_native_password,,';")
-        after = lib.my_test("export-mysql", "bc_my_native", "REQUIRE", MYC["native"])[0]
-        lib.retry_now("my-native")
-        st_w = lib.caught_up("my-native", 60)
-        note("T", "with authentication_policy 'mysql_native_password,,' (the server's greeting names "
-                  "mysql_native_password), the same account with require", set_rc=rc, answer=after,
-             status={k: st_w.get(k) for k in ("kind", "caughtUp", "lastFailure")}, change=change_row(twins[2]))
-        lib.my_sql(lib.MY, "SET GLOBAL authentication_policy = '*,,';")
     for t in twins:
         lib.remove_target(t["name"])
     forward_stop()
-    # refused methods: PAM on MariaDB (the server asks for the password through PAM) and sha256_password on MySQL
+    # T-14-128 refused methods: PAM on MariaDB (the server asks for the password through dialog) in every mode, saved
+    # and in Test connection, and MySQL's sha256_password with verify-full
     pam_pw = mo["my_pam"]
     rc, out, err = lib.my_sql(lib.MDB, "SELECT CURRENT_USER() AS u", user="bc_pam", password=pam_pw,
                               tcp_host="export-mariadb")
     control = pam_received()
     pam_mark = len(control)
     pam_mark_log = lib.my_log_mark(lib.MDB)
-    tests = {m: lib.my_test("export-mariadb", "bc_mdb_ed", m, MYC["pam"]) for m in ("VERIFY_FULL", "REQUIRE")}
-    tests["sha256_password verify-full"] = lib.my_test("export-mysql", "bc_my_loop", "VERIFY_FULL", MYC["sha256"])
+    lib.put_target(my_target("mdb-pam", "export-mariadb", "bc_mdb_ed", "REQUIRE", MYC["pam"]))
+    save_job(CFGJOB, "e2e-32 T: a change the PAM target cannot deliver")
+    tests = {f"PAM {m}": lib.my_test("export-mariadb", "bc_mdb_ed", m, MYC["pam"]) for m in ("VERIFY_FULL", "VERIFY_CA", "REQUIRE")}
+    tests["sha256_password VERIFY_FULL"] = lib.my_test("export-mysql", "bc_my_loop", "VERIFY_FULL", MYC["sha256"])
+    st_p = statuses(["mdb-pam"], lambda v: v.get("kind") == "NOT_DELIVERED" and (v.get("failures") or 0) >= 2)["mdb-pam"]
+    lib.remove_target("mdb-pam")
     time.sleep(1)
     after = pam_received()
-    check("T", "[T-14-128] the PAM account: the server's own client logs in by sending the password (r32/pam-log.sh "
-               "writes it down: the probe sees a sent password); Jenkins' Test connection with verify-full and with "
-               "require is refused ('" + AUTH_REFUSED + "') and the server never receives the password (no new line, no "
-               "authorised login of bc_pam); MySQL's sha256_password account is refused the same way with verify-full",
+    dialog, sha256 = METHOD_REFUSED.format("dialog"), METHOD_REFUSED.format("sha256_password")
+    want = {**{f"PAM {m}": (refused(m.lower().replace("_", "-"), dialog, METHODS_HINT), "error")
+               for m in ("VERIFY_FULL", "VERIFY_CA", "REQUIRE")},
+            "sha256_password VERIFY_FULL": (refused("verify-full", sha256, METHODS_HINT), "error")}
+    check("T", "[T-14-128; e2e-24 UX-15] the PAM account: the server's own client logs in by sending the password "
+               "(r32/pam-log.sh writes it down: the probe sees a sent password); Jenkins' Test connection with verify-full, "
+               "verify-ca and require answers the error 'Could not connect (TLS mode <mode>): " + dialog + ". "
+               + METHODS_HINT + "' (not the caching_sha2_password advice), and the saved target (require) is 'Not "
+               "delivered' with '" + dialog + "' after two attempts; the server never receives the password (no new line, "
+               "no authorised login of bc_pam); MySQL's sha256_password account with verify-full gets the same answer "
+               "naming sha256_password",
           rc == 0 and "bc_pam@" in out and any(l.endswith(f"bc_pam {pam_pw}") for l in control)
           and len(after) == pam_mark and not lib.my_logins(lib.MDB, "bc_pam", pam_mark_log)
-          and all(v[0].startswith(f"Could not connect (TLS mode {m}): {AUTH_REFUSED}.") for m, v in
-                  (("verify-full", tests["VERIFY_FULL"]), ("require", tests["REQUIRE"]),
-                   ("verify-full", tests["sha256_password verify-full"])))
-          and tests["sha256_password verify-full"][0].endswith(METHODS_HINT),
+          and all(tests[k] == v for k, v in want.items())
+          and st_p.get("kind") == "NOT_DELIVERED" and st_p.get("lastFailure") == dialog,
           control_login=out.strip()[-40:], control_lines=len(control), lines_after=len(after),
-          answers={k: v[0] for k, v in tests.items()})
+          answers={k: list(v) for k, v in tests.items()},
+          status={k: st_p.get(k) for k in ("kind", "failures", "lastFailure")})
     # verify-full to a host name that is not in the certificate
     answer = lib.my_test("export-mysql-alias", "bc_my84", "VERIFY_FULL", MYC["writer"])[0]
     lib.put_target({"kind": "mysql", "name": "my-alias", "host": "export-mysql-alias", "database": "bc_my84",
@@ -2633,6 +2693,7 @@ def sec_W():
                 "export-mariadb1011": ("s1011", "bc_s1011", "mysql_native_password", "VERIFY_FULL", "utf8mb4_nopad_bin"),
                 "export-mariadb118": ("s118", "bc_s118", "parsec", "REQUIRE", "utf8mb4_nopad_bin")}
         versions = {}
+        others = {}  # Test connection in the two modes the target does not use, before it makes its tables
         for alias, (name, db, method, tls, _) in plan.items():
             ct = cts[alias]
             pw = my_pw(name)
@@ -2643,8 +2704,23 @@ def sec_W():
             versions[alias] = (lib.my_one(ct, "SELECT VERSION() AS v"),
                                lib.my_one(ct, "SELECT plugin FROM mysql.user WHERE user = 'bc_smoke'"))
             lib.ensure_userpass(f"r32-smoke-{name}", "bc_smoke", pw, f"e2e-32 smoke account on {alias}")
+            for m in [x for x in ("VERIFY_FULL", "VERIFY_CA", "REQUIRE") if x != tls]:
+                others[f"{alias} {m}"] = lib.my_test(alias, db, m, f"r32-smoke-{name}")
             lib.put_target({"kind": "mysql", "name": name, "host": alias, "database": db, "tlsMode": tls,
                             "credentialsId": f"r32-smoke-{name}", "startPoint": "NOW"})
+        mode = lambda m: m.lower().replace("_", "-")  # noqa: E731
+        want = {**{f"export-mysql97 {m}": (refused(mode(m), SHA2_REFUSED, SHA2_HINT), "error")
+                   for m in ("VERIFY_CA", "REQUIRE")},
+                **{f"{a} {m}": f"Connected (TLS mode {mode(m)}). Tables: none yet; this account may create them in "
+                               f"database {plan[a][1]}."
+                   for a, ms in (("export-mariadb1011", ("VERIFY_CA", "REQUIRE")),
+                                 ("export-mariadb118", ("VERIFY_FULL", "VERIFY_CA"))) for m in ms}}
+        check("W", "[T-14-127, T-14-128; design 11a 'Passwords' (fbb5e46d): 'MySQL 9 has no other method to offer'] Test "
+                   "connection in the two modes each target below does not use: MySQL 9.7 (caching_sha2_password) is "
+                   "refused with verify-ca and require ('" + SHA2_REFUSED + "'); MariaDB 10.11 mysql_native_password "
+                   "connects with verify-ca and require, MariaDB 11.8 parsec with verify-full and verify-ca",
+              all(others.get(k) == v if isinstance(v, tuple) else (others.get(k) or ("",))[0] == v
+                  for k, v in want.items()), answers={k: list(v) for k, v in others.items()})
         last = lambda: int(gv(f"return jenkins.model.Jenkins.get().getItemByFullName('{CFGJOB}')"  # noqa: E731
                               ".lastCompletedBuild?.number ?: 0"))
         n0 = last()
@@ -2719,4 +2795,7 @@ TABLE = {"A": sec_A, **{k: needs_export(f) for k, f in {
     "P": sec_P, "Q": sec_Q, "R": sec_R, "T": sec_T, "V": sec_V, "X": sec_X, "W": sec_W}.items()}}
 
 if __name__ == "__main__":
-    lib.run(sys.argv, TABLE, cleanup)
+    # BC_R32_SECTIONS (letters) names the sections when the command line does not, so ci/run.sh can run a part of the
+    # unit on a fresh stack (BC_UNITS=r32-export BC_R32_SECTIONS=APQRTVXW)
+    argv = sys.argv if len(sys.argv) > 1 or not os.environ.get("BC_R32_SECTIONS") else [sys.argv[0], os.environ["BC_R32_SECTIONS"]]
+    lib.run(argv, TABLE, cleanup)
