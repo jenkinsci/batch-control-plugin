@@ -8,20 +8,23 @@ What is taken from the guide (the code blocks and quoted answers of the section,
 what runs next time) and the only substitutions made, each a placeholder the guide names as one:
   * `audit-db.example.com` -> export-mysql / export-mariadb; `--user=root --password` -> the stack's administrator
     `dba` and its password on the command line (root may log in on the socket only here; a terminal would prompt);
+  * `audit-db-ca.crt` is the stack's CA (r32/certs.sh), put under that name in the clients' working directory;
   * `203.0.113.10` -> the Jenkins container's address on the stack's network; `change-me` -> a fresh password;
   * the owner route uses the database `audit_owner` (the guide's `audit` is taken by the script route on the same
-    server); its writer grants are the guide's 13 lines with `audit.` -> `audit_owner.`.
-The `mysql` client is MySQL 8.4's (a long-lived container on the stack's network, removed at the end), for both
-servers, as the guide writes it; the MariaDB image has no `mysql` command (only `mariadb`), which is noted.
+    server): the guide's owner block and the writer's 13 GRANT lines with `audit.` -> `audit_owner.`.
+Each server's lines run with its own client, as the guide now writes them: MySQL 8.4's `mysql` and MariaDB 11.4's
+`mariadb`, each in a container on the stack's network (removed at the end). The SQL blocks run with the same client
+and the same TLS options as the guide's client line of that server.
 
 Steps (section G): G1 the blocks are found; G2 the guide's claims checked before any table (MariaDB's default method,
 a table grant needs the table); G3 CREATE DATABASE; G4 the bash block (unzip on the controller, the guide's sed, GNU
-and BSD sed agree); G5 the script with the mysql client; G6 run again: stops at the version row, changes nothing;
-G7 CREATE USER (MySQL; MariaDB ed25519 with INSTALL SONAME, also on a stock MariaDB 11.4 without the plugin loaded)
-and the 13 GRANTs, SHOW GRANTS; G8 the targets in the browser with the guide's field values and Test connection
-against the guide's answer table, saved; the owner route (owner saved, Delivering, the writer's grants, credential
-switched to the writer, saved again); G9 one approved run reaches bc_run in all four databases; G10 logger
-org.mariadb.jdbc receives the driver's records (and no password); Z cleanup.
+and BSD sed agree; the MariaDB file on MySQL fails as the guide says); G5 the client lines: with a wrong CA and with a
+host name outside the certificate they fail and create nothing, as written they create the tables; G6 run again:
+stops at the version row, changes nothing; G7 CREATE USER (MySQL; MariaDB ed25519 with INSTALL SONAME, also on a stock
+MariaDB 11.4 without the plugin loaded) and the 13 GRANTs, SHOW GRANTS; G8 the targets in the browser with the
+guide's field values and Test connection against the guide's answer table, saved; the owner route's four steps; G9
+one approved run reaches bc_run in all four databases; G10 logger org.mariadb.jdbc: at FINE records without packet
+content, at FINEST the packet dumps, never a password; Z cleanup.
 """
 import json
 import os
@@ -38,8 +41,10 @@ from lib import api, check, note, gv, Session  # noqa: E402
 
 lib.LOGNAME[0] = "guide"
 GUIDE = lib.ROOT / "docs" / "USER-GUIDE.md"
-CLIENT = f"{lib.PREFIX}-guide-client"
-CLIENT_IMAGE = "mysql:8.4.13"  # the image of export-mysql: its mysql client
+# each server's own client (the images of the stack's servers), a container on the stack network with /w as working dir
+CLIENTS = {"mysql": (f"{lib.PREFIX}-guide-client-mysql", "mysql:8.4.13"),
+           "mariadb": (f"{lib.PREFIX}-guide-client-mariadb", "mariadb:11.4.14")}
+CA_NAME = "audit-db-ca.crt"
 STOCK = f"{lib.PREFIX}-guide-stock-mariadb"
 DBA, DBA_PW = "dba", "r32g-dba-" + lib.secret_token(9)
 SERVERS = {"mysql": ("export-mysql", lib.MY, "utf8mb4_0900_bin"), "mariadb": ("export-mariadb", lib.MDB, "utf8mb4_nopad_bin")}
@@ -68,7 +73,7 @@ def blocks(sec, first_line):
 def guide_answers(sec):
     """The quoted answers of the section's answer table and of the owner paragraph."""
     rows = re.findall(r'^\| "(.+?)" \|', sec, re.M)
-    owner = re.search(r'Test connection\s+with the owner says "(.+?)"', sec, re.S)
+    owner = re.search(r'Test\s+connection\s+with\s+the\s+owner\s+says\s+"(.+?)"', sec, re.S)
     return rows, re.sub(r"\s+", " ", owner.group(1)) if owner else None
 
 
@@ -104,7 +109,7 @@ def users_sql(code, flavour, host, pw, database="audit"):
         if line.startswith("--") or not line.strip():
             continue
         keep.append(line)
-    if flavour == "mariadb":
+    if flavour == "mariadb" and alt:
         keep = alt + [l for l in keep if not l.startswith("CREATE USER")]
     sql = "\n".join(keep).replace("'203.0.113.10'", f"'{host}'").replace("'change-me'", f"'{pw}'")
     return sql.replace(" audit.", f" {database}.")
@@ -122,10 +127,28 @@ def jenkins_ip():
 
 
 def client_up():
-    subprocess.run(["docker", "rm", "-f", CLIENT], capture_output=True)
-    subprocess.run(["docker", "run", "-d", "--name", CLIENT, "--network", network(), "--entrypoint", "sleep",
-                    CLIENT_IMAGE, "infinity"], check=True, capture_output=True)
-    subprocess.run(["docker", "exec", "-u", "root", CLIENT, "mkdir", "-p", "/w"], check=True)
+    """Both clients, with the stack's CA as the guide's audit-db-ca.crt and a CA of nobody's as wrong-ca.crt in /w."""
+    ca = subprocess.run(["docker", "exec", lib.MY, "cat", "/var/export-certs/ca.crt"], capture_output=True, text=True,
+                        check=True).stdout
+    tmp = lib.OUT / "guide-ca"
+    tmp.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", str(tmp / "wrong.key"),
+                    "-out", str(tmp / "wrong-ca.crt"), "-days", "1", "-subj", "/CN=Not the stack CA"],
+                   check=True, capture_output=True)
+    wrong = (tmp / "wrong-ca.crt").read_text()
+    for name, image in CLIENTS.values():
+        subprocess.run(["docker", "rm", "-f", "-v", name], capture_output=True)
+        subprocess.run(["docker", "run", "-d", "--name", name, "--network", network(), "--entrypoint", "sleep",
+                        image, "infinity"], check=True, capture_output=True)
+        subprocess.run(["docker", "exec", "-u", "root", name, "bash", "-c", "mkdir -p /w && chmod 777 /w"], check=True)
+        put(name, CA_NAME, ca)
+        put(name, "wrong-ca.crt", wrong)
+    S["ca"] = ca
+
+
+def put(container, name, text):
+    subprocess.run(["docker", "exec", "-i", "-u", "root", container, "bash", "-c", f"cat > /w/{name}"], input=text,
+                   text=True, check=True)
 
 
 def sh(container, cmd, stdin=None, user=None, timeout=180):
@@ -134,15 +157,30 @@ def sh(container, cmd, stdin=None, user=None, timeout=180):
     return p.returncode, p.stdout, p.stderr.strip()
 
 
-def mysql_cmd(host, database=None, user=DBA, pw=DBA_PW, extra=""):
-    """The guide's command line: mysql --host=<host> --user=<admin> --password[=...] [database]"""
-    return f"mysql --host={host} --user={user} --password={pw} {extra}{database or ''}".strip()
+def quiet(err):
+    return "\n".join(l for l in err.splitlines() if "Using a password on the command line" not in l)
 
 
-def client_sql(host, sql, database=None, user=DBA, pw=DBA_PW, extra=""):
-    rc, out, err = sh(CLIENT, mysql_cmd(host, database, user, pw, extra), stdin=sql)
-    err = "\n".join(l for l in err.splitlines() if "Using a password on the command line" not in l)
-    return rc, out, err
+def as_run(line, host=None, user=DBA, pw=DBA_PW):
+    """A client line of the guide with its placeholders filled: the host, root -> dba, the password given."""
+    out = line.replace("--user=root", f"--user={user}").replace("--password ", f"--password={pw} ")
+    return out.replace("audit-db.example.com", host) if host else out
+
+
+def run_line(fl, line, host):
+    """Runs a client line (as_run'd by the caller or not) in flavour `fl`'s client, in /w."""
+    rc, out, err = sh(CLIENTS[fl][0], "cd /w && " + as_run(line, host))
+    return rc, out, quiet(err)
+
+
+def client_sql(fl, sql, database=None, user=DBA, pw=DBA_PW, host=None):
+    """SQL through flavour `fl`'s client with the guide's own options of that server's client line (its TLS checks):
+    the line up to the database name, then `database`."""
+    base = S["lines"][fl].split(" audit < ")[0]
+    host = host or SERVERS[fl][0]
+    rc, out, err = sh(CLIENTS[fl][0], "cd /w && " + as_run(base, host, user, pw) + (f" {database}" if database else ""),
+                      stdin=sql)
+    return rc, out, quiet(err)
 
 
 def root_sql(ct, sql, db=None):
@@ -174,14 +212,20 @@ def sec_G():
     langs = [(l, n) for l, _, n in bl]
     sql_db = [b for b in bl if b[0] == "sql" and "CREATE DATABASE" in b[1]]
     bash = [b for b in bl if b[0] == "bash"]
-    users = [b for b in bl if b[0] == "sql" and "CREATE USER" in b[1]]
+    users = [b for b in bl if b[0] == "sql" and "CREATE USER 'bc_writer'" in b[1]]
+    owners = [b for b in bl if b[0] == "sql" and "CREATE USER 'bc_owner'" in b[1]]
     answers, owner_answer = guide_answers(sec)
-    owner_grant = re.search(r"\(`(GRANT ALL ON audit\.\* TO [^`]*)`\)", sec)
-    check("G1", "USER-GUIDE 'MySQL and MariaDB targets' has the CREATE DATABASE block, the bash block, the CREATE USER "
-                "+ GRANT block, the owner's GRANT and the answer table", len(sql_db) == len(bash) == len(users) == 1
-          and owner_grant and len(answers) >= 10 and owner_answer, blocks=langs, answers=len(answers),
-          owner_grant=owner_grant.group(1) if owner_grant else None, owner_answer=owner_answer)
-    S.update(sql_db=sql_db[0], bash=bash[0], users=users[0], answers=answers, owner_answer=owner_answer)
+    cmds = bash_commands(bash[0][1]) if bash else []
+    lines = {"mysql": [c for l, c in cmds if l == "MySQL" and c.startswith("mysql ")],
+             "mariadb": [c for l, c in cmds if l == "MariaDB" and c.startswith("mariadb ")]}
+    steps = re.findall(r"^(\d)\. ", sec[sec.find("Instead of running the script"):sec.find("**Create the writer")], re.M)
+    check("G1", "USER-GUIDE 'MySQL and MariaDB targets' has the CREATE DATABASE block, the bash block with one sed and "
+                "one client line per server, the writer's and the owner's CREATE USER blocks, the owner route's four "
+                "steps and the answer table", len(sql_db) == len(bash) == len(users) == len(owners) == 1
+          and all(len(v) == 1 for v in lines.values()) and steps == ["1", "2", "3", "4"] and len(answers) >= 10
+          and owner_answer, blocks=langs, answers=len(answers), lines=lines, owner_steps=steps, owner_answer=owner_answer)
+    S.update(sql_db=sql_db[0], bash=bash[0], users=users[0], owner=owners[0], answers=answers, owner_answer=owner_answer,
+             lines={k: v[0] for k, v in lines.items()}, cmds=cmds)
     ip = jenkins_ip()
     S["ip"] = ip
     client_up()
@@ -189,19 +233,24 @@ def sec_G():
         lib.my_ready(ct)
         root_sql(ct, f"DROP USER IF EXISTS '{DBA}'@'%'; CREATE USER '{DBA}'@'%' IDENTIFIED BY '{DBA_PW}';"
                      f" GRANT ALL ON *.* TO '{DBA}'@'%' WITH GRANT OPTION;")
+    mdb_client = CLIENTS["mariadb"][0]
     note("G", "arrangement: on each server the administrator account dba@'%' (ALL ON *.* WITH GRANT OPTION), standing "
-              "for the guide's root; the mysql client of MySQL 8.4 in a container on the stack network", jenkins_ip=ip,
-         mariadb_image_has_mysql=sh(lib.MDB, "command -v mysql || echo none")[1].strip(),
-         mariadb_image_has_mariadb=sh(lib.MDB, "command -v mariadb || echo none")[1].strip())
+              "for the guide's root; each server's client in a container on the stack network", jenkins_ip=ip,
+         mariadb_image_has_mysql=sh(mdb_client, "command -v mysql || echo none")[1].strip(),
+         mysql_client=sh(CLIENTS["mysql"][0], "mysql --version")[1].strip(),
+         mariadb_client=sh(mdb_client, "mariadb --version")[1].strip())
+    rc, out, err = sh(mdb_client, "mariadb --help --verbose 2>/dev/null | grep -E '^ *--ssl-verify-server-cert|^ssl-verify-server-cert'")
+    check("G5", "[guide's MariaDB client line] the MariaDB 11.4 client knows --ssl-verify-server-cert (its --help lists the "
+                "option and its default)", rc == 0 and "ssl-verify-server-cert" in out, help=out.strip().splitlines())
 
     # G2: the guide's claims, before any bc_* table exists
     for fl, (host, ct, _) in SERVERS.items():
-        rc, out, err = client_sql(host, "CREATE DATABASE g_probe; CREATE USER 'g_probe'@'%' IDENTIFIED BY 'g-probe-pw1';"
+        rc, out, err = client_sql(fl, "CREATE DATABASE g_probe; CREATE USER 'g_probe'@'%' IDENTIFIED BY 'g-probe-pw1';"
                                         " SELECT plugin FROM mysql.user WHERE user = 'g_probe';")
         plugin = out.split("\n")[1] if rc == 0 else None
-        rc2, _, err2 = client_sql(host, "GRANT SELECT, INSERT ON g_probe.bc_event TO 'g_probe'@'%';")
-        rc3, _, err3 = client_sql(host, "GRANT SELECT, INSERT ON g_probe.* TO 'g_probe'@'%';")
-        client_sql(host, "DROP USER 'g_probe'@'%'; DROP DATABASE g_probe;")
+        rc2, _, err2 = client_sql(fl, "GRANT SELECT, INSERT ON g_probe.bc_event TO 'g_probe'@'%';")
+        rc3, _, err3 = client_sql(fl, "GRANT SELECT, INSERT ON g_probe.* TO 'g_probe'@'%';")
+        client_sql(fl, "DROP USER 'g_probe'@'%'; DROP DATABASE g_probe;")
         want = "caching_sha2_password" if fl == "mysql" else "mysql_native_password"
         check("G2", f"[guide 'a grant on a table needs the table'; '{want}, the default method'] {fl}: CREATE USER ... "
                     f"IDENTIFIED BY gives {want}; GRANT SELECT, INSERT on a table that does not exist is refused, on the "
@@ -210,17 +259,16 @@ def sec_G():
 
     # G3: CREATE DATABASE as written
     for fl, (host, ct, _) in SERVERS.items():
-        rc, out, err = client_sql(host, S["sql_db"][1])
-        check("G3", f"[guide line {S['sql_db'][2]}] {fl}: '{S['sql_db'][1].strip()}' with the mysql client: no error, "
+        rc, out, err = client_sql(fl, S["sql_db"][1])
+        check("G3", f"[guide line {S['sql_db'][2]}] {fl}: '{S['sql_db'][1].strip()}' with the server's client: no error, "
                     "the database exists and is empty", rc == 0 and lib.my_tables(ct, "audit") == []
               and lib.my_one(ct, "SELECT count(*) AS n FROM information_schema.schemata WHERE schema_name = 'audit'") == "1",
               rc=rc, err=err)
 
     # G4: the bash block: unzip on the controller, the guide's sed (GNU sed in the controller, BSD/host sed here)
-    cmds = bash_commands(S["bash"][1])
+    cmds = S["cmds"]
     unzip = [c for l, c in cmds if c.startswith("unzip ")]
     seds = {l: c for l, c in cmds if c.startswith("sed ")}
-    mysql_line = [c for l, c in cmds if c.startswith("mysql ")]
     rc, out, err = sh(lib.CONTAINER, "rm -rf /tmp/r32g && mkdir -p /tmp/r32g && cd /tmp/r32g && " + unzip[0]
                       + " && wc -c < V1__tables.sql")
     shipped = (lib.ROOT / "src/main/resources/io/jenkins/plugins/batchcontrol/ops/sql/mysql/V1__tables.sql").read_text()
@@ -232,52 +280,73 @@ def sec_G():
     tmp = lib.OUT / "guide-sql"
     tmp.mkdir(parents=True, exist_ok=True)
     (tmp / "V1__tables.sql").write_text(extracted, encoding="utf-8")
+    files = {}
     for fl, (host, ct, coll) in SERVERS.items():
         label = "MySQL" if fl == "mysql" else "MariaDB"
         cmd = seds.get(label, "")
-        rc, _, err = sh(lib.CONTAINER, f"cd /tmp/r32g && {cmd} && cat V1__audit.sql")
-        gnu = sh(lib.CONTAINER, "cat /tmp/r32g/V1__audit.sql")[1]
+        m = re.search(r"> (\S+)$", cmd)
+        name = m.group(1) if m else "?"
+        rc, _, err = sh(lib.CONTAINER, f"cd /tmp/r32g && {cmd}")
+        gnu = sh(lib.CONTAINER, f"cat /tmp/r32g/{name}")[1]
         p = subprocess.run(["bash", "-c", cmd], cwd=tmp, capture_output=True, text=True)
-        bsd = (tmp / "V1__audit.sql").read_text(encoding="utf-8")
+        bsd = (tmp / name).read_text(encoding="utf-8") if (tmp / name).exists() else None
         check("G4", f"[guide] {label}: '{cmd}' with GNU sed (controller) and with {platform.system()} sed: the same file, "
-                    f"no ${{collation}} left, every table COLLATE={coll}",
+                    f"no ${{collation}} left, every table COLLATE={coll}, and the client line of {label} reads that file",
               rc == 0 and p.returncode == 0 and gnu == bsd and "${collation}" not in gnu
-              and gnu.count(f"COLLATE={coll}") == 13 and gnu.count("CREATE TABLE IF NOT EXISTS `") == 13, rc=(rc, p.returncode),
-              err=(err, p.stderr), same=gnu == bsd)
-        S[f"ddl_{fl}"] = gnu
-        subprocess.run(["docker", "exec", "-i", CLIENT, "bash", "-c", f"cat > /w/V1__audit_{fl}.sql"], input=gnu,
-                       text=True, check=True)
+              and gnu.count(f"COLLATE={coll}") == 13 and gnu.count("CREATE TABLE IF NOT EXISTS `") == 13
+              and S["lines"][fl].endswith(f"< {name}"), rc=(rc, p.returncode), err=(err, p.stderr), same=gnu == bsd,
+              file=name)
+        files[fl] = (name, gnu)
+    for fl in SERVERS:  # both files in both clients (the MariaDB file on MySQL below)
+        for name, text in files.values():
+            put(CLIENTS[fl][0], name, text)
+    S["files"] = files
 
-    # the whole bash block pasted at once runs both sed lines: the second one's file wins; what MySQL does with it
-    rc, pasted, _ = sh(lib.CONTAINER, "cd /tmp/r32g && " + " && ".join(seds.values()) + " && cat V1__audit.sql")
-    subprocess.run(["docker", "exec", "-i", CLIENT, "bash", "-c", "cat > /w/V1__pasted.sql"], input=pasted, text=True,
-                   check=True)
-    client_sql("export-mysql", "CREATE DATABASE g_paste;")
-    rc_p, _, err_p = sh(CLIENT, mysql_cmd("export-mysql", "g_paste") + " < /w/V1__pasted.sql")
-    note("G4", "the bash block pasted whole (both sed lines) leaves the MariaDB file; run on MySQL 8.4 into an empty "
-               "database", rc=rc_p, err=err_p.splitlines()[-1:] if err_p else "", tables=lib.my_tables(lib.MY, "g_paste"))
-    client_sql("export-mysql", "DROP DATABASE g_paste;")
+    # the guide: "The MariaDB file on a MySQL server fails with ERROR 1273 (HY000) ... Unknown collation:
+    # 'utf8mb4_nopad_bin', and creates nothing."
+    client_sql("mysql", "CREATE DATABASE g_paste;")
+    line = as_run(S["lines"]["mysql"], "export-mysql").replace(" audit < " + files["mysql"][0],
+                                                              " g_paste < " + files["mariadb"][0])
+    rc, _, err = run_line("mysql", line, "export-mysql")
+    tabs = lib.my_tables(lib.MY, "g_paste")
+    client_sql("mysql", "DROP DATABASE g_paste;")
+    check("G4", "[guide 'The MariaDB file on a MySQL server fails with ERROR 1273 (HY000) ... Unknown collation: "
+                "'utf8mb4_nopad_bin', and creates nothing'] the MySQL client line with the MariaDB file, into an empty "
+                "database", rc != 0 and re.search(r"ERROR 1273 \(HY000\) at line \d+: Unknown collation: 'utf8mb4_nopad_bin'",
+                                                  err) and tabs == [], rc=rc, err=err, tables=tabs)
 
-    # G5 / G6: the mysql line as written (host, user and password substituted), then run again
+    # G5: the client lines. First what their TLS options refuse (nothing may be created), then as written.
+    alias = {"mysql": "export-mysql-alias",  # a network alias of export-mysql that its certificate does not name
+             "mariadb": subprocess.run(["docker", "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
+                                        lib.MDB], capture_output=True, text=True).stdout.strip()}  # its address: not named
     for fl, (host, ct, coll) in SERVERS.items():
-        line = mysql_line[0]
-        run_line = (line.replace("audit-db.example.com", host).replace("--user=root", f"--user={DBA}")
-                    .replace("--password ", f"--password={DBA_PW} ").replace("< V1__audit.sql", f"< /w/V1__audit_{fl}.sql"))
-        rc, out, err = sh(CLIENT, run_line)
-        err = "\n".join(l for l in err.splitlines() if "Using a password on the command line" not in l)
+        line = S["lines"][fl]
+        rc_w, _, err_w = run_line(fl, line.replace(CA_NAME, "wrong-ca.crt"), host)
+        rc_h, _, err_h = run_line(fl, line, alias[fl])
+        plain = re.sub(r" --ssl\S+", "", line)
+        tabs = lib.my_tables(ct, "audit")
+        check("G5", f"[guide 'Both client lines check the server's certificate and host name before the password is "
+                    f"sent'] {fl}: the client line as written but with a CA that did not issue the server's certificate "
+                    f"fails; with the right CA but the host {alias[fl]} (not in the certificate) fails; neither creates "
+                    "a table", rc_w != 0 and rc_h != 0 and tabs == [], wrong_ca=(rc_w, err_w), wrong_host=(rc_h, err_h),
+              tables=tabs)
+        S.setdefault("plain", {})[fl] = plain
+    for fl, (host, ct, coll) in SERVERS.items():
+        line = S["lines"][fl]
+        rc, out, err = run_line(fl, line, host)
         snap = snapshot(ct, "audit")
         # JSON columns: MariaDB's JSON is LONGTEXT in utf8mb4_bin (its own alias), MySQL's has no collation
         json_coll = sorted({c[3] for cols in snap["columns"].values() for c in cols if c[0] in lib.MY_JSON_COLS})
         bad_coll = {t: [c for c in cols if c[3] not in (None, coll) and c[0] not in lib.MY_JSON_COLS]
                     for t, cols in snap["columns"].items()}
         bad_coll = {t: v for t, v in bad_coll.items() if v}
-        check("G5", f"[guide line {S['bash'][2]}] {fl}: '{line}' (host {host}, admin dba): exit 0, the 13 tables, "
-                    f"bc_schema_version 1, every text column {coll} (the JSON columns aside)",
+        check("G5", f"[guide line {S['bash'][2]}] {fl}: '{line}' (host {host}, admin dba, {CA_NAME} = the stack's CA): "
+                    f"exit 0, the 13 tables, bc_schema_version 1, every text column {coll} (the JSON columns aside)",
               rc == 0 and sorted(t["t"] for t in snap["tables"]) == sorted(lib.TABLES)
               and snap["version"] == [{"version": "1"}] and not bad_coll, rc=rc, err=err, tables=len(snap["tables"]),
               version=snap["version"], other_collations=bad_coll, json_collations=json_coll)
         time.sleep(1.1)  # a changed create_time would differ by at least a second
-        rc2, _, err2 = sh(CLIENT, run_line)
+        rc2, _, err2 = run_line(fl, line, host)
         snap2 = snapshot(ct, "audit")
         check("G6", f"[guide 'Run again after it completed, it stops at that last statement with a duplicate-key error, "
                     f"which changes nothing'] {fl}: the second run exits non-zero with ERROR 1062 at the INSERT of the "
@@ -289,7 +358,7 @@ def sec_G():
     # G7: CREATE USER and the 13 GRANTs as written, per flavour
     for fl, (host, ct, _) in SERVERS.items():
         sql = users_sql(S["users"][1], fl, S["ip"], my_pw(f"{fl}_writer"))
-        rc, out, err = client_sql(host, sql)
+        rc, out, err = client_sql(fl, sql)
         u = lib.my_rows(ct, f"SELECT plugin, ssl_type FROM mysql.user WHERE user = 'bc_writer' AND host = '{S['ip']}'")
         grants = lib.my_rows(ct, f"SHOW GRANTS FOR 'bc_writer'@'{S['ip']}'")
         glines = sorted(list(g.values())[0] for g in grants)
@@ -336,12 +405,17 @@ def sec_G():
     finally:
         subprocess.run(["docker", "rm", "-f", "-v", STOCK], capture_output=True)
 
-    # owner route arrangement: the owner with the guide's GRANT (database audit_owner)
+    # owner route: the database (as the guide's CREATE DATABASE) and the guide's owner block, database audit_owner
     for fl, (host, ct, _) in SERVERS.items():
-        g = owner_grant.group(1).replace("audit.*", "audit_owner.*").replace("...", f"'bc_owner'@'{S['ip']}'")
-        rc, _, err = client_sql(host, f"CREATE DATABASE audit_owner; CREATE USER 'bc_owner'@'{S['ip']}' IDENTIFIED BY "
-                                      f"'{my_pw(fl + '_owner')}' REQUIRE SSL; {g};")
-        assert rc == 0, err
+        sql = users_sql(S["owner"][1], "mysql", S["ip"], my_pw(f"{fl}_owner"), database="audit_owner")  # no variant
+        rc, _, err = client_sql(fl, S["sql_db"][1].replace("audit", "audit_owner") + "\n" + sql)
+        u = lib.my_rows(ct, f"SELECT plugin, ssl_type FROM mysql.user WHERE user = 'bc_owner' AND host = '{S['ip']}'")
+        g = sorted(list(x.values())[0] for x in lib.my_rows(ct, f"SHOW GRANTS FOR 'bc_owner'@'{S['ip']}'"))
+        check("G8", f"[guide line {S['owner'][2]}] {fl}: the owner block as written (CREATE USER ... REQUIRE SSL; GRANT "
+                    "ALL ON audit.*) runs without error; the owner has all rights on the database",
+              rc == 0 and len(u) == 1 and u[0]["ssl_type"] == "ANY"
+              and any(x.startswith("GRANT ALL PRIVILEGES ON `audit_owner`.*") for x in g), rc=rc, err=err, account=u,
+              grants=g)
     creds = {}
     for fl in SERVERS:
         for who in ("writer", "owner"):
@@ -443,8 +517,9 @@ def sec_browser():
     # the owner route: the writer's grants on the tables the owner made, then the credential switched and saved again
     for fl, (host, ct, _) in SERVERS.items():
         sql = "\n".join(l for l in users_sql(S["users"][1], fl, S["ip"], "unused").splitlines() if l.startswith("GRANT"))
-        rc, _, err = client_sql(host, sql.replace(" audit.", " audit_owner."))
-        check("G8", f"{fl}: the guide's 13 GRANT lines on audit_owner (tables made by the plugin): no error", rc == 0, err=err)
+        rc, _, err = client_sql(fl, sql.replace(" audit.", " audit_owner."))
+        check("G8", f"[guide owner step 2] {fl}: the writer's 13 GRANT lines on audit_owner, now that the plugin has made "
+                    "the tables: no error (the writer account exists from G7)", rc == 0, err=err)
     for name, key in (("my-owner", "mysql"), ("mdb-owner", "mariadb")):
         blk = lib.chunk_of(p, name)
         lib.pick(blk, "credentialsId", S["creds"][(key, "writer")])
@@ -463,10 +538,18 @@ def sec_browser():
     s.done()
     S["marks"] = marks
     S["since2"] = since2
-    check("G8", "[guide owner route] after the second save the owner targets use the writer's credential and say "
+    check("G8", "[guide owner step 3] after the second save the owner targets use the writer's credential and say "
                 "'Delivering. ... Nothing unsent.'; so do the others",
           creds_now == {"my-owner": S["creds"][("mysql", "writer")], "mdb-owner": S["creds"][("mariadb", "writer")]}
           and all(k == "DELIVERING" and "Nothing unsent." in t for k, t in boxes.values()), boxes=boxes, creds=creds_now)
+    # owner step 4: the owner's credential out of Jenkins, the account dropped
+    for fl in SERVERS:
+        lib.remove_credentials(S["creds"][(fl, "owner")])
+    left = gv("""import com.cloudbees.plugins.credentials.*
+return SystemCredentialsProvider.getInstance().getCredentials().findAll { it.id.endsWith('-owner') && it.id.startsWith('r32g-') }*.id""")
+    drops = {fl: client_sql(fl, f"DROP USER 'bc_owner'@'{S['ip']}';")[0] for fl in SERVERS}
+    check("G8", "[guide owner step 4] the owner's credentials removed from Jenkins and the owner accounts dropped",
+          left == "[]" and drops == {"mysql": 0, "mariadb": 0}, credentials_left=left, drop_rc=drops)
 
     # G9: one approved run
     lib.delete(PAY)
@@ -493,6 +576,13 @@ def sec_browser():
                 "(script route and owner route, MySQL and MariaDB)",
           form and end.get("status") == "EXECUTED" and res == "SUCCESS" and all(v == want for v in rows.values()),
           request=rid, builds=builds, rows=rows)
+    counts = {fl: (lib.my_one(ct, "SELECT count(*) AS n FROM audit.bc_event"),
+                   lib.my_one(ct, "SELECT count(*) AS n FROM audit_owner.bc_event"),
+                   lib.my_one(ct, "SELECT count(*) AS n FROM (SELECT event_id FROM audit.bc_event UNION "
+                                  "SELECT event_id FROM audit_owner.bc_event) u")) for fl, (_, ct, _) in SERVERS.items()}
+    check("G9", "[guide owner step 3 'The target keeps its position'] the owner-route database holds exactly the events "
+                "of the script-route one (same count, same event ids): nothing lost or sent twice across the switch",
+          all(a == b == u for a, b, u in counts.values()), counts=counts)
     logins = {fl: lib.my_logins(ct, "bc_writer", S["marks"][fl]) for fl, (_, ct, _) in SERVERS.items()}
     owner_logins = {fl: lib.my_logins(ct, "bc_owner", S["marks"][fl]) for fl, (_, ct, _) in SERVERS.items()}
     check("G9", "from the second save on (credential switched) only bc_writer logs in to either server (the general "
@@ -501,23 +591,29 @@ def sec_browser():
           and not any(owner_logins.values()), writer={k: len(v) for k, v in logins.items()},
           owner={k: len(v) for k, v in owner_logins.items()})
 
-    # G10: logger org.mariadb.jdbc
+    # G10: logger org.mariadb.jdbc (a handler at ALL; the records at FINE and above are what a FINE recorder gets)
     recs = logger_read(remove=True)
     names = sorted({r[0] for r in recs})
-    text = "\n".join(r[2] for r in recs)
+    fine = [r for r in recs if r[1] in ("FINE", "CONFIG", "INFO", "WARNING", "SEVERE")]
+    finest = [r for r in recs if r[1] in ("FINER", "FINEST")]
     # the byte columns of the driver's packet dumps ("|000010| 69 61 44 ... | iaDB... |"), joined per record
-    dumps = ["".join(m.replace(" ", "") for m in re.findall(r"^\|[0-9a-f]{6}\| ([0-9A-F ]{49})\|", r[2], re.M)).lower()
-             for r in recs]
-    leaks = [k for k, v in S["secrets"] if v in text or any(v.encode().hex() in d for d in dumps)]
-    note("G10", "the driver's packet dumps (FINEST): how many, how many packets it hides ('com=<hidden>'), and whether "
-                "the run request's reason, sent in a record, is in them", dumps=sum(1 for d in dumps if d),
-         hidden=text.count("com=<hidden>"), reason_in_dumps=any("r32 guide run".encode().hex() in d for d in dumps))
-    note("G10", "records of logger org.mariadb.jdbc at level ALL during the run (first 12)", count=len(recs),
-         levels=sorted({r[1] for r in recs}), loggers=names[:20], sample=[r[2][:200] for r in recs[:12]])
-    check("G10", "[guide 'MariaDB Connector/J under org.mariadb.jdbc'] a handler on logger org.mariadb.jdbc receives the "
-                 "driver's records (loggers below org.mariadb.jdbc) while the targets connect; none holds a database "
-                 "password (as text or as hex)", recs and all(n.startswith("org.mariadb.jdbc") for n in names) and not leaks,
-          count=len(recs), leaks=leaks)
+    def dump(r):
+        return "".join(m.replace(" ", "") for m in re.findall(r"^\|[0-9a-f]{6}\| ([0-9A-F ]{49})\|", r[2], re.M)).lower()
+    reason = "r32 guide run"
+    def has(rs, v):
+        return any(v in r[2] or v.encode().hex() in dump(r) for r in rs)
+    leaks = [k for k, v in S["secrets"] if has(recs, v)]
+    note("G10", "records of logger org.mariadb.jdbc during the run", count=len(recs), fine=len(fine), finest=len(finest),
+         levels=sorted({r[1] for r in recs}), loggers=names[:20], fine_sample=[r[2][:160] for r in fine[:6]],
+         hidden=sum(r[2].count("com=<hidden>") for r in recs))
+    check("G10", "[guide 'add a log recorder for org.mariadb.jdbc at FINE'] the driver's loggers are below "
+                 "org.mariadb.jdbc; at FINE there are records (the statements) without packet dumps and without the run "
+                 "request's reason", fine and all(n.startswith("org.mariadb.jdbc") for n in names)
+          and not any(dump(r) for r in fine) and not has(fine, reason), fine=len(fine))
+    check("G10", "[guide 'Do not use FINEST or ALL ... the reason of a run request ends up in the log (the password does "
+                 "not)'] at FINEST the packet dumps hold the run request's reason; no record at any level holds a "
+                 "database password (as text or as hex)", has(finest, reason) and not leaks, finest=len(finest),
+          leaks=leaks)
 
 
 def cleanup():
@@ -531,7 +627,7 @@ def cleanup():
         except Exception:  # noqa
             pass
     lib.remove_credentials("r32g-")
-    subprocess.run(["docker", "rm", "-f", "-v", CLIENT, STOCK], capture_output=True)
+    subprocess.run(["docker", "rm", "-f", "-v", STOCK] + [n for n, _ in CLIENTS.values()], capture_output=True)
 
 
 if __name__ == "__main__":
