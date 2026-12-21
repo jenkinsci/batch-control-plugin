@@ -442,8 +442,10 @@ def compare(sec, label, schema, scope, timeout=150, cats=None):
     t0 = time.time()
     poll(all_in, timeout=timeout, interval=2, what=f"{label}: every line in {schema}")
     waited = round(time.time() - t0, 1)
-    lines2 = {l["id"]: l for l in stream_lines()}
+    # the rows first, the files second: a line appended in between (the stack's timer jobs) is then a line without its
+    # row yet, never a row without its line
     rows = db_events(schema)
+    lines2 = {l["id"]: l for l in stream_lines()}
     stream_rows = [r for r in rows if r["stream"]]
     # a month that retention has deleted from Jenkins keeps its rows in the database (design 10: deletes by retention
     # are not exported, section M), so only rows of months Jenkins still stores must be lines of its files
@@ -879,8 +881,8 @@ def my_compare(sec, label, ct, db, scope, timeout=150):
     t0 = time.time()
     poll(all_in, timeout=timeout, interval=2, what=f"{label}: every line in {db}")
     waited = round(time.time() - t0, 1)
-    files = {l["id"] for l in stream_lines()}
     rows = [r for r in my_events(ct, db) if r["stream"]]
+    files = {l["id"] for l in stream_lines()}  # after the rows, as compare() reads them
     stored = set(stream_sizes())
     foreign = [r["id"] for r in rows if r["id"] not in files and f"{r['stream']}/{r['month']}" in stored]
     pos = {}

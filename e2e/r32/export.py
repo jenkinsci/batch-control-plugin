@@ -4,7 +4,7 @@ docs/reports/e2e-24.md): record export against a real PostgreSQL 17 with TLS and
 against real MySQL 8.4 and MariaDB 11.4 servers with TLS (sections P..W, after U), and a short pass on MySQL 9.7 and
 MariaDB 10.11 and 11.8.
 
-usage: python r32/export.py [ABCDFGHIJLNMKEUPQRTVXW]   rows: r32/out/export.jsonl, shots: screenshots/run-32/R32-*.png
+usage: python r32/export.py [ABCDFGHIJLNMKEUPQRYTVXW]   rows: r32/out/export.jsonl, shots: screenshots/run-32/R32-*.png
 (BC_R32_DOC_IMAGES=1 also writes docs/images/record-export-*.png; BC_R32_SECTIONS=<letters> stands for the argument
 when there is none, for ci/run.sh). Needs the stack of compose.export.yml.
 
@@ -97,6 +97,10 @@ Q  an approval flow, a rejection and a configuration change: on both servers the
 R  docker stop of MySQL: a save, a run request and an approval; the block says Not delivered with a fixed failure text;
    docker start, Retry now in the browser: caught up (the full caching_sha2_password authentication with verify-full),
    every record exactly once, still the same rows as pg-cmp.
+Y  (after e2e-24 'Not covered') with my84, mdb114 and pg-cmp: docker stop of MariaDB (mdb114 Not delivered, the others
+   deliver a request decided meanwhile; docker start, Retry now: caught up); a SIGKILL of Jenkins under a burst of run
+   requests (every accepted request in both databases); Resend from M-1 on both (every M-1 and M line offered again,
+   seen in the general log, answered as already there: no row rewritten or added). Each time the same rows as pg-cmp.
 T  (T-14-127, T-14-128, after e2e-24 F-10 and fbb5e46d) MySQL 8.4 with its default authentication_policy '*,,':
    caching_sha2_password with require in the browser (the TLS mode field's warning that MySQL needs verify-full;
    Test connection refused naming caching_sha2_password and why); saved, it and the targets of caching_sha2_password
@@ -2378,6 +2382,146 @@ def sec_R():
           rows={t: v["pg"] for t, v in diff.items()}, differences=bad)
 
 
+# ---------------------------------------------------------------- Y: MariaDB outage, SIGKILL and Resend with MySQL targets
+MY_TARGETS = ["my84", "mdb114", "pg-cmp"]
+
+
+def my_written(ct, db):
+    return {r["id"]: r["w"] for r in lib.my_rows(ct, f"SELECT event_id AS id, written_at AS w FROM `{db}`.bc_event")}
+
+
+def my_inserts(ct, after_line):
+    """The general log's statements after line `after_line` that insert into bc_event (the writer's client-side
+    prepared statements are logged as Query lines with their values)."""
+    return [l for l in lib.my_general_log(ct).splitlines()[after_line:] if "INSERT INTO `bc_event`" in l]
+
+
+def sec_Y():
+    need_my()
+    all_caught_up(MY_TARGETS, timeout=180)
+    # 1. MariaDB stopped: the other targets go on, mdb114 catches up after it is back
+    rc, out = lib.docker("stop", "-t", "10", lib.MDB)
+    st0, rid, t_req = timed_request("r32 Y while MariaDB is down")
+    d = lib.decide(A1, "requests", rid, "approve", "r32 Y approve while MariaDB is down")
+    end = lib.L30.L29.wait_status(rid, ["EXECUTED"], timeout=120)
+    st = {}
+
+    def failing():
+        nonlocal st
+        st = lib.status("mdb114")
+        return st.get("kind") == "NOT_DELIVERED" and (st.get("failures") or 0) >= 2
+    lib.poll(failing, timeout=90, interval=1, what="mdb114 not delivered twice")
+    others = all_caught_up(["my84", "pg-cmp"], timeout=90)
+    my_rr = lib.my_one(lib.MY, f"SELECT status FROM bc_my84.bc_run_request WHERE id = '{rid}'")
+    check("Y", "[design 7, 11a] MariaDB stopped (docker stop): mdb114 is 'Not delivered' with a fixed failure text and "
+               "not stopped; a run request is filed, approved and run as usual, and my84 and pg-cmp deliver it meanwhile",
+          rc == 0 and MY_FIXED.match(st.get("lastFailure") or "") is not None and st.get("stopped") is False
+          and end.get("status") == "EXECUTED" and all(v[1] for v in others.values()) and my_rr == "EXECUTED",
+          mdb114=st, others=others, request=rid, request_s=t_req, decision=d, my84_row=my_rr, stop=out)
+    lib.docker("start", lib.MDB)
+    lib.my_ready(lib.MDB)
+    code = lib.retry_now("mdb114")
+    st2 = lib.caught_up("mdb114", 120)
+    mdb_rr = lib.my_one(lib.MDB, f"SELECT status FROM bc_mdb.bc_run_request WHERE id = '{rid}'")
+    check("Y", "[design 7] docker start, Retry now: mdb114 catches up and holds the request decided while it was down",
+          code in (302, 303) and st2.get("caughtUp") and mdb_rr == "EXECUTED", retry=code, status=st2, row=mdb_rr)
+    lib.my_compare("Y", "mdb114 after the MariaDB outage", lib.MDB, "bc_mdb", scope_all(S["mark_P"]))
+    diff, bad = same_rows_settled("bc_cmp", lib.MDB, "bc_mdb", ["mdb114", "pg-cmp"])
+    check("Y", "[design 7 'at least once', 11 rule 1] after the outage mdb114 holds exactly the rows of pg-cmp",
+          not bad, rows={t: v["pg"] for t, v in diff.items()}, differences=bad)
+
+    # 2. SIGKILL of Jenkins while run requests are filed and the MySQL / MariaDB targets deliver them
+    made = []
+    stop = threading.Event()
+
+    def burst():
+        i = 0
+        while not stop.is_set() and i < 60:
+            try:
+                s_, r_, _ = timed_request(f"r32 Y burst {i}")
+                made.append((s_, r_))
+            except Exception as e:  # noqa: the controller is being killed under the burst
+                made.append(("error", repr(e)[:80]))
+                time.sleep(0.2)
+            i += 1
+    th = threading.Thread(target=burst)
+    th.start()
+    lib.poll(lambda: len([m for m in made if m[1]]) >= 12, timeout=60, interval=0.2, what="burst under way")
+    in_my = lib.my_one(lib.MY, "SELECT count(*) FROM bc_my84.bc_run_request WHERE reason LIKE 'r32 Y burst%'")
+    rc, out = stop_start(kill=True)
+    stop.set()
+    th.join(timeout=60)
+    accepted = [r_ for s_, r_ in made if s_ in (200, 302) and r_]
+    lib.docker("start", lib.CONTAINER)
+    waited = lib.ready()
+    check("Y", "precondition: Jenkins was killed (SIGKILL) while run requests were being filed and exported to MySQL "
+               "and MariaDB, and started again", rc == 0 and waited is not None and len(accepted) >= 12,
+          kill=out, ready_s=waited, accepted=len(accepted), in_my84_at_kill=in_my)
+    ups = all_caught_up(MY_TARGETS, timeout=240)
+    check("Y", "[SPEC 14 D-89 #1] my84, mdb114 and pg-cmp are caught up after the restart", all(v[1] for v in ups.values()),
+          targets=ups)
+    for label, ct, db in (("my84", lib.MY, "bc_my84"), ("mdb114", lib.MDB, "bc_mdb")):
+        lib.my_compare("Y", f"{label} after SIGKILL", ct, db, scope_all(S["mark_P"]), timeout=180)
+        rows = {r["id"] for r in lib.my_rows(ct, f"SELECT id FROM `{db}`.bc_run_request")}
+        lost = [r_ for r_ in accepted if r_ not in rows]
+        diff, bad = same_rows_settled("bc_cmp", ct, db, [label, "pg-cmp"])
+        check("Y", f"[SPEC 14 D-89 #1, design 11 rule 1] {label} after SIGKILL: every run request Jenkins accepted "
+                   "before the kill is in bc_run_request, and every table holds exactly the rows of pg-cmp",
+              not lost and not bad, accepted=len(accepted), lost=lost[:5], differences=bad)
+
+    # 3. Resend from M-1: every history row is offered again, which MySQL answers with 1062 (already there)
+    mo = S["mo"]
+    mark = stream_mark()
+    before = {lbl: (my_written(ct, db), lib.my_log_mark(ct)) for lbl, ct, db in
+              (("my84", lib.MY, "bc_my84"), ("mdb114", lib.MDB, "bc_mdb"))}
+    since = lib.now_ms()
+    # pg-cmp is resent too: a resend also sends a snapshot of every entity changed since its last one (design 9), so
+    # the comparison target needs the same pass
+    codes = {n: api("admin", lib.CONFIG + "exportResend", "POST", data={"target": n, "month": mo["m1"]}).status_code
+             for n in ("my84", "mdb114", "pg-cmp")}
+    for n in ("my84", "mdb114", "pg-cmp"):
+        lib.poll(lambda n=n: lib.status(n).get("kind") == "DELIVERING" and lib.status(n).get("caughtUp")
+                 and not lib.status(n).get("backfill"), timeout=180, interval=2, what=f"{n} resend done")
+    recs = sorted(r["detail"] for r in cfg_changes_since(since, "resend from"))
+    check("Y", "[design 9] Resend from M-1 on both MySQL / MariaDB targets and on pg-cmp (exportResend as the dialog "
+               "posts it): accepted, one CONFIG_CHANGE each",
+          all(c in (302, 303) for c in codes.values())
+          and recs == sorted(f"Record export target {n}: resend from {mo['m1']}" for n in ("my84", "mdb114", "pg-cmp")),
+          codes=codes, records=recs)
+    lines = {l["id"]: l for l in lib.stream_lines()}
+    mark_p = S["mark_P"]
+    resent = [i for i, l in lines.items() if l["stream"] in ("runs", "changes") and l["month"] >= mo["m1"]
+              and l["offset"] < mark.get(l["stream"], {}).get(l["month"], 0)]
+
+    def sent_before(line):
+        if line["stream"] != "entities":
+            return True  # Everything retained: every run and change line was in scope
+        if line["month"] in mark_p:
+            return line["offset"] >= mark_p[line["month"]]
+        return not mark_p or line["month"] > max(mark_p)
+    for lbl, ct, db in (("my84", lib.MY, "bc_my84"), ("mdb114", lib.MDB, "bc_mdb")):
+        w0, log0 = before[lbl]
+        w1 = my_written(ct, db)
+        lines = {l["id"]: l for l in lib.stream_lines()}  # after the rows: a timer job's run may have been appended
+        rewritten = [i for i in w0 if i not in w1 or w1[i] != w0[i]]
+        new = [i for i in w1 if i not in w0]
+        new_old = [i for i in new if i in lines and sent_before(lines[i])
+                   and lines[i]["offset"] < mark.get(lines[i]["stream"], {}).get(lines[i]["month"], 0)]
+        new_other = [i for i in new if i not in lines and not i.startswith("snapshot/")]
+        ins = my_inserts(ct, log0)
+        offered = [i for i in resent if any(i in l for l in ins)]
+        check("Y", f"[design 9, 11a] {lbl}: the resend offered the M-1 and M records again (the server's general log "
+                   "has an INSERT into bc_event for each), and no event row was rewritten or added twice: every row kept "
+                   "its written_at, no new row for a line sent before",
+              resent and len(offered) == len(resent) and not rewritten and not new_old and not new_other,
+              resent_lines=len(resent), offered=len(offered), inserts_logged=len(ins), rewritten=rewritten[:5],
+              new_rows=len(new), new_for_old_lines=new_old[:5], unexplained=new_other[:5])
+        lib.my_compare("Y", f"{lbl} after the resend", ct, db, scope_all(S["mark_P"]))
+        diff, bad = same_rows_settled("bc_cmp", ct, db, [lbl, "pg-cmp"])
+        check("Y", f"[design 11 rule 1] {lbl} after the resend: every table holds exactly the rows of pg-cmp", not bad,
+              differences=bad)
+
+
 def forward_start():
     """The loopback twin's way to MySQL: r32/Forward.java in the Jenkins container on 127.0.0.1:13306 -> export-mysql."""
     lib.docker("cp", str(lib.HERE / "Forward.java"), f"{lib.CONTAINER}:/tmp/Forward.java")
@@ -2792,7 +2936,7 @@ def needs_export(fn):
 TABLE = {"A": sec_A, **{k: needs_export(f) for k, f in {
     "B": sec_B, "C": sec_C, "D": sec_D, "F": sec_F, "G": sec_G, "H": sec_H, "I": sec_I, "J": sec_J, "L": sec_L,
     "N": sec_N, "M": sec_M, "K": sec_K, "E": sec_E, "U": sec_U,
-    "P": sec_P, "Q": sec_Q, "R": sec_R, "T": sec_T, "V": sec_V, "X": sec_X, "W": sec_W}.items()}}
+    "P": sec_P, "Q": sec_Q, "R": sec_R, "Y": sec_Y, "T": sec_T, "V": sec_V, "X": sec_X, "W": sec_W}.items()}}
 
 if __name__ == "__main__":
     # BC_R32_SECTIONS (letters) names the sections when the command line does not, so ci/run.sh can run a part of the
