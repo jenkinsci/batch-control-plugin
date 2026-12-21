@@ -16,6 +16,7 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -883,9 +884,19 @@ final class MysqlDialect extends SqlDialect {
      */
     static final class Grants {
 
-        /** {@code GRANT <privileges> ON <database>.<table> TO ...}; role grants ({@code GRANT `r` TO}) do not match. */
-        private static final Pattern GRANT = Pattern.compile("^GRANT\\s+(.+?)\\s+ON\\s+(?:TABLE\\s+)?(\\*|`(?:[^`]|``)*`)\\.(\\*|`(?:[^`]|``)*`)"
-                + "\\s+TO\\s", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+        /**
+         * {@code GRANT <privileges> ON <database>.<table> TO ...}; role grants ({@code GRANT `r` TO}) do not match.
+         * A back-quoted name is read up to 256 characters (MySQL's have at most 64, 128 with escapes or
+         * doubled back quotes), so a longer one cannot make the match recurse deep enough to overflow the stack.
+         */
+        private static final Pattern GRANT = Pattern.compile("^GRANT\\s+(.+?)\\s+ON\\s+(?:TABLE\\s+)?(\\*|`(?:[^`]|``){0,256}`)\\."
+                + "(\\*|`(?:[^`]|``){0,256}`)\\s+TO\\s", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+
+        /**
+         * The longest {@code SHOW GRANTS} line that is read; a longer one (no real grant line comes
+         * near it) is skipped as unreadable, so a line the server sends bounds the work of parsing it.
+         */
+        static final int MAX_LINE = 4096;
 
         private record Grant(List<String> privileges, @CheckForNull String database, @CheckForNull String table) {
         }
@@ -911,7 +922,7 @@ final class MysqlDialect extends SqlDialect {
 
         @CheckForNull
         static Grant parse(@CheckForNull String line) {
-            if (line == null) {
+            if (line == null || line.length() > MAX_LINE) {
                 return null;
             }
             Matcher m = GRANT.matcher(line.trim());
@@ -962,22 +973,61 @@ final class MysqlDialect extends SqlDialect {
             return false;
         }
 
-        /** Whether {@code name} matches a database pattern of a grant ({@code %}, {@code _}, {@code \} escapes). */
+        /** A {@code %} of a pattern, after {@link #tokens}. */
+        private static final int ANY_RUN = -1;
+
+        /** A {@code _} of a pattern, after {@link #tokens}. */
+        private static final int ANY_ONE = -2;
+
+        /**
+         * Whether {@code name} matches a database pattern of a grant, as MySQL's {@code LIKE} does:
+         * {@code %} is any run of characters, {@code _} any one character, and {@code \} makes the
+         * next character literal. No regex: the greedy match goes back only to the last {@code %},
+         * so it takes at most name length times pattern length steps, whatever the server sent.
+         */
         static boolean like(String name, String pattern) {
-            StringBuilder regex = new StringBuilder();
+            int[] p = tokens(pattern);
+            int i = 0; // in p
+            int n = 0; // in name
+            int run = -1; // the last % seen, or -1
+            int from = 0; // where in name that % now ends
+            while (n < name.length()) {
+                if (i < p.length && (p[i] == ANY_ONE || p[i] == name.charAt(n))) {
+                    i++;
+                    n++;
+                } else if (i < p.length && p[i] == ANY_RUN) {
+                    run = i++;
+                    from = n;
+                } else if (run >= 0) {
+                    i = run + 1;
+                    n = ++from;
+                } else {
+                    return false;
+                }
+            }
+            while (i < p.length && p[i] == ANY_RUN) {
+                i++;
+            }
+            return i == p.length;
+        }
+
+        /** The pattern as characters, {@link #ANY_RUN} and {@link #ANY_ONE}; an escaped character is a character. */
+        private static int[] tokens(String pattern) {
+            int[] out = new int[pattern.length()];
+            int k = 0;
             for (int i = 0; i < pattern.length(); i++) {
                 char ch = pattern.charAt(i);
                 if (ch == '\\' && i + 1 < pattern.length()) {
-                    regex.append(Pattern.quote(String.valueOf(pattern.charAt(++i))));
+                    out[k++] = pattern.charAt(++i);
                 } else if (ch == '%') {
-                    regex.append(".*");
+                    out[k++] = ANY_RUN;
                 } else if (ch == '_') {
-                    regex.append('.');
+                    out[k++] = ANY_ONE;
                 } else {
-                    regex.append(Pattern.quote(String.valueOf(ch)));
+                    out[k++] = ch;
                 }
             }
-            return Pattern.compile(regex.toString(), Pattern.DOTALL).matcher(name).matches();
+            return Arrays.copyOf(out, k);
         }
     }
 }
