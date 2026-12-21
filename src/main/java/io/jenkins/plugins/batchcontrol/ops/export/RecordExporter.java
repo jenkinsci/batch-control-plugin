@@ -970,6 +970,13 @@ public final class RecordExporter {
         }
     }
 
+    /**
+     * An entity a snapshot pass owes, by kind and key: the pass keeps these, and loads each entity
+     * only when its batch is built (security-42 S-42-08), so no list of every entity is held.
+     */
+    private record EntityRef(Class<?> type, String key) {
+    }
+
     /** An entry of a stream's buffer during the merge. */
     private record Item(Line line, String hash, @CheckForNull Map<String, Object> event, @CheckForNull Instant at) {
     }
@@ -989,7 +996,7 @@ public final class RecordExporter {
         private ExportCursor cursor;
         private Batch pending;
         private long generation;
-        private List<Object> snapshotQueue;
+        private List<EntityRef> snapshotQueue;
         private int snapshotIndex;
         private Instant snapshotReadAt;
         private BatchWriter writer;
@@ -1275,9 +1282,14 @@ public final class RecordExporter {
                             full = true;
                             break;
                         }
-                        Object entity = snapshotQueue.get(i);
+                        EntityRef ref = snapshotQueue.get(i);
                         Map<String, Object> e;
                         try {
+                            Object entity = store().loadEntity(ref.type(), ref.key());
+                            if (entity == null) {
+                                taken++; // deleted since the pass selected it: nothing left to send
+                                continue;
+                            }
                             e = snapshotEvent(t, entity, snapshotReadAt);
                         } catch (RuntimeException ex) {
                             taken++;
@@ -1392,37 +1404,46 @@ public final class RecordExporter {
             }
         }
 
-        /** The entities of a snapshot pass, in the categories the target selects. */
-        private List<Object> selectSnapshot(ExportCursor c, ExportTarget t) {
+        /**
+         * The entities of a snapshot pass, in the categories the target selects, by kind and key.
+         * The store hands over one entity at a time and only the references of the selected ones
+         * are kept (security-42 S-42-08). A stopped writer gives up the selection.
+         */
+        private List<EntityRef> selectSnapshot(ExportCursor c, ExportTarget t) {
             Instant now = BatchClock.now();
             Instant since = c.snapshotSince == null ? null
                     : c.snapshotSince.atDay(1).atStartOfDay(BatchClock.clock().getZone()).toInstant();
-            List<Object> out = new ArrayList<>();
-            for (Object e : store().listAllEntities()) {
-                ExportCategory category;
-                try {
-                    category = ExportCategory.valueOf(ExportingStore.categoryOf(e.getClass()));
-                } catch (IllegalArgumentException ex) {
-                    continue;
+            List<EntityRef> out = new ArrayList<>();
+            store().forEachEntity(e -> {
+                if (stopping) {
+                    throw new java.util.concurrent.CancellationException("The record export writer is stopping");
                 }
-                if (!t.selects(category)) {
-                    continue;
+                if (selectsForSnapshot(c, t, e, now, since)) {
+                    out.add(new EntityRef(e.getClass(), ExportingStore.keyOf(e)));
                 }
-                boolean open = ExportingStore.isOpen(e, now);
-                if (c.snapshotOpenOnly) {
-                    if (open) {
-                        out.add(e);
-                    }
-                } else if (since == null || open) {
-                    out.add(e);
-                } else {
-                    Instant last = ExportingStore.lastActivity(e);
-                    if (last != null && !last.isBefore(since)) {
-                        out.add(e);
-                    }
-                }
-            }
+            });
             return out;
+        }
+
+        private boolean selectsForSnapshot(ExportCursor c, ExportTarget t, Object e, Instant now, @CheckForNull Instant since) {
+            ExportCategory category;
+            try {
+                category = ExportCategory.valueOf(ExportingStore.categoryOf(e.getClass()));
+            } catch (IllegalArgumentException ex) {
+                return false;
+            }
+            if (!t.selects(category)) {
+                return false;
+            }
+            boolean open = ExportingStore.isOpen(e, now);
+            if (c.snapshotOpenOnly) {
+                return open;
+            }
+            if (since == null || open) {
+                return true;
+            }
+            Instant last = ExportingStore.lastActivity(e);
+            return last != null && !last.isBefore(since);
         }
 
         void resend(YearMonth month) {

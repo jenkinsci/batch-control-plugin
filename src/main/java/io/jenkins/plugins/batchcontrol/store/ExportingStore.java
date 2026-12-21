@@ -452,16 +452,19 @@ public final class ExportingStore implements Store {
         return e == null ? null : e.name();
     }
 
-    /** Every exported entity stored now: requests, grants, activation states and incidents. */
-    public List<Object> listAllEntities() {
-        List<Object> all = new ArrayList<>();
-        all.addAll(delegate.listRunRequests());
-        all.addAll(delegate.listGrantRequests());
-        all.addAll(delegate.listActivationRequests());
-        all.addAll(delegate.listGrants());
-        all.addAll(delegate.listActivationStates());
-        all.addAll(delegate.listAllIncidents());
-        return all;
+    /**
+     * Every exported entity stored now (requests, grants, activation states and incidents), read
+     * one at a time and handed to {@code consumer}: the snapshot pass keeps only what it selects
+     * (security-42 S-42-08), never a list of every entity.
+     */
+    public void forEachEntity(Consumer<Object> consumer) {
+        delegate.forEachEntity(consumer);
+    }
+
+    /** The stored entity of {@code type} with {@code key} (its id, or a job full name), or {@code null}. */
+    @CheckForNull
+    public Object loadEntity(Class<?> type, String key) {
+        return load(type, key);
     }
 
     // ------------------------------------------------------------------ rename scope
@@ -699,6 +702,20 @@ public final class ExportingStore implements Store {
                         "DELETE".equals(line.get("op"))));
             });
         }
+        // security-42 S-42-08: an entity retention has deleted since its last outbox line is not
+        // kept. An activation state is, even without its file: reconciliation sends its DELETE.
+        st.last.keySet().removeIf(this::deletedByRetention);
+    }
+
+    /** Whether {@code ref} names a request, grant or incident whose file is gone. */
+    private boolean deletedByRetention(String ref) {
+        int slash = ref.indexOf('/');
+        Class<?> type = slash < 0 ? null : ENTITY_TYPES.get(ref.substring(0, slash));
+        if (type == null || type == ActivationState.class) {
+            return false;
+        }
+        Path file = delegate.entityFile(type, ref.substring(slash + 1));
+        return file == null || !Files.exists(file);
     }
 
     /** One complete line of a JSONL file and the byte offset it starts at. */
@@ -951,7 +968,7 @@ public final class ExportingStore implements Store {
         State st = state();
         Hold hold = st.hold;
         if (hold == null) {
-            return delegate.deleteClosedEntitiesBefore(cutoff);
+            return delegate.deleteClosedEntitiesBefore(cutoff, ref -> false, ref -> forget(st, ref));
         }
         if (hold.holdsEveryClosedEntity()) {
             return new RetentionResult(0, 0, List.of(), 0);
@@ -959,7 +976,22 @@ public final class ExportingStore implements Store {
         return delegate.deleteClosedEntitiesBefore(cutoff, ref -> {
             Last l = lastLine(st, ref);
             return l != null && hold.holdsOutboxLine(l.month(), l.offset());
-        });
+        }, ref -> forget(st, ref));
+    }
+
+    /**
+     * Retention deleted the entity {@code ref} ({@code <entity>/<key>}): what the outbox last
+     * exported of it is no longer needed (security-42 S-42-08). Deletes by retention are not
+     * exported (design section 10), and an id is never used again.
+     */
+    private void forget(State st, String ref) {
+        outboxLock.lock();
+        try {
+            st.last.remove(ref);
+        } finally {
+            outboxLock.unlock();
+        }
+        st.unreconciled.remove(ref);
     }
 
     // ------------------------------------------------------------------ Store: never exported
@@ -1177,7 +1209,9 @@ public final class ExportingStore implements Store {
 
     @Override
     public boolean deleteMonth(YearMonth month) {
-        return delegate.deleteMonth(month);
+        State st = state();
+        String incident = ExportFields.entityName(Incident.class) + "/";
+        return delegate.deleteMonth(month, id -> forget(st, incident + id));
     }
 
 }
