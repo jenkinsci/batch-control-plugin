@@ -1414,29 +1414,60 @@ binary collation of the server, which tells upper from lower case and keeps
 trailing spaces: **`utf8mb4_0900_bin` on MySQL**, **`utf8mb4_nopad_bin` on
 MariaDB**.
 
+Take the script out of the plugin, then run **only the two lines for your
+server**: the `sed` line fills in its collation, and the client line runs the
+result. The MySQL client is `mysql`; the MariaDB 11 client is `mariadb` (the
+`mariadb:11.4` image, for example, has no `mysql` command). Both client lines
+check the server's certificate and host name before the password is sent;
+without these options the clients fall back to an unchecked connection (the
+MySQL client's default is `--ssl-mode=PREFERRED`). `audit-db-ca.crt` stands for
+the file of the authority that issued the server's certificate.
+
 ```bash
 # from the plugin installed on the controller
 unzip -p "$JENKINS_HOME/plugins/batch-control/WEB-INF/lib/batch-control.jar" \
   io/jenkins/plugins/batchcontrol/ops/sql/mysql/V1__tables.sql > V1__tables.sql
 
 # MySQL
-sed 's/\${collation}/utf8mb4_0900_bin/g' V1__tables.sql > V1__audit.sql
-# MariaDB
-sed 's/\${collation}/utf8mb4_nopad_bin/g' V1__tables.sql > V1__audit.sql
+sed 's/\${collation}/utf8mb4_0900_bin/g' V1__tables.sql > V1__mysql.sql
+mysql --host=audit-db.example.com --user=root --password \
+  --ssl-mode=VERIFY_IDENTITY --ssl-ca=audit-db-ca.crt audit < V1__mysql.sql
 
-mysql --host=audit-db.example.com --user=root --password audit < V1__audit.sql
+# MariaDB
+sed 's/\${collation}/utf8mb4_nopad_bin/g' V1__tables.sql > V1__mariadb.sql
+mariadb --host=audit-db.example.com --user=root --password \
+  --ssl-verify-server-cert --ssl-ca=audit-db-ca.crt audit < V1__mariadb.sql
 ```
+
+The MariaDB file on a MySQL server fails with `ERROR 1273 (HY000) ... Unknown
+collation: 'utf8mb4_nopad_bin'`, and creates nothing.
 
 The script creates the 13 tables and records version 1 in
 `bc_schema_version`. Run again after it completed, it stops at that last
 statement with a duplicate-key error, which changes nothing.
 
-Instead, an **owner** account with every right on the database
-(`GRANT ALL ON audit.* TO ...`) may let the plugin create the tables: save the
-target with the owner's credential once, and when its status shows
-"Delivering", change the target's credential to the writer's. Test connection
-with the owner says "Tables: none yet; this account may create them in
-database audit." Keep the owner's credential out of Jenkins afterwards.
+Instead of running the script, you may let the plugin create the tables
+through an **owner** account with every right on the database
+(`GRANT ALL ON audit.* TO ...`), in this order:
+
+```sql
+CREATE USER 'bc_owner'@'203.0.113.10' IDENTIFIED BY 'change-me' REQUIRE SSL;
+GRANT ALL ON audit.* TO 'bc_owner'@'203.0.113.10';
+```
+
+1. Store the owner's user name and password as a credential, add the target
+   with it ([step 2](#2-store-the-password-and-add-the-target)) and save. Test
+   connection with the owner says "Tables: none yet; this account may create
+   them in database audit." After the save, the plugin creates the 13 tables
+   and the status shows "Delivering".
+2. Create the writer and run its grants (the block below). They can only come
+   now: a grant on a table needs the table.
+3. Change the target's **Credentials** to the writer's, choose **Test
+   connection** (it should give the ready answer of [step
+   3](#3-test-the-connection-then-save)), and save. The target keeps its
+   position.
+4. Remove the owner's credential from Jenkins, and drop the owner account or
+   keep it for the database administrator only.
 
 **Create the writer and grant its rights**, after the tables exist (a grant
 on a table needs the table). `203.0.113.10` stands for the address of the
@@ -1934,7 +1965,12 @@ by itself after a restart. Each failed batch is logged at `WARNING` (logger
 `io.jenkins.plugins.batchcontrol.ops.export`) with the target and the failure,
 never a password, URL or secret, and so is each skipped record, with its
 stream, month and byte offset. The PostgreSQL driver logs under
-`org.postgresql`, MariaDB Connector/J under `org.mariadb.jdbc`.
+`org.postgresql`, MariaDB Connector/J under `org.mariadb.jdbc`. To look into a
+MySQL or MariaDB connection, add a log recorder for `org.mariadb.jdbc` at
+`FINE`. Do not use `FINEST` or `ALL` there: at that level the driver writes
+every packet it exchanges into the Jenkins log, so the content of the exported
+records, for example the reason of a run request, ends up in the log (the
+password does not). Remove the recorder when you are done.
 
 ### Record export in Configuration as Code
 
