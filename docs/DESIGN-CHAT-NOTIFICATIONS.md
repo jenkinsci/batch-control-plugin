@@ -349,13 +349,16 @@ webhook are unchanged.
   1. `header`, `plain_text`: `<symbol> <channel title>: <job or scope>` (the
      test message: `🧪 Test message from Batch Control`), capped at 150.
   2. `rich_text` with one `rich_text_section`, the people line. With a decider
-     or canceller it starts with `<actor label> ` (bold), `<actor>`, `  ·  `.
-     Then, always: `Requested by ` (bold), `<requester>`, `  ·  `,
+     or canceller it starts with `<actor label> ` (bold), `<actor>`, `\n`.
+     Then, always: `Requested by ` (bold), `<requester>`, `\n`,
      `Approvers ` (bold), `<approvers, joined with ", ">` (SPEC item 13 names
      the designated approvers in every message). A part whose value is missing
      is left out with its separator. Each label and each value is its own
      `text` element; the actor labels are the ones the other formats use
      (`Approved by`, `Rejected by`, `Cancelled by`, `By`).
+     Each pair is on its own line, so a narrow window or a phone wraps a long
+     value inside its own line and never between a label and its value (owner
+     decision, 2026-12-22, after comparing four layouts).
   3. `context` with the D-38a notices as `plain_text` elements, when there are any.
   4. With `includeReason` and a reason: `rich_text` with one
      `rich_text_quote`: `Reason: ` (bold), `<reason>`.

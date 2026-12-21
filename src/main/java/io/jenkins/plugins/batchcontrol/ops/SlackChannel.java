@@ -49,8 +49,8 @@ public class SlackChannel extends NotificationChannel {
     /** The button's {@code action_id}; an incoming webhook has no handler, so a click only opens the url. */
     static final String ACTION_ID = "batch-control-open";
 
-    /** Between the people line's pairs. */
-    static final String SEPARATOR = "  ·  ";
+    /** Between the people line's pairs: each pair on its own line, so a narrow window wraps inside a pair only. */
+    static final String SEPARATOR = "\n";
 
     /** Characters of the request id shown on the card. */
     static final int SHORT_ID = 8;

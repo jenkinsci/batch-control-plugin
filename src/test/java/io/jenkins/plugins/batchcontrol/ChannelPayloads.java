@@ -65,8 +65,8 @@ final class ChannelPayloads {
     static final String SLACK_VIEW = "View request";
     static final String SLACK_OPEN_BATCH_CONTROL = "Open Batch Control";
 
-    /** The people line's separator element: two spaces, U+00B7 MIDDLE DOT, two spaces. */
-    static final String SLACK_SEPARATOR = "  \u00B7  ";
+    /** The people line's separator element: a line break, so each pair is on its own line (design 7, 2026-12-22). */
+    static final String SLACK_SEPARATOR = "\n";
 
     /** The test message's title (header after the symbol, and its whole fallback). */
     static final String SLACK_TEST_TITLE = "Test message from Batch Control";
@@ -240,7 +240,7 @@ final class ChannelPayloads {
             assertTrue(isBold(people.get(k)), what + ": the label at " + k + " is bold: " + people);
             assertFalse(isBold(people.get(k + 1)), what + ": the value at " + (k + 1) + " is not bold: " + people);
             if (k + 2 < people.size()) {
-                assertEquals(SLACK_SEPARATOR, t.get(k + 2), what + ": the separator element is two spaces, a middle dot, two spaces");
+                assertEquals(SLACK_SEPARATOR, t.get(k + 2), what + ": the separator element is a line break");
             }
         }
         return t;

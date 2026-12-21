@@ -900,7 +900,7 @@ public class ChannelPayloadTest {
      * T-13-137: the people line (the first attachment block: a {@code rich_text} with one
      * {@code rich_text_section}) is {@code text} elements, the labels bold and the values not.
      * Without an actor (REQUEST_CREATED): {@code Requested by }, {@code Una Requester}, the
-     * separator {@code "  <U+00B7>  "}, {@code Approvers }, and Alma Approver and Abel Approver
+     * separator {@code "\n"} (each pair on its own line), {@code Approvers }, and Alma Approver and Abel Approver
      * joined with {@code ", "}. Twin, with an actor (APPROVED by a2): {@code Approved by },
      * {@code Abel Approver}, the separator, then the same five elements (SPEC 13 names the
      * designated approvers in every message).
