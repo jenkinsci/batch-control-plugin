@@ -19,7 +19,10 @@
   <p>
     Only a Jenkins administrator (Overall/Administer) can add, change, test, retry, resend or remove
     targets. Other users who may open this page see the list without its settings. Every saved
-    change to the list is recorded in the change history with the field names only. No password,
-    URL or secret is ever shown, logged or recorded: the settings hold credential ids.
+    change to the list is recorded in the change history: each target added, changed or removed, by
+    kind and name, with the start point of a new target and the names of the fields that changed in
+    a changed one, never their values. No host, database, credential id or other setting is
+    recorded. A resend is recorded too, with the target and the month. No password, URL or secret
+    is ever shown, logged or recorded: the settings hold credential ids.
   </p>
 </div>

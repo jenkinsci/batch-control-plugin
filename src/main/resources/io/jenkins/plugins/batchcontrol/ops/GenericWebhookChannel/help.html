@@ -18,6 +18,12 @@
     or 5xx is retried at most twice; other answers are not retried.
   </p>
   <p>
+    A URL whose host is a loopback address (<code>localhost</code>, <code>127.0.0.0/8</code>,
+    <code>::1</code>) is posted directly, never through the Jenkins proxy, so a document for a
+    receiver on the controller itself never leaves it. Any other host is reached through the Jenkins
+    proxy, if one is set, unless it is in the proxy's <b>No Proxy Host</b> list.
+  </p>
+  <p>
     Approving and rejecting happen in Jenkins; the document only links there.
   </p>
   <p>
