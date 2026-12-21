@@ -1384,11 +1384,18 @@ public final class RecordExporter {
                 if (writer != null) {
                     writer.close();
                 }
-                writer = t instanceof DatabaseExportTarget ? new DatabaseWriter((DatabaseExportTarget) t)
-                        : new WebhookWriter((WebhookExportTarget) t);
+                writer = newWriter(t);
                 writerFor = settings;
             }
             return writer;
+        }
+
+        /** The writer of {@code t}'s kind; a database kind writes through its dialect (design section 11a). */
+        private BatchWriter newWriter(ExportTarget t) {
+            if (t instanceof DatabaseExportTarget) {
+                return new DatabaseWriter(t.getName(), new PostgresDialect((DatabaseExportTarget) t));
+            }
+            return new WebhookWriter((WebhookExportTarget) t);
         }
 
         private synchronized void closeWriter() {

@@ -348,7 +348,7 @@ public class DatabaseExportTarget extends ExportTarget {
          * the writer uses (USAGE on the schema, SELECT on every {@code bc_*} table, INSERT on every
          * {@code bc_*} table except {@code bc_schema_version}, UPDATE on the current tables), and the
          * rights it should not have (DELETE or TRUNCATE on any table, UPDATE on {@code bc_event} or a
-         * history table). Writes nothing; never shows the password ({@link DatabaseWriter#test}).
+         * history table). Writes nothing; never shows the password ({@link PostgresDialect#test}).
          */
         @Restricted(NoExternalUse.class)
         @RequirePOST
@@ -370,9 +370,9 @@ public class DatabaseExportTarget extends ExportTarget {
                 return FormValidation.error(problem);
             }
             if (!isDriverAvailable()) {
-                return FormValidation.error("Not delivered: " + DatabaseWriter.NO_DRIVER + ".");
+                return FormValidation.error("Not delivered: " + PostgresDialect.NO_DRIVER + ".");
             }
-            return DatabaseWriter.test(probe.getHost(), probe.getPort(), probe.getDatabase(), probe.getSchema(),
+            return PostgresDialect.test(probe.getHost(), probe.getPort(), probe.getDatabase(), probe.getSchema(),
                     probe.getTlsMode(), probe.getCredentialsId());
         }
     }
