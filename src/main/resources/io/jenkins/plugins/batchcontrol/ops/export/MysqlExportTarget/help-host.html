@@ -6,8 +6,9 @@
   controller or load classes on it.
   <p>
     A connection without TLS (<b>disable</b>) is accepted only to a loopback address:
-    <code>localhost</code>, <code>127.0.0.0/8</code> or <code>::1</code>. A MySQL account that uses
-    <code>caching_sha2_password</code>, MySQL's default, can log in with <b>verify-full</b> or to a
-    loopback address only (see <b>TLS mode</b>).
+    <code>localhost</code>, <code>127.0.0.0/8</code> or <code>::1</code>. Every MySQL account needs
+    <b>verify-full</b> to a host that is not a loopback address; MariaDB accounts using
+    <code>mysql_native_password</code>, <code>ed25519</code> or <code>parsec</code> work in every
+    mode (see <b>TLS mode</b>).
   </p>
 </div>

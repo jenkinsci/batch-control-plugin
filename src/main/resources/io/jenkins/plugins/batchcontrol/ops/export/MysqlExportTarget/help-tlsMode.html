@@ -18,15 +18,17 @@
   </p>
   <p>
     The password is sent only inside TLS to a server whose identity was checked, or to a loopback
-    address. MySQL's default authentication method, <code>caching_sha2_password</code>, sends the
-    password itself (inside TLS) whenever the server asks for it, so the plugin allows that method
-    only with <b>verify-full</b> or to a loopback address. With <b>verify-ca</b> or <b>require</b> to
-    another host, an account that uses <code>caching_sha2_password</code> cannot log in, and
-    <b>Test connection</b> says so. Choose <b>verify-full</b>, or give the account a method that
-    never sends the password: <code>mysql_native_password</code> (MySQL 8.4 turns it off by default
-    and MySQL 9 no longer has it), or, on MariaDB, <code>ed25519</code> or <code>parsec</code>.
-    Other methods (the clear-text password, <code>sha256_password</code>, Kerberos, GSSAPI, PAM and
-    Windows logins) are never used.
+    address. The authentication method <code>caching_sha2_password</code> sends the password itself
+    (inside TLS) whenever the server asks for it, so the plugin allows that method only with
+    <b>verify-full</b> or to a loopback address. A MySQL server asks for
+    <code>caching_sha2_password</code> first, whatever method the account uses, so with
+    <b>verify-ca</b> or <b>require</b> to a host that is not a loopback address every login to a
+    MySQL server is refused: MySQL needs <b>verify-full</b>. MariaDB accounts using
+    <code>mysql_native_password</code>, <code>ed25519</code> or <code>parsec</code> work in every
+    mode. The field warns about <b>verify-ca</b> and <b>require</b> to such a host, and when a login
+    is refused, <b>Test connection</b> and the target's status say which method the server asked
+    for. Other methods (the clear-text password, <code>sha256_password</code>, Kerberos, GSSAPI, PAM
+    and Windows logins) are never used.
   </p>
   <p>
     The two <b>verify</b> modes check the server certificate against the Java trust store of the

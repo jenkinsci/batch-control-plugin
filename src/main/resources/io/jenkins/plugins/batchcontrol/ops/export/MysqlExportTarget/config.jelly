@@ -7,7 +7,8 @@
      The block starts with its status line (bc:exportTargetStatus). Host, port and database are the
      only parts of the connection: the plugin builds the JDBC URL itself, so there is no URL field
      and no driver property. The TLS modes come from the descriptor (doFillTlsModeItems), and
-     doCheckTlsMode says next to the field that "disable" is accepted only to a loopback address.
+     doCheckTlsMode says next to the field that "disable" is accepted only to a loopback address,
+     and warns that MySQL needs verify-full to any other host (design 11a "Passwords", e2e-24 F-10).
      Credentials (as D-88 UX-8): the credentials plugin's c:select, Username with password, with
      that plugin's "Add" menu; its fill is core's updateListBox (POST with the crumb) and its check
      is POST. The password never reaches the page.
