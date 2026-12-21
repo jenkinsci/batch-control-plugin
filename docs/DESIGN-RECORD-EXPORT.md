@@ -653,9 +653,19 @@ URL parameter override a property).
 password in clear text inside TLS when the server asks for its full
 authentication, and a server can always ask. So `restrictedAuth` is
 `mysql_native_password,client_ed25519,parsec` in every mode, plus
-`caching_sha2_password` only in `verify-full` and to a loopback address. With
-`verify-ca` or `require` to another host, a MySQL account using
-`caching_sha2_password` is refused, and Test connection says why. Kerberos,
+`caching_sha2_password` only in `verify-full` and to a loopback address. The
+driver checks this list against the method the server names in its greeting,
+before it learns the account's own method, and MySQL names
+`caching_sha2_password` there for every account under its default
+`authentication_policy` (e2e-24 F-10). So with `verify-ca` or `require` to a
+host that is not a loopback address a MySQL server refuses every login, and
+MySQL 9 has no other method to offer. For MySQL the mode to another host is
+therefore `verify-full`; the field check warns about the other two, and Test
+connection and the status say why a login was refused. MariaDB names
+`mysql_native_password` in its greeting, so MariaDB accounts using it,
+`ed25519` or `parsec` work in every mode. The list is not widened: in a mode
+that does not check the host name, `caching_sha2_password` would let a server
+in the middle ask for the password itself. Kerberos,
 GSSAPI, PAM and Windows logins are never offered.
 
 **SQL differences.** The dialect writes:
