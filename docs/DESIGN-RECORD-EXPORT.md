@@ -359,8 +359,8 @@ line names the months retention keeps and the targets that hold them.
 **Actions in a target's block** (all POST, `Overall/Administer`, crumb):
 
 - **Test connection** (database): connects with the values in the block, saved
-  or not, and reports the TLS mode, the table version and whether the role may
-  write. It writes nothing.
+  or not, and reports the TLS mode, the table version, the rights the role
+  lacks and the rights it should not have (section 11). It writes nothing.
 - **Send test batch** (webhook): signs and sends a batch with no events, with
   `X-Batch-Control-Event: export-test`. It shows only the HTTP status or a fixed
   failure kind, as D-88's test button does.
@@ -551,9 +551,12 @@ insert:
 Because of rule 3, writing the same events again, in any batch order and with
 duplicates, leaves the same rows.
 
-**Privileges.** The role Jenkins writes with needs `INSERT` on `bc_event` and
-the history tables, and `INSERT` and `UPDATE` on the current tables. It never
-needs `DELETE`. Creating or migrating tables needs more; USER-GUIDE recommends
+**Privileges.** The role Jenkins writes with needs `USAGE` on the schema,
+`INSERT` on `bc_event` and the history tables, `INSERT`, `UPDATE` and `SELECT`
+on the current tables (the newer-event comparison reads the stored row), and
+`SELECT` on `bc_schema_version`. It never needs `DELETE` or `TRUNCATE`, nor
+`UPDATE` on `bc_event` or the history tables; Test connection warns when the
+role has any of these (security-42 S-42-05). Creating or migrating tables needs more; USER-GUIDE recommends
 that a database administrator does that with a separate owner role, so the
 writing role keeps only these rights. A reviewer who doubts a current row reads
 the `bc_event` rows behind it.
