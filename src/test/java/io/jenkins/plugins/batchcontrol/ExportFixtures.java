@@ -294,41 +294,22 @@ final class ExportFixtures {
 
     /**
      * {@code RecordExporter.get().heldEntities()} of contract section 11: target name to the number
-     * of closed entities (incidents included) that retention is holding for it. Called by
-     * reflection only so that the rows of note 412 compile before core-dev adds the method; a
-     * missing method fails the row with the contract's name and never passes it. Replace with a
-     * direct call once the method exists.
+     * of closed entities (incidents included) that retention is holding for it (SG-D89-11). A
+     * direct call since the method exists (note 412 called it by reflection until then).
      */
-    @SuppressWarnings("unchecked")
     static Map<String, Integer> heldEntities() {
-        try {
-            Object held = RecordExporter.class.getMethod("heldEntities").invoke(RecordExporter.get());
-            assertNotNull(held, "contract section 11: heldEntities() is never null");
-            return (Map<String, Integer>) held;
-        } catch (NoSuchMethodException e) {
-            fail("contract section 11: RecordExporter#heldEntities() -> Map<String, Integer> must exist (SG-D89-11)");
-            return Collections.emptyMap();
-        } catch (ReflectiveOperationException e) {
-            throw new AssertionError("RecordExporter#heldEntities() failed", e);
-        }
+        Map<String, Integer> held = RecordExporter.get().heldEntities();
+        assertNotNull(held, "contract section 11: heldEntities() is never null");
+        return held;
     }
 
     /**
      * {@code ExportStatus#getSkippedLines()} of contract section 11: the stream and outbox lines
-     * above 1 MiB this target skipped since start (SPEC 4). Called by reflection only, as
+     * above 1 MiB this target skipped since start (SPEC 4, SG-D89-09). A direct call, as
      * {@link #heldEntities()}.
      */
     static long skippedLines(ExportStatus s) {
-        try {
-            Object skipped = ExportStatus.class.getMethod("getSkippedLines").invoke(s);
-            assertNotNull(skipped, "contract section 11: getSkippedLines() is a number");
-            return ((Number) skipped).longValue();
-        } catch (NoSuchMethodException e) {
-            fail("contract section 11: ExportStatus#getSkippedLines() -> long must exist (SG-D89-09)");
-            return -1;
-        } catch (ReflectiveOperationException e) {
-            throw new AssertionError("ExportStatus#getSkippedLines() failed", e);
-        }
+        return s.getSkippedLines();
     }
 
     /** Polls every 50 ms until {@code condition} holds or {@link #WAIT_MS} passes. */

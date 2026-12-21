@@ -408,6 +408,7 @@ public class ExportCompletenessTest {
             return null;
         });
         approve(earlier);
+        j.waitUntilNoActivity(); // the approval builds pre-batch; the teardown must not delete JENKINS_HOME under it (note 413)
 
         Map<String, Object> created = receiver.awaitAcknowledged(m, "guard: the creation made with the target",
                 transition("runRequest", later, "PENDING"));
