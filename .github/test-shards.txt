@@ -34,6 +34,7 @@
 #   authorization and links    27 classes  ~2,600 s  13.1 / 13.3 min
 #   permissions and plugins    40 classes  ~2,160 s  10.7 / 12.0 min
 #   audit history and storage  50 classes  ~2,740 s  12.7 / 14.1 min
+#   record export              16 classes  ~1,280 s   ~6 min (not measured, see below)
 #   build parameters           19 classes  ~1,800 s   9.8 / 10.6 min
 #   pages forms and config     19 classes  ~1,700 s  10.0 / 10.3 min
 # ItemIdentityBindingTest (~545 s, items and moves) and AuthorizationEntryGuardTest (~535 s,
@@ -47,6 +48,15 @@
 # among the slowest. Its classes had no CI or timed local run yet: the estimate is the mean
 # class time of the runs above (~80 s: ~25,500 s over the 317 classes in the table) times 13.
 # Replace it with measured times after the first Build run.
+# "record export" (D-89) is its own group rather than part of "audit history and storage",
+# whose records it exports and which is already among the slowest: its classes export to a
+# real PostgreSQL and over HTTP to a local webhook receiver, ExportRestartTest restarts
+# Jenkins and ExportWithoutPostgresqlApiTest starts a separate one. ExportDatabaseTest and
+# ExportSecretHygieneTest each start an embedded PostgreSQL once per class (zonky
+# embedded-postgres: server binaries from Maven, no Docker, so the Windows runner runs them
+# too). Its classes had no CI or timed local run yet: the estimate is, as for the channels
+# group, the mean class time of the runs above (~80 s) times 16. Replace it with measured
+# times after the first Build run.
 #
 # .github/scripts/test-shards.py check fails the workflow when a test class matches no
 # group or more than one group, when a group matches no class and when a pattern matches
@@ -160,6 +170,11 @@ SharingRetryTest UnreadableOpenRequestGapTest
 PathCodec*Test
 Retention*Test
 Store*Test
+
+[record export]
+# D-89: the record export to a PostgreSQL database and a webhook (ExportFixtures and
+# ExportDatabaseFixtures are helpers, not tests)
+Export*Test
 
 [build parameters]
 CredentialsParameterTest DialogTypedParameterTest ParameterValuePageTest RunParameterTest
