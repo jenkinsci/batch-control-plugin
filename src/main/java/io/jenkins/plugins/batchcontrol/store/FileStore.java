@@ -1075,6 +1075,21 @@ public final class FileStore implements Store {
         return loadXmlEntity(incidentDir(), id, Incident.class, Incident::getId, "incident");
     }
 
+    /**
+     * The ids of the incidents {@code month}'s index lists, without loading their files (D-89: the
+     * retention hold asks which incidents a month bucket holds, docs/DESIGN-RECORD-EXPORT.md
+     * section 10).
+     */
+    List<String> incidentIdsOf(YearMonth month) {
+        List<String> ids = new ArrayList<>();
+        for (String id : parseLines(incidentIndexDir(), month, json -> optString(json, "id"))) {
+            if (id != null) {
+                ids.add(id);
+            }
+        }
+        return ids;
+    }
+
     @Override
     public List<Incident> listIncidents(YearMonth month) {
         List<Incident> incidents = new ArrayList<>();
@@ -1344,12 +1359,12 @@ public final class FileStore implements Store {
                 if (fresh == null || !fresh.endedAt().isBefore(cutoff)) {
                     continue;
                 }
-                if (keep.test("grant/" + id)) {
-                    continue;
-                }
                 if (!grant.getChangedItems().isEmpty()) {
                     // D-58a (5): the "changed under a grant" state never lapses through retention;
                     // the grant file is kept until every item on it has been reviewed or deleted.
+                    continue;
+                }
+                if (keep.test("grant/" + id)) {
                     continue;
                 }
                 if (deleteFile(PathCodec.resolveId(grantDir(), id, ".xml"), "grant " + id)) {
@@ -2439,15 +2454,25 @@ public final class FileStore implements Store {
      * files are skipped, as by the listings.
      */
     void forEachEntity(Consumer<Object> consumer) {
-        eachEntity(runRequestDir(), RunRequest.class, "run request", consumer);
-        eachEntity(grantRequestDir(), GrantRequest.class, "grant request", consumer);
-        eachEntity(activationRequestDir(), ActivationRequest.class, "activation request", consumer);
-        eachEntity(grantDir(), Grant.class, "grant", consumer);
-        eachEntity(activationDir(), ActivationState.class, "activation state", consumer);
-        eachEntity(incidentDir(), Incident.class, "incident", consumer);
+        forEachEntity(null, consumer);
     }
 
-    private void eachEntity(Path dir, Class<?> type, String what, Consumer<Object> consumer) {
+    /**
+     * {@link #forEachEntity(Consumer)}, limited to the files last modified before {@code before}
+     * when it is not {@code null} (D-89: the transition map is set from the entity files, and the
+     * newer ones are left to the startup reconciliation, which reads the files modified at or
+     * after that time; docs/DESIGN-RECORD-EXPORT.md section 5).
+     */
+    void forEachEntity(@CheckForNull Instant before, Consumer<Object> consumer) {
+        eachEntity(runRequestDir(), RunRequest.class, "run request", before, consumer);
+        eachEntity(grantRequestDir(), GrantRequest.class, "grant request", before, consumer);
+        eachEntity(activationRequestDir(), ActivationRequest.class, "activation request", before, consumer);
+        eachEntity(grantDir(), Grant.class, "grant", before, consumer);
+        eachEntity(activationDir(), ActivationState.class, "activation state", before, consumer);
+        eachEntity(incidentDir(), Incident.class, "incident", before, consumer);
+    }
+
+    private void eachEntity(Path dir, Class<?> type, String what, @CheckForNull Instant before, Consumer<Object> consumer) {
         for (Path file : listXmlFiles(dir, what)) {
             Path fileName = file.getFileName();
             if (fileName == null || endsWithIgnoreCase(fileName.toString(), VALUES_SUFFIX)) {
@@ -2455,6 +2480,9 @@ public final class FileStore implements Store {
             }
             Object entity;
             try {
+                if (before != null && !Files.getLastModifiedTime(file).toInstant().isBefore(before)) {
+                    continue;
+                }
                 entity = readXml(file, type, what);
             } catch (NoSuchFileException e) {
                 continue; // deleted between listing and reading

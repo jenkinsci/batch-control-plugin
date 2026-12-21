@@ -20,6 +20,8 @@ import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.YearMonth;
@@ -30,6 +32,7 @@ import java.util.Collections;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -65,6 +68,12 @@ public final class RecordExporter {
 
     /** A webhook body stays below this size; a larger event has its diff cut (design section 6). */
     static final int MAX_BYTES = 1024 * 1024;
+
+    /** The longest stream or outbox line the writer reads (SPEC 4); a longer one is skipped. */
+    static final int MAX_LINE_BYTES = ExportingStore.MAX_LINE_BYTES;
+
+    /** The most bytes of one event: a webhook body holding it, with its envelope, stays within {@link #MAX_BYTES}. */
+    static final int MAX_EVENT_BYTES = MAX_BYTES - 4096;
 
     private static final RecordExporter INSTANCE = new RecordExporter();
 
@@ -362,7 +371,7 @@ public final class RecordExporter {
         for (ExportTarget t : configured()) {
             if (t.getName().equals(targetName)) {
                 return new ExportStatus(targetName, ExportStatus.Kind.NEW, null, null, 0, null, null, List.of(), null, 0, 0,
-                        null, false);
+                        null, false, 0);
             }
         }
         return null;
@@ -387,24 +396,94 @@ public final class RecordExporter {
         return new ArrayList<>(months);
     }
 
-    /** Month to the names of the targets that keep it from retention. */
+    /**
+     * Month to the names of the targets that keep it from retention, oldest first (design section
+     * 10). Only the months retention would delete now are named: those older than the retention
+     * period. The Manage Jenkins warning and the configuration page read this.
+     */
     public Map<YearMonth, List<String>> heldMonths() {
-        List<Worker> workers;
-        synchronized (monitor) {
-            workers = new ArrayList<>(session().workers.values());
+        return held(null);
+    }
+
+    /**
+     * {@link #heldMonths()} for a retention run, which also notes, per target, the incidents the
+     * held months keep for it ({@link #heldEntities()}).
+     */
+    public Map<YearMonth, List<String>> retentionHolds() {
+        Map<String, Integer> incidents = new TreeMap<>();
+        Map<YearMonth, List<String>> held = held(incidents);
+        heldIncidents = Collections.unmodifiableMap(incidents);
+        if (workers().isEmpty()) {
+            heldClosedEntities = Map.of(); // no hold asked the store this time
         }
+        return held;
+    }
+
+    private Map<YearMonth, List<String>> held(@CheckForNull Map<String, Integer> incidentsOut) {
         Map<YearMonth, List<String>> held = new TreeMap<>();
+        List<Worker> workers = workers();
+        if (workers.isEmpty() || Jenkins.getInstanceOrNull() == null) {
+            return held;
+        }
+        TreeSet<YearMonth> candidates = retentionCandidates();
+        if (candidates.isEmpty()) {
+            return held;
+        }
+        Map<YearMonth, List<ExportingStore.LastLine>> incidents = incidentLines(candidates);
         for (Worker w : workers) {
-            for (YearMonth m : w.heldMonths()) {
+            for (YearMonth m : w.heldMonths(candidates, incidents, incidentsOut)) {
                 held.computeIfAbsent(m, k -> new ArrayList<>()).add(w.name);
             }
         }
         return held;
     }
 
-    /** Whether some target keeps {@code month} from retention (design section 10). */
-    public boolean holdsMonth(YearMonth month) {
-        return heldMonths().containsKey(month);
+    private List<Worker> workers() {
+        synchronized (monitor) {
+            return new ArrayList<>(session().workers.values());
+        }
+    }
+
+    /** The stored months retention would delete now: those older than the retention period. */
+    private static TreeSet<YearMonth> retentionCandidates() {
+        YearMonth oldestKept = currentMonth().minusMonths(retentionMonths());
+        TreeSet<YearMonth> candidates = new TreeSet<>();
+        for (YearMonth m : store().listStoredMonths()) {
+            if (m.isBefore(oldestKept)) {
+                candidates.add(m);
+            }
+        }
+        return candidates;
+    }
+
+    /** The incidents of each month, as where each one's last outbox line starts (design section 10 "Incidents"). */
+    private static Map<YearMonth, List<ExportingStore.LastLine>> incidentLines(Set<YearMonth> months) {
+        Map<YearMonth, List<ExportingStore.LastLine>> out = new TreeMap<>();
+        for (YearMonth m : months) {
+            List<ExportingStore.LastLine> lines = store().incidentLinesOf(m);
+            if (!lines.isEmpty()) {
+                out.put(m, lines);
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Target name to the number of closed entities, incidents included, that the last retention run
+     * kept for it (design section 10, SG-D89-11), so Manage Jenkins names the target also when no
+     * month is held. A target that has caught up since is left out.
+     */
+    public Map<String, Integer> heldEntities() {
+        Map<String, Integer> closed = heldClosedEntities;
+        Map<String, Integer> incidents = heldIncidents;
+        Map<String, Integer> out = new TreeMap<>();
+        for (Worker w : workers()) {
+            int n = closed.getOrDefault(w.name, 0) + incidents.getOrDefault(w.name, 0);
+            if (n > 0 && w.holdsAnything()) {
+                out.put(w.name, n);
+            }
+        }
+        return out;
     }
 
     /**
@@ -543,33 +622,29 @@ public final class RecordExporter {
 
     // ------------------------------------------------------------------ retention's questions to the targets
 
+    /** Target name to the closed entities the last retention run kept for it (see {@link #heldEntities()}). */
+    private volatile Map<String, Integer> heldClosedEntities = Map.of();
+
+    /** Target name to the incidents the months held by the last retention run keep for it. */
+    private volatile Map<String, Integer> heldIncidents = Map.of();
+
     private final ExportingStore.Hold hold = new ExportingStore.Hold() {
         @Override
-        public boolean holdsEveryClosedEntity() {
-            List<Worker> workers;
-            synchronized (monitor) {
-                workers = new ArrayList<>(session().workers.values());
-            }
-            for (Worker w : workers) {
-                if (w.snapshotOwesClosedEntities()) {
-                    return true;
+        public Set<String> holders(@CheckForNull YearMonth lineMonth, long lineOffset) {
+            Set<String> out = new TreeSet<>();
+            for (Worker w : workers()) {
+                // design 10: while a snapshot pass has not finished no closed entity goes, since
+                // one the pass has not reached yet is owed only as a snapshot
+                if (w.snapshotOwesClosedEntities() || (lineMonth != null && w.hasNotRead(lineMonth, lineOffset))) {
+                    out.add(w.name);
                 }
             }
-            return false;
+            return out;
         }
 
         @Override
-        public boolean holdsOutboxLine(YearMonth month, long offset) {
-            List<Worker> workers;
-            synchronized (monitor) {
-                workers = new ArrayList<>(session().workers.values());
-            }
-            for (Worker w : workers) {
-                if (w.hasNotRead(month, offset)) {
-                    return true;
-                }
-            }
-            return false;
+        public void closedEntitiesHeld(Map<String, Integer> held) {
+            heldClosedEntities = Collections.unmodifiableMap(new TreeMap<>(held));
         }
     };
 
@@ -673,6 +748,9 @@ public final class RecordExporter {
                 window = Math.min(window * 2, 16 * 1024 * 1024);
             }
             long len = lineEnd - start;
+            if (len > MAX_LINE_BYTES) {
+                return hashOfLongLine(ch, start, lineEnd);
+            }
             ByteBuffer line = ByteBuffer.allocate((int) len);
             ch.read(line, start);
             byte[] bytes = line.array();
@@ -686,17 +764,67 @@ public final class RecordExporter {
         }
     }
 
-    /** One complete line of a stream file. */
-    record Line(String stream, YearMonth month, long offset, long end, String text) {
+    /**
+     * The SHA-256 of a line longer than {@link #MAX_LINE_BYTES} (its bytes from {@code start} to
+     * {@code lineEnd}, without a final carriage return), read in pieces: such a line is skipped
+     * (SPEC 4) and never held whole, and {@link #readLines} hashes it the same way.
+     */
+    private static String hashOfLongLine(FileChannel ch, long start, long lineEnd) throws IOException {
+        MessageDigest digest = sha256();
+        long end = lineEnd;
+        ByteBuffer one = ByteBuffer.allocate(1);
+        if (end > start && ch.read(one, end - 1) == 1 && one.get(0) == '\r') {
+            end--;
+        }
+        ByteBuffer buf = ByteBuffer.allocate(64 * 1024);
+        long pos = start;
+        while (pos < end) {
+            buf.clear();
+            buf.limit((int) Math.min(buf.capacity(), end - pos));
+            int n = ch.read(buf, pos);
+            if (n <= 0) {
+                break;
+            }
+            buf.flip();
+            digest.update(buf);
+            pos += n;
+        }
+        return HexFormat.of().formatHex(digest.digest());
     }
 
-    /** Up to {@code max} complete lines of {@code file} from {@code offset}. */
+    private static MessageDigest sha256() {
+        try {
+            return MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is not available", e);
+        }
+    }
+
+    /**
+     * One complete line of a stream file and its hash. A line longer than {@link #MAX_LINE_BYTES}
+     * has no {@code text}: it is skipped (SPEC 4), and only its place and hash are kept.
+     */
+    record Line(String stream, YearMonth month, long offset, long end, @CheckForNull String text, String hash) {
+
+        boolean skipped() {
+            return text == null;
+        }
+    }
+
+    /**
+     * Up to {@code max} complete lines of {@code file} from {@code offset}. A line longer than
+     * {@link #MAX_LINE_BYTES} (its bytes before the line break) is returned as skipped, without
+     * being held (design section 6 "Size", SG-D89-09).
+     */
     static List<Line> readLines(String stream, YearMonth month, Path file, long offset, int max) {
         List<Line> out = new ArrayList<>();
         try (FileChannel ch = FileChannel.open(file, StandardOpenOption.READ)) {
             long size = ch.size();
             long pos = offset;
             java.io.ByteArrayOutputStream current = new java.io.ByteArrayOutputStream();
+            MessageDigest longLine = null; // set once the line in hand is longer than the limit
+            boolean carriageReturn = false; // a '\r' held back from longLine: it may end the line
+            long length = 0;
             long lineStart = offset;
             ByteBuffer buf = ByteBuffer.allocate(64 * 1024);
             while (pos < size && out.size() < max) {
@@ -709,16 +837,43 @@ public final class RecordExporter {
                 for (int i = 0; i < n && out.size() < max; i++) {
                     byte b = buf.get(i);
                     if (b == '\n') {
-                        byte[] bytes = current.toByteArray();
-                        int len = bytes.length;
-                        if (len > 0 && bytes[len - 1] == '\r') {
-                            len--;
+                        long end = pos + i + 1;
+                        if (longLine != null) {
+                            out.add(new Line(stream, month, lineStart, end, null, HexFormat.of().formatHex(longLine.digest())));
+                        } else {
+                            byte[] bytes = current.toByteArray();
+                            int len = bytes.length;
+                            if (len > 0 && bytes[len - 1] == '\r') {
+                                len--;
+                            }
+                            String text = new String(bytes, 0, len, StandardCharsets.UTF_8);
+                            out.add(new Line(stream, month, lineStart, end, text, ExportJson.sha256Hex(text)));
                         }
-                        out.add(new Line(stream, month, lineStart, pos + i + 1, new String(bytes, 0, len, StandardCharsets.UTF_8)));
                         current.reset();
-                        lineStart = pos + i + 1;
+                        longLine = null;
+                        carriageReturn = false;
+                        length = 0;
+                        lineStart = end;
+                    } else if (longLine != null) {
+                        if (carriageReturn) {
+                            longLine.update((byte) '\r');
+                        }
+                        carriageReturn = b == '\r';
+                        if (!carriageReturn) {
+                            longLine.update(b);
+                        }
+                        length++;
                     } else {
                         current.write(b);
+                        length++;
+                        if (length > MAX_LINE_BYTES) {
+                            longLine = sha256();
+                            byte[] held = current.toByteArray();
+                            int len = held.length;
+                            carriageReturn = held[len - 1] == '\r';
+                            longLine.update(held, 0, carriageReturn ? len - 1 : len);
+                            current = new java.io.ByteArrayOutputStream();
+                        }
                     }
                 }
                 pos += n;
@@ -845,9 +1000,16 @@ public final class RecordExporter {
         return String.format(Locale.ROOT, "%012d", offset);
     }
 
-    /** The event of a stream line for {@code t}, or {@code null} for a line that carries none (a marker, an unreadable line). */
+    /**
+     * The event of a stream line for {@code t}, or {@code null} for a line that carries none (a
+     * marker, an unreadable line, a line above 1 MiB).
+     */
     @CheckForNull
     static Map<String, Object> streamEvent(ExportTarget t, Line line, String hash) {
+        String text = line.text();
+        if (text == null) {
+            return null; // above 1 MiB: skipped (SPEC 4)
+        }
         Map<String, Object> e = new LinkedHashMap<>();
         e.put("eventId", line.stream() + "/" + line.month() + "/" + position12(line.offset()) + "-" + hash.substring(0, 8));
         Map<String, Object> position = new LinkedHashMap<>();
@@ -856,7 +1018,7 @@ public final class RecordExporter {
         position.put("offset", line.offset());
         switch (line.stream()) {
             case "runs": {
-                RunRecord r = ExportingStore.parseRunRecordLine(line.text());
+                RunRecord r = ExportingStore.parseRunRecordLine(text);
                 if (r == null) {
                     return null;
                 }
@@ -873,7 +1035,7 @@ public final class RecordExporter {
                 return e;
             }
             case "changes": {
-                ChangeRecord r = ExportingStore.parseChangeRecordLine(line.text());
+                ChangeRecord r = ExportingStore.parseChangeRecordLine(text);
                 if (r == null) {
                     return null;
                 }
@@ -896,7 +1058,7 @@ public final class RecordExporter {
             default: {
                 Map<String, Object> l;
                 try {
-                    l = ExportJson.parseObject(line.text());
+                    l = ExportJson.parseObject(text);
                 } catch (IllegalArgumentException ex) {
                     return null;
                 }
@@ -907,7 +1069,7 @@ public final class RecordExporter {
                 Map<String, Object> data = l.get("data") instanceof Map ? new LinkedHashMap<>((Map<String, Object>) l.get("data"))
                         : new LinkedHashMap<>();
                 if (!t.isIncludeDiffs()) {
-                    data.remove("logTail");
+                    ExportFields.dropLogTail(data);
                 }
                 e.put("category", l.get("category"));
                 e.put("entity", l.get("entity"));
@@ -932,7 +1094,7 @@ public final class RecordExporter {
     static Map<String, Object> snapshotEvent(ExportTarget t, Object entity, Instant readAt) {
         Map<String, Object> data = ExportFields.data(entity);
         if (!t.isIncludeDiffs()) {
-            data.remove("logTail");
+            ExportFields.dropLogTail(data);
         }
         String name = ExportFields.entityName(entity.getClass());
         String key = ExportingStore.keyOf(entity);
@@ -949,20 +1111,35 @@ public final class RecordExporter {
         return e;
     }
 
-    /** Cuts the diff of an event above 1 MiB (design section 6); returns its size in bytes. */
+    /**
+     * Fits an event within {@link #MAX_EVENT_BYTES} (design section 6 "Size"): its diff is cut and
+     * {@code diffTruncated: true} set, then, if it is still too large, its console tail is cut and
+     * {@code logTailTruncated: true} set. Returns its size in bytes.
+     */
     @SuppressWarnings("unchecked")
     static int fit(Map<String, Object> e) {
-        int size = ExportJson.write(e).getBytes(StandardCharsets.UTF_8).length;
-        if (size <= MAX_BYTES || !(e.get("data") instanceof Map)) {
+        int size = bytes(e);
+        if (size <= MAX_EVENT_BYTES || !(e.get("data") instanceof Map)) {
             return size;
         }
         Map<String, Object> data = (Map<String, Object>) e.get("data");
         if (data.get("diff") instanceof String) {
             String diff = (String) data.get("diff");
-            int keep = Math.max(0, diff.length() - (size - MAX_BYTES) - 4096);
+            int keep = Math.max(0, diff.length() - (size - MAX_EVENT_BYTES) - 4096);
+            if (keep > 0 && Character.isHighSurrogate(diff.charAt(keep - 1))) {
+                keep--;
+            }
             data.put("diff", diff.substring(0, keep));
             data.put("diffTruncated", Boolean.TRUE);
+            size = bytes(e);
         }
+        if (size > MAX_EVENT_BYTES && ExportFields.fitLogTail(data, MAX_EVENT_BYTES, () -> bytes(e))) {
+            size = bytes(e);
+        }
+        return size;
+    }
+
+    private static int bytes(Map<String, Object> e) {
         return ExportJson.write(e).getBytes(StandardCharsets.UTF_8).length;
     }
 
@@ -973,6 +1150,8 @@ public final class RecordExporter {
         final long generation;
         final List<Map<String, Object>> events = new ArrayList<>();
         final Map<String, Map<YearMonth, ExportCursor.Pos>> advance = new HashMap<>();
+        /** The lines longer than 1 MiB the batch moves past (SPEC 4), logged and counted once it is acknowledged. */
+        final List<Line> skipped = new ArrayList<>();
         int snapshotTaken;
         boolean finishesSnapshot;
 
@@ -1027,6 +1206,8 @@ public final class RecordExporter {
         private volatile long nextAttemptNanos;
         private volatile int snapshotDone;
         private volatile int snapshotTotal;
+        /** The lines above 1 MiB this target moved past since the start (design section 6 "Size"). */
+        private final java.util.concurrent.atomic.AtomicLong skippedLines = new java.util.concurrent.atomic.AtomicLong();
 
         Worker(ExportTarget target) {
             this.name = target.getName();
@@ -1255,6 +1436,12 @@ public final class RecordExporter {
                 pending = null;
                 persist(cursor);
             }
+            for (Line line : b.skipped) {
+                skippedLines.incrementAndGet();
+                LOGGER.log(Level.WARNING, "Record export target {0}: skipped a line longer than {1} bytes in the {2} stream,"
+                        + " month {3}, at byte offset {4} (SPEC 4)", new Object[] {name, Integer.toString(MAX_LINE_BYTES),
+                            line.stream(), line.month().toString(), Long.toString(line.offset())});
+            }
             if (delivered) {
                 lastDeliveredAt = BatchClock.now();
                 if (failuresInARow.get() > 0) {
@@ -1363,7 +1550,7 @@ public final class RecordExporter {
                 }
                 Deque<Item> items = new ArrayDeque<>();
                 for (Line line : lines) {
-                    String hash = ExportJson.sha256Hex(line.text());
+                    String hash = line.hash();
                     Map<String, Object> e;
                     try {
                         e = streamEvent(t, line, hash);
@@ -1416,6 +1603,9 @@ public final class RecordExporter {
                     break;
                 }
                 Map<String, Object> e = head.event();
+                if (head.line().skipped()) {
+                    b.skipped.add(head.line());
+                }
                 if (e != null && selects(t, e)) {
                     int eventBytes = fit(e);
                     if (webhook && !b.events.isEmpty() && bytes + eventBytes > MAX_BYTES - 4096) {
@@ -1519,6 +1709,11 @@ public final class RecordExporter {
         }
 
         synchronized boolean hasNotRead(YearMonth month, long offset) {
+            return notRead(month, offset);
+        }
+
+        /** Called with this worker's monitor held. */
+        private boolean notRead(YearMonth month, long offset) {
             ExportCursor.StreamCursor sc = cursor.stream(ExportingStore.OUTBOX_STREAM);
             return !month.isBefore(sc.base) && sc.offset(month) <= offset;
         }
@@ -1528,25 +1723,84 @@ public final class RecordExporter {
             return month.isBefore(sc.base) || sc.offset(month) >= size(file);
         }
 
-        /** The months of runs and changes this target has not read, and those its snapshot pass still owes. */
-        synchronized List<YearMonth> heldMonths() {
+        /**
+         * Which of {@code candidates} (the months retention would delete now) this target keeps
+         * (design section 10): a month of runs or changes it has not read; every month from the
+         * earliest outbox month it has not read on; the months its snapshot pass still owes; and a
+         * month holding an incident whose last outbox line it has not read, or any incident while
+         * its snapshot pass has not finished (SG-D89-02). Counts those incidents into
+         * {@code incidentsOut} under its name, when given.
+         */
+        synchronized List<YearMonth> heldMonths(Set<YearMonth> candidates, Map<YearMonth, List<ExportingStore.LastLine>> incidents,
+                                                @CheckForNull Map<String, Integer> incidentsOut) {
             TreeSet<YearMonth> held = new TreeSet<>();
             for (String stream : new String[] {"runs", "changes"}) {
                 ExportCursor.StreamCursor sc = cursor.stream(stream);
                 for (Map.Entry<YearMonth, Path> f : monthFiles(stream).entrySet()) {
-                    if (!f.getKey().isBefore(sc.base) && size(f.getValue()) > sc.offset(f.getKey())) {
+                    if (candidates.contains(f.getKey()) && !f.getKey().isBefore(sc.base) && size(f.getValue()) > sc.offset(f.getKey())) {
                         held.add(f.getKey());
                     }
                 }
             }
+            YearMonth outboxAt = earliestUnread(ExportingStore.OUTBOX_STREAM);
+            if (outboxAt != null) {
+                for (YearMonth m : candidates) {
+                    if (!m.isBefore(outboxAt)) {
+                        held.add(m);
+                    }
+                }
+            }
             if (cursor.snapshotPending && !cursor.snapshotOpenOnly) {
-                for (YearMonth m : store().listStoredMonths()) {
+                for (YearMonth m : candidates) {
                     if (cursor.snapshotSince == null || !m.isBefore(cursor.snapshotSince)) {
                         held.add(m);
                     }
                 }
             }
+            int keptIncidents = 0;
+            for (Map.Entry<YearMonth, List<ExportingStore.LastLine>> e : incidents.entrySet()) {
+                int n = 0;
+                for (ExportingStore.LastLine l : e.getValue()) {
+                    YearMonth lineMonth = l.month();
+                    if (cursor.snapshotPending || (lineMonth != null && notRead(lineMonth, l.offset()))) {
+                        n++;
+                    }
+                }
+                if (n > 0) {
+                    held.add(e.getKey());
+                    keptIncidents += n;
+                }
+            }
+            if (incidentsOut != null && keptIncidents > 0) {
+                incidentsOut.merge(name, keptIncidents, Integer::sum);
+            }
             return new ArrayList<>(held);
+        }
+
+        /** The earliest month of {@code stream} with a line this target has not read, or {@code null}. Called with this worker's monitor held. */
+        @CheckForNull
+        private YearMonth earliestUnread(String stream) {
+            ExportCursor.StreamCursor sc = cursor.stream(stream);
+            for (Map.Entry<YearMonth, Path> f : monthFiles(stream).entrySet()) {
+                if (!f.getKey().isBefore(sc.base) && size(f.getValue()) > sc.offset(f.getKey())) {
+                    return f.getKey();
+                }
+            }
+            return null;
+        }
+
+        /** Whether this target still keeps something from retention: a snapshot pass or an outbox line it has not read. */
+        synchronized boolean holdsAnything() {
+            return cursor.snapshotPending || earliestUnread(ExportingStore.OUTBOX_STREAM) != null;
+        }
+
+        /** The months this target keeps that retention would delete now (the same as {@link RecordExporter#heldMonths()}). */
+        private List<YearMonth> statusHeldMonths() {
+            if (Jenkins.getInstanceOrNull() == null) {
+                return List.of();
+            }
+            TreeSet<YearMonth> candidates = retentionCandidates();
+            return candidates.isEmpty() ? List.of() : heldMonths(candidates, incidentLines(candidates), null);
         }
 
         /** The earliest month of runs or changes not read yet, if it is before the current month. */
@@ -1575,7 +1829,7 @@ public final class RecordExporter {
                 lost = cursor.positionLostFrom;
                 caughtUp = pending == null && !snapshot && atEndOfFiles();
             }
-            List<YearMonth> held = heldMonths();
+            List<YearMonth> held = statusHeldMonths();
             YearMonth backfill = backfillMonth();
             int failures = failuresInARow.get();
             ExportStatus.Kind kind;
@@ -1592,7 +1846,7 @@ public final class RecordExporter {
                     ? Duration.ofNanos(Math.max(0, System.nanoTime() - pendingSinceNanos)) : null;
             return new ExportStatus(name, kind, lastDeliveredAt, failingSince, failures, lastFailure, age, held,
                     kind == ExportStatus.Kind.SENDING_PAST ? (backfill != null ? backfill : lost) : null,
-                    snapshotDone, snapshotTotal, lost, caughtUp && t.isEnabled());
+                    snapshotDone, snapshotTotal, lost, caughtUp && t.isEnabled(), skippedLines.get());
         }
     }
 

@@ -63,7 +63,15 @@ import org.kohsuke.accmod.restrictions.NoExternalUse;
  * hash. The outbox is written only while at least one record export target exists. An outbox
  * failure never fails the save: it is logged, and the entity is reconciled later (an event with
  * {@code recovered: true}). The last exported status and hash of each entity are kept in memory and
- * rebuilt from the outbox at startup, so a save never reads the old file.
+ * rebuilt from the outbox at startup, so a save never reads the old file. When capture starts (the
+ * first target is added, or one is added again after a period with none: a marker line
+ * {@code {"mark":"capture"}}), the map is set from the entity files as they are then, and a
+ * restart rebuilds it from the lines after the newest marker the same way, so a transition's
+ * {@code from} is never a status from before a period that was not captured.
+ *
+ * <p>No outbox line is longer than 1 MiB, the line limit of every reader (SPEC 4): an incident
+ * whose console tail would make it longer has the tail cut and {@code logTailTruncated: true} set
+ * (design section 6 "Size").
  *
  * <p>Secrets: the after-image is built from the stored entity, whose parameters are the masked text
  * of D-72; the typed values ({@code *.values.xml}) and configuration snapshots are never exported.
@@ -89,11 +97,20 @@ public final class ExportingStore implements Store {
      */
     public interface Hold {
 
-        /** Whether no closed entity may be deleted at all (a target's snapshot pass has not finished). */
-        boolean holdsEveryClosedEntity();
+        /**
+         * The names of the targets that keep a closed entity from retention: every target whose
+         * snapshot pass still owes closed entities, and every target that has not read the
+         * entity's last outbox line, at {@code lineOffset} of {@code lineMonth} ({@code null} for an
+         * entity with no line since capture started). Empty when none keeps it.
+         */
+        Set<String> holders(@CheckForNull YearMonth lineMonth, long lineOffset);
 
-        /** Whether some target has not read the outbox line at {@code offset} of {@code month} yet. */
-        boolean holdsOutboxLine(YearMonth month, long offset);
+        /** What one retention pass over the closed entities kept, per target: its name to the number kept. */
+        void closedEntitiesHeld(Map<String, Integer> held);
+    }
+
+    /** Where an entity's last outbox line starts; {@code month} is {@code null} when it has none since capture started. */
+    public record LastLine(@CheckForNull YearMonth month, long offset) {
     }
 
     /** The outbox stream name, as event ids and positions name it. */
@@ -101,6 +118,16 @@ public final class ExportingStore implements Store {
 
     /** The slack of the startup reconciliation: entity files this much older than the last outbox line are checked too. */
     private static final Duration RECONCILE_SLACK = Duration.ofSeconds(2);
+
+    /** The longest line a reader takes (SPEC 4, {@link ReverseLineReader#MAX_LINE_BYTES}); a longer one is skipped. */
+    public static final int MAX_LINE_BYTES = ReverseLineReader.MAX_LINE_BYTES;
+
+    /**
+     * The most bytes of an outbox line's {@code data}: the rest of the line (the entity, its key,
+     * the transition, the hash) fits in what is left of {@link #MAX_LINE_BYTES}, and so does the
+     * event made from it (design sections 6 and 7).
+     */
+    static final int MAX_DATA_BYTES = MAX_LINE_BYTES - 16 * 1024;
 
     private static final ExportingStore INSTANCE = new ExportingStore(FileStore.get());
 
@@ -176,8 +203,12 @@ public final class ExportingStore implements Store {
 
     // ------------------------------------------------------------------ per-session state
 
-    /** An entity's last outbox line: the status it exported, the hash of its after-image, its position. */
-    private record Last(@CheckForNull String status, String hash, YearMonth month, long offset, boolean deleted) {
+    /**
+     * An entity's last outbox line: the status it exported, the hash of its after-image, its
+     * position. An entry set from the entity's file when capture started has no position
+     * ({@code month} is {@code null}).
+     */
+    private record Last(@CheckForNull String status, String hash, @CheckForNull YearMonth month, long offset, boolean deleted) {
     }
 
     /** The state of one Jenkins session (a restart in the same JVM starts a new one). */
@@ -185,12 +216,23 @@ public final class ExportingStore implements Store {
         final WeakReference<Jenkins> owner;
         volatile boolean capturing;
         volatile Hold hold;
-        boolean loaded;
+        volatile boolean loaded;
         boolean reconciledAtStartup;
         @CheckForNull
         Instant newestLineAt;
         final Map<String, Last> last = new HashMap<>();
         final Set<String> unreconciled = ConcurrentHashMap.newKeySet();
+        /** Entities whose save is between its file write and its outbox line: the map is not set from their files. */
+        final Set<String> inFlight = ConcurrentHashMap.newKeySet();
+        /** Whether the map is still to be set from the entity files (capture started, or the outbox was read at startup). */
+        volatile boolean seedPending;
+        /** Counts the requests to set the map from the files, so a pass that a newer request overtook does not count. */
+        int seedGeneration;
+        /** Only files last modified before this time are read for the map ({@code null}: every file). */
+        @CheckForNull
+        Instant seedBefore;
+        /** Held while the map is set from the files, so a save waits for it instead of missing its entity's status. */
+        final ReentrantLock seedLock = new ReentrantLock();
 
         State(@CheckForNull Jenkins owner) {
             this.owner = new WeakReference<>(owner);
@@ -222,9 +264,12 @@ public final class ExportingStore implements Store {
     }
 
     /**
-     * A save applied the target list. When the first target appears, a marker line is appended,
-     * so the startup reconciliation never takes a change made while there was no target for a
-     * lost outbox line; when the last one goes, the outbox stops.
+     * A save applied the target list. When the first target appears, capture starts: a marker line
+     * is appended, so the startup reconciliation never takes a change made while there was no
+     * target for a lost outbox line, and the map is set from the entity files as they are now
+     * (design section 5, SG-D89-07), so the first change of an entity that existed already carries
+     * the status it had, never one from before a period without target. When the last target goes,
+     * the outbox stops.
      */
     public void targetsApplied(boolean anyTarget) {
         State st = state();
@@ -233,16 +278,23 @@ public final class ExportingStore implements Store {
         if (anyTarget && !was) {
             outboxLock.lock();
             try {
-                ensureLoaded(st);
+                // What the outbox said before is not read: the map starts again from the files.
+                st.loaded = true;
+                st.last.clear();
+                st.seedBefore = null;
+                st.seedGeneration++;
+                st.seedPending = true;
+                Instant at = now();
                 Map<String, Object> mark = new LinkedHashMap<>();
                 mark.put("mark", "capture");
-                mark.put("at", now().toString());
-                appendOutboxLine(st, ExportJson.write(mark), now());
+                mark.put("at", at.toString());
+                appendOutboxLine(st, ExportJson.write(mark), at);
             } catch (IOException | RuntimeException e) {
                 LOGGER.log(Level.WARNING, "Could not write the record export outbox marker: {0}", e.getClass().getName());
             } finally {
                 outboxLock.unlock();
             }
+            seedIfPending(st);
         }
     }
 
@@ -509,9 +561,12 @@ public final class ExportingStore implements Store {
             save.run();
             return;
         }
+        prepare(st);
         ReentrantLock lock = delegate.writeLockOf(file);
+        String ref = ExportFields.entityName(type) + "/" + key;
         lock.lock();
         try {
+            st.inFlight.add(ref);
             save.run();
             String previousKey = null;
             if (type == ActivationState.class) {
@@ -521,8 +576,28 @@ public final class ExportingStore implements Store {
             capture(st, type, key, entity, "UPSERT", false, previousKey);
         } finally {
             lock.unlock();
+            st.inFlight.remove(ref);
         }
         afterCapture(st);
+    }
+
+    /** An entity's exported after-image and its hash. */
+    private record AfterImage(Map<String, Object> data, String hash) {
+    }
+
+    /**
+     * The {@code data} an outbox line carries for {@code entity} and its hash. An incident's console
+     * tail is cut so that the line stays within {@link #MAX_LINE_BYTES} (design section 6 "Size"):
+     * a reader skips a longer line (SPEC 4), which would drop the incident instead of its tail.
+     */
+    private static AfterImage afterImage(Object entity, String op) {
+        Map<String, Object> data = ExportFields.data(entity);
+        ExportFields.fitLogTail(data, MAX_DATA_BYTES, () -> utf8Length(ExportJson.write(data)));
+        return new AfterImage(data, ExportJson.sha256Hex(op + ":" + ExportJson.write(data)));
+    }
+
+    private static int utf8Length(String text) {
+        return text.getBytes(StandardCharsets.UTF_8).length;
     }
 
     /**
@@ -535,15 +610,18 @@ public final class ExportingStore implements Store {
         try {
             Map<String, Object> data;
             String status;
+            String hash;
             if (entity == null) {
                 data = new LinkedHashMap<>();
                 data.put("jobFullName", key);
                 status = null;
+                hash = ExportJson.sha256Hex(op + ":" + ExportJson.write(data));
             } else {
-                data = ExportFields.data(entity);
+                AfterImage image = afterImage(entity, op);
+                data = image.data();
                 status = statusOf(entity);
+                hash = image.hash();
             }
-            String hash = ExportJson.sha256Hex(op + ":" + ExportJson.write(data));
             outboxLock.lock();
             try {
                 ensureLoaded(st);
@@ -644,28 +722,33 @@ public final class ExportingStore implements Store {
 
     // ------------------------------------------------------------------ the in-memory map
 
-    /** Rebuilds the map from the outbox, once per session. Called with {@link #outboxLock} held. */
+    /**
+     * Rebuilds the map from the outbox, once per session. Called with {@link #outboxLock} held.
+     * Only the lines after the newest capture marker count: an entity's line from before it is
+     * from before a period without target (design section 5, SG-D89-07). The entities no such line
+     * names are then set from their files ({@link #seedIfPending}), except those changed since
+     * the starting point of the startup reconciliation, which compares them with the outbox.
+     */
     private void ensureLoaded(State st) {
         if (st.loaded) {
             return;
         }
         st.loaded = true;
         Path dir = outboxDir();
-        if (!Files.isDirectory(dir)) {
-            return;
-        }
         TreeMap<YearMonth, Path> files = new TreeMap<>();
-        try (DirectoryStream<Path> stream = Files.newDirectoryStream(dir, "*.jsonl")) {
-            for (Path p : stream) {
-                Path fileName = p.getFileName();
-                YearMonth m = fileName == null ? null : FileStore.monthOfFileName(fileName.toString());
-                if (m != null) {
-                    files.put(m, p);
+        if (Files.isDirectory(dir)) {
+            try (DirectoryStream<Path> stream = Files.newDirectoryStream(dir, "*.jsonl")) {
+                for (Path p : stream) {
+                    Path fileName = p.getFileName();
+                    YearMonth m = fileName == null ? null : FileStore.monthOfFileName(fileName.toString());
+                    if (m != null) {
+                        files.put(m, p);
+                    }
                 }
+            } catch (IOException e) {
+                LOGGER.log(Level.WARNING, "Could not list the record export outbox: {0}", e.getClass().getName());
+                return;
             }
-        } catch (IOException e) {
-            LOGGER.log(Level.WARNING, "Could not list the record export outbox: {0}", e.getClass().getName());
-            return;
         }
         for (Map.Entry<YearMonth, Path> f : files.entrySet()) {
             readLines(f.getValue(), (offset, text) -> {
@@ -675,16 +758,19 @@ public final class ExportingStore implements Store {
                 } catch (IllegalArgumentException e) {
                     return;
                 }
-                Object at = line.get("at");
-                if (at instanceof String) {
+                if (line.get("at") instanceof String) {
                     try {
-                        Instant t = Instant.parse((String) at);
-                        if (st.newestLineAt == null || t.isAfter(st.newestLineAt)) {
-                            st.newestLineAt = t;
+                        Instant at = Instant.parse((String) line.get("at"));
+                        if (st.newestLineAt == null || at.isAfter(st.newestLineAt)) {
+                            st.newestLineAt = at;
                         }
                     } catch (RuntimeException e) {
                         // not a time; ignored
                     }
+                }
+                if ("capture".equals(line.get("mark"))) {
+                    st.last.clear(); // capture started again: nothing exported before counts
+                    return;
                 }
                 Object entity = line.get("entity");
                 Object key = line.get("key");
@@ -705,6 +791,85 @@ public final class ExportingStore implements Store {
         // security-42 S-42-08: an entity retention has deleted since its last outbox line is not
         // kept. An activation state is, even without its file: reconciliation sends its DELETE.
         st.last.keySet().removeIf(this::deletedByRetention);
+        // A file changed since the startup reconciliation's starting point is left to it, which
+        // compares it with the outbox: a change whose line was lost is sent, not taken as exported.
+        st.seedBefore = st.newestLineAt == null ? null : st.newestLineAt.minus(RECONCILE_SLACK);
+        st.seedGeneration++;
+        st.seedPending = true;
+    }
+
+    /**
+     * Sets the map from the entity files (design section 5, SG-D89-07) when capture started or the
+     * outbox was read: each entity no outbox line names gets its status and hash as its file has
+     * them, with no position. An entity whose save is in progress, or whose line is still to be
+     * reconciled, is left alone: its own line follows. Called with no lock held (a save calls it
+     * before it takes its file's lock, so it waits for a pass in progress); reads one file at a time.
+     */
+    private void seedIfPending(State st) {
+        if (!st.seedPending || !st.capturing) {
+            return;
+        }
+        st.seedLock.lock();
+        try {
+            Instant before;
+            int generation;
+            outboxLock.lock();
+            try {
+                if (!st.seedPending) {
+                    return;
+                }
+                before = st.seedBefore;
+                generation = st.seedGeneration;
+            } finally {
+                outboxLock.unlock();
+            }
+            try {
+                delegate.forEachEntity(before, entity -> seed(st, entity, generation));
+            } catch (RuntimeException e) {
+                LOGGER.log(Level.WARNING, "Could not read the entities when record export capture started: {0}",
+                        e.getClass().getName());
+            }
+            outboxLock.lock();
+            try {
+                if (st.seedGeneration == generation) {
+                    st.seedPending = false;
+                }
+            } finally {
+                outboxLock.unlock();
+            }
+        } finally {
+            st.seedLock.unlock();
+        }
+    }
+
+    private void seed(State st, Object entity, int generation) {
+        String ref = ExportFields.entityName(entity.getClass()) + "/" + keyOf(entity);
+        if (st.inFlight.contains(ref) || st.unreconciled.contains(ref)) {
+            return;
+        }
+        AfterImage image = afterImage(entity, "UPSERT");
+        outboxLock.lock();
+        try {
+            // Checked again after the read: a save that wrote the file meanwhile is in flight or has its line.
+            if (st.seedGeneration == generation && !st.inFlight.contains(ref) && !st.unreconciled.contains(ref)) {
+                st.last.putIfAbsent(ref, new Last(statusOf(entity), image.hash(), null, 0, false));
+            }
+        } finally {
+            outboxLock.unlock();
+        }
+    }
+
+    /** Reads the outbox and sets the map from the files, if not done yet, before a save takes its file's lock. */
+    private void prepare(State st) {
+        if (st.seedPending || !st.loaded) {
+            outboxLock.lock();
+            try {
+                ensureLoaded(st);
+            } finally {
+                outboxLock.unlock();
+            }
+            seedIfPending(st);
+        }
     }
 
     /** Whether {@code ref} names a request, grant or incident whose file is gone. */
@@ -724,32 +889,48 @@ public final class ExportingStore implements Store {
         void accept(long offset, String line);
     }
 
-    /** Reads every complete line (one that ends with a line break) of {@code file}, without the break. */
+    /**
+     * Reads every complete line (one that ends with a line break) of {@code file}, without the
+     * break. A line longer than {@link #MAX_LINE_BYTES} is skipped without being held, as every
+     * reader skips it (SPEC 4), and the skips are logged once.
+     */
     public static void readLines(Path file, LineConsumer consumer) {
+        int skipped = 0;
         try (InputStream in = Files.newInputStream(file)) {
             byte[] buffer = new byte[64 * 1024];
             java.io.ByteArrayOutputStream current = new java.io.ByteArrayOutputStream();
             long offset = 0;
             long lineStart = 0;
+            long length = 0;
             int n;
             while ((n = in.read(buffer)) > 0) {
                 for (int i = 0; i < n; i++) {
                     byte b = buffer[i];
                     offset++;
                     if (b == '\n') {
-                        byte[] bytes = current.toByteArray();
-                        int len = bytes.length;
-                        if (len > 0 && bytes[len - 1] == '\r') {
-                            len--;
-                        }
-                        String text = new String(bytes, 0, len, StandardCharsets.UTF_8);
-                        if (!text.isBlank()) {
-                            consumer.accept(lineStart, text);
+                        if (length > MAX_LINE_BYTES) {
+                            skipped++;
+                        } else {
+                            byte[] bytes = current.toByteArray();
+                            int len = bytes.length;
+                            if (len > 0 && bytes[len - 1] == '\r') {
+                                len--;
+                            }
+                            String text = new String(bytes, 0, len, StandardCharsets.UTF_8);
+                            if (!text.isBlank()) {
+                                consumer.accept(lineStart, text);
+                            }
                         }
                         current.reset();
+                        length = 0;
                         lineStart = offset;
                     } else {
-                        current.write(b);
+                        length++;
+                        if (length <= MAX_LINE_BYTES) {
+                            current.write(b);
+                        } else if (current.size() > 0) {
+                            current.reset(); // too long: nothing of it is held
+                        }
                     }
                 }
             }
@@ -757,6 +938,10 @@ public final class ExportingStore implements Store {
             // gone (retention); nothing to read
         } catch (IOException e) {
             LOGGER.log(Level.WARNING, "Could not read {0}: {1}", new Object[] {file.getFileName(), e.getClass().getName()});
+        }
+        if (skipped > 0) {
+            LOGGER.log(Level.WARNING, "Skipped {0} line(s) longer than {1} bytes in {2}", new Object[] {
+                Integer.toString(skipped), Integer.toString(MAX_LINE_BYTES), file.getFileName()});
         }
     }
 
@@ -782,6 +967,12 @@ public final class ExportingStore implements Store {
             }
             st.reconciledAtStartup = true;
             ensureLoaded(st);
+        } finally {
+            outboxLock.unlock();
+        }
+        seedIfPending(st);
+        outboxLock.lock();
+        try {
             if (st.newestLineAt == null) {
                 return;
             }
@@ -809,6 +1000,7 @@ public final class ExportingStore implements Store {
             st.unreconciled.clear();
             return;
         }
+        seedIfPending(st);
         for (String ref : new ArrayList<>(st.unreconciled)) {
             int slash = ref.indexOf('/');
             Class<?> type = ENTITY_TYPES.get(ref.substring(0, slash));
@@ -882,6 +1074,32 @@ public final class ExportingStore implements Store {
         }
     }
 
+    /**
+     * The incidents {@code month} holds, each as where its last outbox line starts (design section
+     * 10 "Incidents": an incident is deleted with its month, so a month holding one a target has
+     * not acknowledged is held).
+     */
+    public List<LastLine> incidentLinesOf(YearMonth month) {
+        List<String> ids = delegate.incidentIdsOf(month);
+        List<LastLine> out = new ArrayList<>(ids.size());
+        if (ids.isEmpty()) {
+            return out;
+        }
+        State st = state();
+        String prefix = ExportFields.entityName(Incident.class) + "/";
+        outboxLock.lock();
+        try {
+            ensureLoaded(st);
+            for (String id : ids) {
+                Last l = st.last.get(prefix + id);
+                out.add(l == null ? new LastLine(null, 0) : new LastLine(l.month(), l.offset()));
+            }
+        } finally {
+            outboxLock.unlock();
+        }
+        return out;
+    }
+
     // ------------------------------------------------------------------ Store: entity saves (OUTBOX)
 
     @Override
@@ -922,16 +1140,20 @@ public final class ExportingStore implements Store {
         if (file == null) {
             return delegate.deleteActivationState(jobFullName);
         }
-        boolean deleted;
+        prepare(st);
         ReentrantLock lock = delegate.writeLockOf(file);
+        String ref = ExportFields.entityName(ActivationState.class) + "/" + jobFullName;
+        boolean deleted = false;
         lock.lock();
         try {
+            st.inFlight.add(ref);
             deleted = delegate.deleteActivationState(jobFullName);
             if (deleted) {
                 capture(st, ActivationState.class, jobFullName, null, "DELETE", false, null);
             }
         } finally {
             lock.unlock();
+            st.inFlight.remove(ref);
         }
         afterCapture(st);
         return deleted;
@@ -970,13 +1192,19 @@ public final class ExportingStore implements Store {
         if (hold == null) {
             return delegate.deleteClosedEntitiesBefore(cutoff, ref -> false, ref -> forget(st, ref));
         }
-        if (hold.holdsEveryClosedEntity()) {
-            return new RetentionResult(0, 0, List.of(), 0);
-        }
-        return delegate.deleteClosedEntitiesBefore(cutoff, ref -> {
+        // Each kept entity is counted for every target that keeps it, so Manage Jenkins can name
+        // the target also when no month is held (design section 10, SG-D89-11).
+        Map<String, Integer> held = new TreeMap<>();
+        RetentionResult result = delegate.deleteClosedEntitiesBefore(cutoff, ref -> {
             Last l = lastLine(st, ref);
-            return l != null && hold.holdsOutboxLine(l.month(), l.offset());
+            Set<String> holders = hold.holders(l == null ? null : l.month(), l == null ? 0 : l.offset());
+            for (String name : holders) {
+                held.merge(name, 1, Integer::sum);
+            }
+            return !holders.isEmpty();
         }, ref -> forget(st, ref));
+        hold.closedEntitiesHeld(held);
+        return result;
     }
 
     /**

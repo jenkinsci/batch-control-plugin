@@ -49,12 +49,13 @@ public final class ExportStatus {
     @CheckForNull
     private final YearMonth positionLostFrom;
     private final boolean caughtUp;
+    private final long skippedLines;
 
     @SuppressWarnings("checkstyle:ParameterNumber")
     ExportStatus(String name, Kind kind, @CheckForNull Instant lastDeliveredAt, @CheckForNull Instant failingSince,
                  int failuresInARow, @CheckForNull String lastFailure, @CheckForNull Duration oldestUnsentAge,
                  List<YearMonth> heldMonths, @CheckForNull YearMonth backfillMonth, int snapshotDone, int snapshotTotal,
-                 @CheckForNull YearMonth positionLostFrom, boolean caughtUp) {
+                 @CheckForNull YearMonth positionLostFrom, boolean caughtUp, long skippedLines) {
         this.name = name;
         this.kind = kind;
         this.lastDeliveredAt = lastDeliveredAt;
@@ -68,6 +69,7 @@ public final class ExportStatus {
         this.snapshotTotal = snapshotTotal;
         this.positionLostFrom = positionLostFrom;
         this.caughtUp = caughtUp;
+        this.skippedLines = skippedLines;
     }
 
     /** The target's name. */
@@ -138,6 +140,15 @@ public final class ExportStatus {
     /** Whether every cursor is at the end of its file, no batch is pending and no snapshot pass is running. */
     public boolean isCaughtUp() {
         return caughtUp;
+    }
+
+    /**
+     * The stream and outbox lines longer than 1 MiB this target moved past since Jenkins started
+     * (design section 6 "Size", SG-D89-09): every reader skips such a line (SPEC 4), and each skip
+     * is logged as a warning naming the stream, the month and the byte offset.
+     */
+    public long getSkippedLines() {
+        return skippedLines;
     }
 
     /** One line for logs and tests: never a URL or a secret. */
