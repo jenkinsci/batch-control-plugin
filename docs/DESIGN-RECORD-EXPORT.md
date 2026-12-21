@@ -637,7 +637,7 @@ are fixed keys only:
 | `allowPublicKeyRetrieval` | `false` |
 | `allowLocalInfile` | `false`: the server can never read a controller file |
 | `allowMultiQueries`, `useServerPrepStmts`, `transactionReplay` | `false` |
-| `useAffectedRows` | `true` (a duplicate then counts 0 rows) |
+| `useAffectedRows` | `true` (an `ON DUPLICATE KEY UPDATE` of `bc_source` that changes nothing counts 0 rows) |
 | `connectTimeout` / `socketTimeout` | 10 s / 60 s; statements are limited to 30 s by the session |
 
 No trust store, key store, socket factory, credential plugin, session variable
