@@ -1,0 +1,13 @@
+<div>
+  The database server's host name or IP address, for example <code>audit-db.example.com</code>.
+  An IPv6 address is written as it is, for example <code>2001:db8::5</code>. The plugin builds the
+  connection from the host, the port and the database itself; there is no free-form JDBC URL and no
+  extra driver setting, because some driver settings let the server read files from the Jenkins
+  controller or load classes on it.
+  <p>
+    A connection without TLS (<b>disable</b>) is accepted only to a loopback address:
+    <code>localhost</code>, <code>127.0.0.0/8</code> or <code>::1</code>. A MySQL account that uses
+    <code>caching_sha2_password</code>, MySQL's default, can log in with <b>verify-full</b> or to a
+    loopback address only (see <b>TLS mode</b>).
+  </p>
+</div>

@@ -107,9 +107,10 @@
            holder) reads a table with no inputs; BatchControlGlobalConfiguration#configure keeps the
            stored list on their save.
            The list is bc:exportTargetList (core's hetero list, with the block titles "Database
-           target (PostgreSQL)" and "Webhook target"; the "Add target" menu offers the kinds'
-           display names, "Database (PostgreSQL)" only while the PostgreSQL API plugin is
-           installed: instance.exportTargetDescriptors). Target names, hosts and credential ids
+           target (PostgreSQL)", "Database target (MySQL / MariaDB)" and "Webhook target"; the "Add
+           target" menu offers the kinds' display names, "Database (PostgreSQL)" only while the
+           PostgreSQL API plugin is installed and "Database (MySQL / MariaDB)" only while the
+           MariaDB API plugin is: instance.exportTargetDescriptors). Target names, hosts and credential ids
            are administrator-entered text: escaped by default, and never put into an f:entry title
            or description (core may print those unescaped). No password, URL or secret is ever on
            this page: the status lines carry an HTTP status, an SQL state or a fixed failure kind. -->
