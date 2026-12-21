@@ -660,14 +660,17 @@ GSSAPI, PAM and Windows logins are never offered.
   rounded to whole microseconds before it is bound, half up, as the PostgreSQL
   driver rounds it, so both kinds store the same sixth digit (MariaDB would
   cut and MySQL round the rest);
-- key columns in a binary NO PAD collation (`utf8mb4_0900_bin` on MySQL,
+- text columns in a binary NO PAD collation (`utf8mb4_0900_bin` on MySQL,
   `utf8mb4_nopad_bin` on MariaDB), since the server defaults ignore case and
   trailing spaces;
 - a key value that may exceed MySQL's key length (an event id or job name of a
   very long job path) keys on a SHA-256 column of that value, and the value
   keeps its own column, so no event is refused for its length;
-- "a duplicate changes nothing" as `INSERT ... ON DUPLICATE KEY UPDATE
-  instance_id = instance_id`, never `INSERT IGNORE` (which hides errors);
+- "a duplicate changes nothing" as a plain `INSERT` whose duplicate-key error
+  (1062) means the row is already there: InnoDB undoes only that statement and
+  the batch goes on, and every other error still fails the batch. Not
+  `INSERT ... ON DUPLICATE KEY UPDATE`, which needs the UPDATE right the history
+  tables must not grant, and never `INSERT IGNORE`, which hides errors;
 - "write the current row only for a newer event" as an insert of a missing row,
   then an `UPDATE ... WHERE` the stored event is older, in one transaction
   (`READ COMMITTED`); a deadlock is retried like any failed batch;
