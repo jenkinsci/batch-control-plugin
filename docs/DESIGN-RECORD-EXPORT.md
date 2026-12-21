@@ -656,7 +656,10 @@ GSSAPI, PAM and Windows logins are never offered.
 **SQL differences.** The dialect writes:
 
 - `DATETIME(6)` in UTC for `timestamptz`, `JSON` for `jsonb` and for the list
-  columns (MySQL has no arrays), `LONGTEXT` for long text;
+  columns (MySQL has no arrays), `LONGTEXT` for long text. An instant is
+  rounded to whole microseconds before it is bound, half up, as the PostgreSQL
+  driver rounds it, so both kinds store the same sixth digit (MariaDB would
+  cut and MySQL round the rest);
 - key columns in a binary NO PAD collation (`utf8mb4_0900_bin` on MySQL,
   `utf8mb4_nopad_bin` on MariaDB), since the server defaults ignore case and
   trailing spaces;
