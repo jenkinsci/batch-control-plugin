@@ -72,6 +72,7 @@ moved to `ci/out/_previous/` first). For shards in parallel on one machine, use 
    transient failures, including 429, up to seven times, honoring `Retry-After` within a 180-second retry window
    (30-second timeout per attempt). A download with missing, empty, or mismatched content is not installed.
 4. `docker compose -p bc-cov-<k> -f docker-compose.yml -f compose.prefix.yml -f compose.coverage.yml up -d --build`
+   (plus the overlays the shard's units name, `ci/shard.py compose <k>/<N>`: `compose.export.yml` for `r32-export`)
    from an empty JENKINS_HOME, then waits for the login page, the admin API and `batch-control` active.
 5. `python -m pytest ci/test_shard.py --bc-shard <k>/<N>` (e2e-20; `BC_RUNNER=legacy` runs `ci/shard.py run <k>/<N>`
    instead, with the same verdicts and summaries): one test per step, the setup (`r7/arrange.py`, `r8/arrange.py`,
@@ -244,6 +245,13 @@ The tenth group, `chat and webhook channels` (2026-12-18, e2e-31), holds `r31-ch
 `last` unit, so only the minutes and the label decide. No label fitted it, and the two groups with room,
 `core windows and runs` (13.7 minutes) and `recovery and gap checks` (12.3), against 19.4 to 22.0 for the others, say
 something else; as its own job a red result also names the feature.
+
+The eleventh group, `record export` (2026-12-21, e2e-32), holds `r32-export`, the D-89 unit. It is the only unit that
+needs another stack: a PostgreSQL with TLS, an https receiver and the PostgreSQL API plugin in Jenkins' image
+(`compose.export.yml`). A unit names the overlays it needs (`Unit(..., compose=[...])`), `shard.py compose <k>/<N>`
+prints those of the shard's units and `ci/run.sh` adds them to its compose files, so the workflow needed no change and
+no other shard's stack has the plugin or the two services. The unit restarts and kills Jenkins (`last`), and every
+group already had its `last` unit.
 
 The weights were calibrated against that run at the same time: the step seconds in each shard's `summary.json`, summed
 per unit. Where the CI minutes differed from the weight by more than 0.3 min and more than 10%, the weight became the
@@ -493,6 +501,7 @@ Other profiles:
 | `compose.jdk25.yml` | `docker compose -f docker-compose.yml -f compose.prefix.yml -f compose.jdk25.yml up -d --build` | The same image built on `jenkins/jenkins:2.568.3-lts-jdk25` (Dockerfile `ARG JENKINS_TAG`), tagged `batch-control-e2e-jenkins:2.568.3-jdk25`; shares the JENKINS_HOME volume, so `down -v` first for a fresh home (e2e-11, R4-1) |
 | `compose.ci-fs.yml` | `BC_CI_FS_DIR=<empty host directory>` with `BC_COMPOSE_EXTRA` (`ci/run.sh`) or as an extra `-f` | `JENKINS_HOME/batch-control` on the host's file system, case-insensitive on default macOS: the S-39-01 premise for `r17/s39.py` P (e2e-17) |
 | `compose.permissions.yml` | extra overlay through `BC_COMPOSE_EXTRA` (`ci/run.sh`): `BC_COMPOSE_EXTRA=$PWD/e2e/compose.permissions.yml BC_UNITS=r27-revert-permissions e2e/ci/run.sh 3/10` | Overall/Manage and Overall/SystemRead switched on by their system properties (`JENKINS_JAVA_OPTS`), as an operator does; without it `r27/revert_permissions.py` switches on what is off through the script console for its pass and says so in its arrangement check (e2e-27) |
+| `compose.export.yml` | added by `ci/run.sh` for the shard of `r32-export` (`shard.py compose`); by hand `docker compose -f docker-compose.yml -f compose.prefix.yml -f compose.export.yml up -d --build` | D-89 record export (e2e-32): Jenkins built from `r32/Dockerfile` (the e2e image plus the PostgreSQL API plugin, tag `batch-control-e2e-jenkins:2.568.3-export`) with the stack's trust store as `javax.net.ssl.trustStore` (`JENKINS_JAVA_OPTS`) and a second, initially empty JCasC directory `/var/jenkins_export_casc`; `export-certs` (one-shot, `r32/certs.sh`: a CA made for the stack, the server certificates of `export-db` and `export-receiver`, the JDK's cacerts plus that CA); `export-db` (PostgreSQL 17 with `ssl=on`, `r32/pg_hba.conf`: TLS required for TCP, a second network alias `export-db-alias` that is not in the certificate, `log_connections`, no published port); `export-receiver` (`r32/ExportReceiver.java` on the e2e image's JDK: https 8443, control port 8001 published on a free 127.0.0.1 port). Containers `<BC_CONTAINER>-export-db` / `-export-receiver`; `down -v` removes the three volumes |
 | `compose.coverage.yml` | last overlay, after `ci/fetch-jacoco.sh`; normally through `ci/run.sh` (section below) | JaCoCo agent in the Jenkins JVM (`JAVA_TOOL_OPTIONS`), exec file `/var/jenkins_home/jacoco/jacoco-${BC_SHARD}.exec`, own container names `${BC_CONTAINER}-jenkins` / `-mail` so it can run next to the regular stack (use another `-p` project and other `BC_PORT`/`BC_MAIL_PORT`); `BC_JACOCO_AGENT=<absolute path>` when used with another checkout's compose files |
 
 The permission names in `casc/jenkins.yaml` are `BatchControl/<Name>`; if the
