@@ -38,9 +38,9 @@ import java.util.concurrent.atomic.AtomicInteger;
  * design section 11, a Username with password credential for a target, and a TCP proxy that stands
  * for a database that goes down and comes back, or that accepts and never answers.
  *
- * <p>The embedded server listens on {@code localhost} without TLS and trusts every local login
- * (the password is not checked), so a target connects with {@code tlsMode: DISABLE} to
- * {@code 127.0.0.1}. The JDBC driver is the one the optional PostgreSQL API plugin bundles
+ * <p>The embedded server listens on {@code localhost} without TLS (except a server from
+ * {@link Pg#startWithTls()}) and trusts every local login (the password is not checked), so a
+ * target connects with {@code tlsMode: DISABLE} to {@code 127.0.0.1}. The JDBC driver is the one the optional PostgreSQL API plugin bundles
  * (42.7.11); the tests add none.
  *
  * <p>Written from docs/DESIGN-RECORD-EXPORT.md sections 7, 8 and 11 and the frozen D-89 contract; no
@@ -127,6 +127,68 @@ final class ExportDatabaseFixtures {
                     throw new UncheckedIOException(e);
                 }
             }).start());
+        }
+
+        /**
+         * A server with {@code ssl=on} (matrix note 415): a self-signed certificate for
+         * {@code localhost} and {@code 127.0.0.1} and its key, made by the JDK's {@code keytool},
+         * are written to the data directory as {@code server.crt} and {@code server.key} (the
+         * server's default file names, key readable by the owner only) after initdb and before the
+         * server starts. The trust lines initdb writes are {@code host} lines, which match a
+         * connection with TLS and one without, so a target may connect with {@code DISABLE} or with
+         * {@code REQUIRE} (design section 8: encrypts without checking the certificate). The two
+         * {@code verify} modes cannot connect: the certificate is not in the controller's trust
+         * store. The embedded server ships OpenSSL on every platform of the pom (libssl in the
+         * Linux, macOS and Windows binaries of 15.20.0).
+         */
+        static Pg startWithTls() throws Exception {
+            Path work = Files.createTempDirectory("export-test-tls");
+            try {
+                String password = "export-test-" + Long.toHexString(System.nanoTime());
+                Path keystore = work.resolve("server.p12");
+                String exe = System.getProperty("os.name").toLowerCase(java.util.Locale.ROOT).startsWith("windows") ? "keytool.exe" : "keytool";
+                Path keytool = Path.of(System.getProperty("java.home"), "bin", exe);
+                Process p = new ProcessBuilder(keytool.toString(), "-genkeypair", "-noprompt", "-alias", "server", "-keyalg", "RSA",
+                        "-keysize", "2048", "-dname", "CN=localhost", "-ext", "SAN=dns:localhost,ip:127.0.0.1", "-validity", "2",
+                        "-storetype", "PKCS12", "-keystore", keystore.toString(), "-storepass", password, "-keypass", password)
+                        .redirectErrorStream(true).start();
+                String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+                if (!p.waitFor(120, java.util.concurrent.TimeUnit.SECONDS) || p.exitValue() != 0) {
+                    throw new IOException("fixture: " + keytool + " could not make the server certificate: " + out);
+                }
+                java.security.KeyStore ks = java.security.KeyStore.getInstance("PKCS12");
+                try (InputStream in = Files.newInputStream(keystore)) {
+                    ks.load(in, password.toCharArray());
+                }
+                String key = pem("PRIVATE KEY", ks.getKey("server", password.toCharArray()).getEncoded());
+                String certificate = pem("CERTIFICATE", ks.getCertificate("server").getEncoded());
+                return new Pg(EmbeddedPostgres.builder().setServerConfig("ssl", "on").setDataDirectoryCustomizer(dir -> {
+                    try {
+                        Files.writeString(dir.toPath().resolve("server.crt"), certificate, StandardCharsets.US_ASCII);
+                        Path keyFile = dir.toPath().resolve("server.key");
+                        Files.writeString(keyFile, key, StandardCharsets.US_ASCII);
+                        if (keyFile.getFileSystem().supportedFileAttributeViews().contains("posix")) {
+                            // the server refuses a key file that the group or others may read
+                            Files.setPosixFilePermissions(keyFile, java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"));
+                        }
+                    } catch (IOException e) {
+                        throw new UncheckedIOException(e);
+                    }
+                }).start());
+            } finally {
+                try (java.util.stream.Stream<Path> files = Files.list(work)) {
+                    for (Path f : (Iterable<Path>) files::iterator) {
+                        Files.deleteIfExists(f);
+                    }
+                }
+                Files.deleteIfExists(work);
+            }
+        }
+
+        private static String pem(String type, byte[] der) {
+            return "-----BEGIN " + type + "-----\n"
+                    + java.util.Base64.getMimeEncoder(64, "\n".getBytes(StandardCharsets.US_ASCII)).encodeToString(der)
+                    + "\n-----END " + type + "-----\n";
         }
 
         int port() {
