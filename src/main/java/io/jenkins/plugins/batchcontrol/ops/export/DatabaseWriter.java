@@ -781,8 +781,12 @@ final class DatabaseWriter implements BatchWriter {
 
     /**
      * Test connection (design section 8): connects with the given values and reports the TLS mode,
-     * the table version (or "none yet") and whether the role may create the tables, or insert and
-     * update them. A role that may also delete or truncate rows of any table, or update
+     * the table version (or "none yet") and whether the role may create the tables, or has exactly
+     * the rights the writer uses (design section 11 "Privileges"): USAGE on the schema, SELECT on
+     * every {@code bc_*} table, INSERT on every {@code bc_*} table except {@code bc_schema_version},
+     * and UPDATE on the current tables. Each missing right is named with its table, a missing
+     * SELECT on {@code bc_schema_version} included, rather than the SQL state of a refused read
+     * (e2e-24 F-4, F-5). A role that may also delete or truncate rows of any table, or update
      * {@code bc_event} or a history table, gets a warning naming those rights: past rows could be
      * changed through it (design section 12, security-42 S-42-05). Writes nothing; never shows the
      * password.
@@ -810,11 +814,12 @@ final class DatabaseWriter implements BatchWriter {
                     }
                 }
             }
-            int version = version(c, schema);
-            if (version > KNOWN_VERSION) {
-                return FormValidation.error("Connected (" + mode + "), but the " + newerVersion(version) + ".");
+            // Without USAGE no table of the schema can even be named, so it is asked for first.
+            if (!privilege(c, "SELECT has_schema_privilege(?, 'USAGE')", schema)) {
+                return FormValidation.warning("Connected (" + mode + "). This role lacks USAGE on schema " + schema
+                        + ", which the plugin needs to reach its tables. Ask a database administrator to grant it.");
             }
-            if (version == 0) {
+            if (!exists(c, schema, "bc_schema_version")) {
                 if (!privilege(c, "SELECT has_schema_privilege(?, 'CREATE')", schema)) {
                     return FormValidation.warning("Connected (" + mode + "). Tables: none yet, and this role may not create"
                             + " them in schema " + schema + ". Ask a database administrator to create the tables, or to grant"
@@ -824,32 +829,45 @@ final class DatabaseWriter implements BatchWriter {
                         + schema + ".");
             }
             Map<String, Rights> rights = new LinkedHashMap<>();
+            List<String> absent = new ArrayList<>();
             for (String table : ALL_TABLES) {
-                rights.put(table, rights(c, schema + "." + table));
+                if (exists(c, schema, table)) {
+                    rights.put(table, rights(c, schema + "." + table));
+                } else {
+                    absent.add(table);
+                }
             }
             Map<String, List<String>> missing = new LinkedHashMap<>();
             Map<String, List<String>> excess = new LinkedHashMap<>();
             for (Map.Entry<String, Rights> r : rights.entrySet()) {
                 String table = r.getKey();
                 Rights has = r.getValue();
-                boolean inserted = table.equals("bc_event") || HISTORY_TABLES.contains(table) || UPDATED_TABLES.contains(table);
+                boolean versionTable = table.equals("bc_schema_version");
                 boolean updated = UPDATED_TABLES.contains(table);
-                boolean read = updated || table.equals("bc_schema_version");
-                note(missing, "SELECT", table, read && !has.select());
-                note(missing, "INSERT", table, inserted && !has.insert());
+                note(missing, "SELECT", table, !has.select());
+                note(missing, "INSERT", table, !versionTable && !has.insert());
                 note(missing, "UPDATE", table, updated && !has.update());
-                note(excess, "UPDATE", table, !updated && !table.equals("bc_schema_version") && has.update());
+                note(excess, "UPDATE", table, !updated && !versionTable && has.update());
                 note(excess, "DELETE", table, has.delete());
                 note(excess, "TRUNCATE", table, has.truncate());
             }
-            String state = "Connected (" + mode + "). Tables: version " + version
-                    + (version < KNOWN_VERSION ? " (this plugin migrates them to " + KNOWN_VERSION + ", which needs the right to"
-                            + " create and alter them)" : "");
-            if (missing.isEmpty() && excess.isEmpty()) {
+            // The version is read only with the right to read it: a missing SELECT is named below.
+            Rights versionRights = rights.get("bc_schema_version");
+            Integer version = versionRights != null && versionRights.select() ? version(c, schema) : null;
+            if (version != null && version > KNOWN_VERSION) {
+                return FormValidation.error("Connected (" + mode + "), but the " + newerVersion(version) + ".");
+            }
+            String state = "Connected (" + mode + "). Tables: " + (version == null ? "present, version not readable"
+                    : "version " + version + (version < KNOWN_VERSION ? " (this plugin migrates them to " + KNOWN_VERSION
+                            + ", which needs the right to create and alter them)" : ""));
+            if (missing.isEmpty() && excess.isEmpty() && absent.isEmpty()) {
                 return FormValidation.ok(state + "; this role may insert and update them, and may not delete or change past"
                         + " rows.");
             }
             StringBuilder text = new StringBuilder(state).append('.');
+            if (!absent.isEmpty()) {
+                text.append(" Missing tables: ").append(String.join(", ", absent)).append('.');
+            }
             if (!missing.isEmpty()) {
                 text.append(" This role lacks ").append(rightsText(missing)).append(", which the plugin needs to write.");
             }
@@ -863,6 +881,16 @@ final class DatabaseWriter implements BatchWriter {
             return FormValidation.error("Connected (" + mode + "), but the check failed: " + describe(e) + ".");
         } finally {
             closeQuietly(c);
+        }
+    }
+
+    /** Whether table {@code table} exists in {@code schema} (both identifiers of the plugin). */
+    private static boolean exists(Connection c, String schema, String table) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("SELECT to_regclass(?) IS NOT NULL")) {
+            ps.setString(1, quoted(schema) + "." + identifier(table));
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() && rs.getBoolean(1);
+            }
         }
     }
 

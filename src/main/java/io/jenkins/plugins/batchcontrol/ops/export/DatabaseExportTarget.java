@@ -342,8 +342,13 @@ public class DatabaseExportTarget extends ExportTarget {
         }
 
         /**
-         * Test connection (contract section 3): connects with the values of the block, saved or not,
-         * and reports the TLS mode, the table version and whether the role may write. Writes nothing.
+         * Test connection (contract section 3; design sections 8 and 11 "Privileges"): connects with
+         * the values of the block, saved or not, and reports the TLS mode, the table version (or
+         * "none yet" and whether the role may create the tables), each right the role lacks of those
+         * the writer uses (USAGE on the schema, SELECT on every {@code bc_*} table, INSERT on every
+         * {@code bc_*} table except {@code bc_schema_version}, UPDATE on the current tables), and the
+         * rights it should not have (DELETE or TRUNCATE on any table, UPDATE on {@code bc_event} or a
+         * history table). Writes nothing; never shows the password ({@link DatabaseWriter#test}).
          */
         @Restricted(NoExternalUse.class)
         @RequirePOST
