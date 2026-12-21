@@ -155,6 +155,12 @@ def a = rt.getMethod('getAgent').invoke(null); a.dump(false); return 'dumped ses
     # e2e-31: the mock webhook receiver r31/channels.py starts on the project's network (it removes it itself; this
     # covers a step killed by its timeout); it is no compose service, so it must go before the network does
     if [ "${BC_KEEP:-0}" != 1 ]; then docker rm -f "$JENKINS_CONTAINER-r31-receiver" >/dev/null 2>&1 || true; fi
+    # e2e-32 #220: the smoke servers r32/export.py section W starts on the project's network (removed by the driver too)
+    if [ "${BC_KEEP:-0}" != 1 ]; then
+      for c in $(docker ps -aq --filter label=bc-r32-smoke=1 --filter "name=$BC_CONTAINER-export-" 2>/dev/null); do
+        docker rm -f -v "$c" >/dev/null 2>&1 || true
+      done
+    fi
     if [ "${BC_KEEP:-0}" != 1 ]; then compose down -v --remove-orphans >/dev/null 2>&1; fi
   fi
   # gap H3: the upgrade unit's own controller (h3/upgrade.py removes it itself; this covers a step killed by its timeout)

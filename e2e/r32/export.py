@@ -1,8 +1,10 @@
 """e2e-32 (D-89 record export, SPEC item 14's nine (D-89) lines, docs/DESIGN-RECORD-EXPORT.md sections 4-12; report
 docs/reports/e2e-24.md): record export against a real PostgreSQL 17 with TLS and a real https webhook receiver
-(compose.export.yml), through the real screens, with real container stops and a SIGKILL.
+(compose.export.yml), through the real screens, with real container stops and a SIGKILL; since #220 (design 11a) also
+against real MySQL 8.4 and MariaDB 11.4 servers with TLS (sections P..W, after U), and a short pass on MySQL 9.7 and
+MariaDB 10.11 and 11.8.
 
-usage: python r32/export.py [ABCDFGHIJLNMKEU]   rows: r32/out/export.jsonl, shots: screenshots/run-32/R32-*.png
+usage: python r32/export.py [ABCDFGHIJLNMKEUPQRTVXW]   rows: r32/out/export.jsonl, shots: screenshots/run-32/R32-*.png
 (BC_R32_DOC_IMAGES=1 also writes docs/images/record-export-*.png). Needs the stack of compose.export.yml.
 
 Every verdict reads two sides: the rows in PostgreSQL (`docker exec psql` as the superuser, reading only) or the
@@ -79,8 +81,39 @@ E  (SIGKILL) a burst of run requests while the targets deliver, docker kill -s K
 U  U+0000 in a build parameter: the stored run record keeps it (stored as before D-89, SG-D89-04), every database
    target delivers it with U+FFFD in its place (design 11 rule 6) under the event id of the line as stored (last:
    before security-42 it stops every database target).
+P  (#220) MySQL 8.4 and MariaDB 11.4, arranged as a DBA would (root over each server's socket): on MySQL the tables of
+   bc_my84 made by the owner's run of the shipped ops/sql/mysql/V1__tables.sql (${collation} = utf8mb4_0900_bin) and
+   bc_writer (caching_sha2_password) with exactly design 11's rights on them; on MariaDB bc_owner with all rights on
+   the empty bc_mdb. As the administrator in the browser: the new block's defaults (port 3306, verify-full, no schema),
+   Test connection for each (version 1 and the writer's rights; none yet and may create), and three blocks saved at
+   once: my84, mdb114 and the PostgreSQL comparison target pg-cmp, all Everything retained. One CONFIG_CHANGE naming
+   the three with their start point and no setting value; Delivering; no password or JDBC URL in the page or the log;
+   13 tables at version 1 on both servers; every login over TLS (the servers' general logs).
+Q  an approval flow, a rejection and a configuration change: on both servers the request, its transitions with their
+   actors, "who approved run X" in SQL, the rejection and bc_change; every table holds the same rows as pg-cmp (every
+   column, times to the microsecond, JSON by value); every text column in utf8mb4_0900_bin (MySQL, T-14-125) or
+   utf8mb4_nopad_bin (MariaDB); on MySQL a value differing only by case or a trailing space is another value.
+R  docker stop of MySQL: a save, a run request and an approval; the block says Not delivered with a fixed failure text;
+   docker start, Retry now in the browser: caught up (the full caching_sha2_password authentication with verify-full),
+   every record exactly once, still the same rows as pg-cmp.
+T  (T-14-127, T-14-128) caching_sha2_password with require in the browser: the TLS mode field's warning, Test
+   connection refused and says why, saved Not delivered, no login; verify-ca refused, verify-full connects; through a
+   loopback address of the controller (r32/Forward.java in the Jenkins container) with require it delivers;
+   MariaDB ed25519 (Test connection in all three modes) delivers with require; mysql_native_password with require on
+   MySQL 8.4 as installed (authentication_policy '*,,'; if refused, a NOTE with the policy naming it first); a PAM account
+   (r32/mariadb-pam) and MySQL's sha256_password are refused, and the PAM server never receives the password (its
+   pam_exec log stays empty, while the server's own client's password does appear there); verify-full to
+   export-mysql-alias, not in the certificate: the fixed TLS text in Test connection and on the saved target.
+V  (T-14-126) another session holds bc_event for 45 s on both servers: each batch is stopped by the session's 30 s
+   limit, then sent again; the change arrives once.
+X  manager: the read-only table names "Database (MySQL / MariaDB)" and "Database (PostgreSQL)", and no host,
+   database, credential id or password.
+W  MySQL 9.7 (caching_sha2_password, verify-full), MariaDB 10.11 (mysql_native_password, verify-full) and 11.8 (parsec,
+   require), started on the stack's network by this driver: each target creates the 13 tables at version 1 in the
+   flavour's collation and delivers one new run; the containers are removed.
 Z  cleanup: retention 24, the plugin clock reset, pending r32 requests cancelled, open r32 windows revoked, the JCasC
-   file removed, the targets and the r32 credentials removed (a dev stack keeps working).
+   file removed, the targets and the r32 credentials removed (a dev stack keeps working), W's containers and the
+   forwarder removed.
 """
 import json
 import re
@@ -203,7 +236,7 @@ def target_changes(detail):
     ("exportTargets: [database(name=x, ..., startPoint=NOW, enabled=true)] -> [...]")."""
     out = {}
     for op, kind, name, start, month, fields in re.findall(
-            r"(added|removed|changed) (database|webhook) target ([A-Za-z0-9._-]+)"
+            r"(added|removed|changed) (database|mysql|webhook) target ([A-Za-z0-9._-]+)"
             r"(?: \(start point ([A-Z_]+)(?: (\d{4}-\d{2}))?\))?(?:: ([A-Za-z, ]+?))?(?=; |$)", detail or ""):
         out[name] = {"op": op, "kind": kind, "start": (start + (" " + month if month else "")) or None,
                      "fields": [f.strip() for f in fields.split(",") if f.strip()]}
@@ -370,8 +403,10 @@ def sec_A():
     if lib.DOC_IMAGES:
         menu = p.locator(".jenkins-dropdown:visible").first
         lib.frame_and_write(p, "record-export-add-menu", [menu], [menu, entry.first], pad=(110, 24))
-    check("A", "[design 8] 'Add target' offers exactly the two kinds: Database (PostgreSQL) and Webhook",
-          items == ["Database (PostgreSQL)", "Webhook"] and blocks0 == 0, items=items, blocks_before=blocks0)
+    check("A", "[design 8, 11a] with the PostgreSQL API and MariaDB API plugins installed, 'Add target' offers exactly "
+               "the three kinds, in this order: Database (PostgreSQL), Database (MySQL / MariaDB), Webhook",
+          items == ["Database (PostgreSQL)", "Database (MySQL / MariaDB)", "Webhook"] and blocks0 == 0, items=items,
+          blocks_before=blocks0)
     p.keyboard.press("Escape")
     p.wait_for_timeout(300)
     blk = lib.add_block(p, "Database (PostgreSQL)")
@@ -1518,10 +1553,11 @@ def sec_N():
     byname = {r[0]: r for r in rows}
     hint = "Only a Jenkins administrator (Overall/Administer) can add, change, remove or resend record export targets."
     check("N", "[SPEC 14 D-89 #8, design 8] a BatchControl/Manage holder sees the read-only table (Name, Kind, Status, "
-               "Records, Diffs and console tails, Start point, Last delivered), one row per target with its kind and "
+               "Records, Diffs and console tails, Start point, Last delivered), one row per target with its kind "
+               "('Database (PostgreSQL)' since 3a2e9728, 'Webhook') and "
                "start point, the administrator-only sentence, no input or button, no credential, URL or secret",
           heads == ["Name", "Kind", "Status", "Records", "Diffs and console tails", "Start point", "Last delivered"]
-          and set(byname) == set(names) and byname.get("audit-main", [None] * 7)[1] == "Database"
+          and set(byname) == set(names) and byname.get("audit-main", [None] * 7)[1] == "Database (PostgreSQL)"
           and byname.get("hook", [None] * 7)[1] == "Webhook" and byname.get("audit-main", [None] * 7)[5] == "Everything retained"
           and ("f-now" not in names or byname.get("f-now", [None] * 7)[5] == "From now")
           and ("audit-diffs" not in names or byname.get("audit-diffs", [None] * 7)[4] == "Included")
@@ -1933,8 +1969,722 @@ def sec_U():
     lib.compare("U", "audit-main", "bc_main", scope_all(S["mark_A"]), timeout=90)
 
 
+# ---------------------------------------------------------------- P..W: MySQL / MariaDB targets (#220, design 11a)
+MYC = {"owner": "r32-my-owner", "writer": "r32-my-writer", "native": "r32-my-native", "sha2": "r32-my-sha2",
+       "sha256": "r32-my-sha256", "mdb": "r32-mdb-owner", "ed": "r32-mdb-ed", "pam": "r32-mdb-pam"}
+MY_KIND = "Database (MySQL / MariaDB)"
+MY_UPDATED = ["bc_source", "bc_run_request", "bc_grant_request", "bc_activation_request", "bc_grant",
+              "bc_activation_state", "bc_incident"]
+MY_DBS = ["bc_my84", "bc_my_native", "bc_my_loop"]
+MDB_DBS = ["bc_mdb", "bc_mdb_ed"]
+AUTH_REFUSED = "the server asked for an authentication method this plugin does not allow"
+TLS_FAILED = ("the TLS handshake failed: the server's certificate is not trusted by the Java trust store of the "
+              "controller, or the server's TLS is not usable")
+SHA2_HINT = ("With verify-ca or require to a host that is not a loopback address, this plugin does not allow "
+             "caching_sha2_password (MySQL's default), which can send the password itself to a server whose certificate "
+             "was not checked. Choose verify-full, or give the account mysql_native_password, client_ed25519 or parsec.")
+METHODS_HINT = "This plugin allows mysql_native_password, client_ed25519, parsec and caching_sha2_password only."
+SHA2_WARNING = ("An account that uses caching_sha2_password, MySQL's default, cannot log in with verify-ca or require "
+                "to a host that is not a loopback address: that method can send the password itself, and these modes do "
+                "not check that the certificate belongs to this host. Choose verify-full, or give the account "
+                "mysql_native_password, client_ed25519 or parsec.")
+# the fixed failure texts a MySQL / MariaDB target shows (design 8: an SQL state or a fixed failure kind)
+MY_FIXED = re.compile(r"^(SQL state [0-9A-Z]{5}|cannot connect|" + re.escape(TLS_FAILED) + "|"
+                      + re.escape(AUTH_REFUSED) + "|the server does not offer TLS)$")
+FORWARD_PORT = 13306
+FORWARD_PID = "/tmp/r32-forward.pid"
+
+
+def my_pw(key):
+    """A fresh password for database account `key`, remembered as a secret no page, record or log may show."""
+    if key not in S["pw"]:
+        S["pw"][key] = "r32-" + lib.secret_token(12)
+        S["secrets"].append((f"password of {key}", S["pw"][key]))
+    return S["pw"][key]
+
+
+def shipped_mysql_ddl(collation):
+    """ops/sql/mysql/V1__tables.sql as the plugin in the controller carries it, with ${collation} filled in as its header
+    tells a database administrator to do."""
+    text = gv("""def u = jenkins.model.Jenkins.get().pluginManager.uberClassLoader
+  .getResource('io/jenkins/plugins/batchcontrol/ops/sql/mysql/V1__tables.sql')
+return u == null ? 'MISSING' : u.getText('UTF-8')""")
+    if text.startswith("MISSING") or "CREATE TABLE" not in text or "${collation}" not in text:
+        raise RuntimeError("the plugin carries no ops/sql/mysql/V1__tables.sql with ${collation}")
+    return text.replace("${collation}", collation)
+
+
+def fill_my_block(blk, name, host, database, cred, tls="VERIFY_FULL", port=3306):
+    blk.locator("input[name='_.name']").fill(name)
+    blk.locator("input[name='_.host']").fill(host)
+    blk.locator("input[name='_.port']").fill(str(port))
+    blk.locator("input[name='_.database']").fill(database)
+    lib.pick(blk, "tlsMode", tls)
+    lib.pick(blk, "credentialsId", cred)
+
+
+def arrange_my():
+    """P's arrangement, as a database administrator does it (root over each server's local socket): on MySQL 8.4 the
+    databases bc_my84 (the tables made by the owner's run of the shipped script), bc_my_native and bc_my_loop; bc_owner
+    (all rights on bc_my84), bc_writer (exactly design 11's rights on bc_my84's tables, caching_sha2_password, MySQL's
+    default), bc_native (mysql_native_password), bc_sha2 (caching_sha2_password) and bc_sha256 (sha256_password), the
+    last three with all rights on their database; on MariaDB 11.4 bc_mdb and bc_mdb_ed, bc_owner (all rights on bc_mdb:
+    the target creates the tables), bc_ed (ed25519) and bc_pam (PAM, r32/mariadb-pam); the PostgreSQL schema bc_cmp of
+    bc_owner for the comparison target; a credential of scope System per account."""
+    lib.my_ready(lib.MY)
+    lib.my_ready(lib.MDB)
+    pw = {k: my_pw("my_" + k) for k in MYC}
+    sql = "\n".join(f"DROP DATABASE IF EXISTS {d}; CREATE DATABASE {d};" for d in MY_DBS) + f"""
+DROP USER IF EXISTS bc_owner, bc_writer, bc_native, bc_sha2, bc_sha256;
+CREATE USER bc_owner IDENTIFIED WITH caching_sha2_password BY '{pw['owner']}';
+GRANT ALL ON bc_my84.* TO bc_owner;
+CREATE USER bc_writer IDENTIFIED WITH caching_sha2_password BY '{pw['writer']}';
+CREATE USER bc_native IDENTIFIED WITH mysql_native_password BY '{pw['native']}';
+GRANT ALL ON bc_my_native.* TO bc_native;
+CREATE USER bc_sha2 IDENTIFIED WITH caching_sha2_password BY '{pw['sha2']}';
+GRANT ALL ON bc_my_loop.* TO bc_sha2;
+CREATE USER bc_sha256 IDENTIFIED WITH sha256_password BY '{pw['sha256']}';
+GRANT ALL ON bc_my_loop.* TO bc_sha256;"""
+    rc, _, err = lib.my_sql(lib.MY, sql)
+    assert rc == 0, err
+    rc, _, err = lib.my_sql(lib.MY, shipped_mysql_ddl("utf8mb4_0900_bin"), db="bc_my84", user="bc_owner",
+                            password=pw["owner"], tcp_host="export-mysql")
+    assert rc == 0, f"the owner's run of the shipped script: {err}"
+    grants = []
+    for t in lib.TABLES:
+        privs = ["SELECT"] + (["INSERT"] if t != "bc_schema_version" else []) + (["UPDATE"] if t in MY_UPDATED else [])
+        grants.append(f"GRANT {', '.join(privs)} ON bc_my84.{t} TO bc_writer;")
+    rc, _, err = lib.my_sql(lib.MY, "\n".join(grants))
+    assert rc == 0, err
+    sql = "\n".join(f"DROP DATABASE IF EXISTS {d}; CREATE DATABASE {d};" for d in MDB_DBS) + f"""
+DROP USER IF EXISTS bc_owner, bc_ed, bc_pam;
+CREATE USER bc_owner IDENTIFIED BY '{pw['mdb']}';
+GRANT ALL ON bc_mdb.* TO bc_owner;
+CREATE USER bc_ed IDENTIFIED VIA ed25519 USING PASSWORD('{pw['ed']}');
+GRANT ALL ON bc_mdb_ed.* TO bc_ed;
+CREATE USER bc_pam IDENTIFIED VIA pam USING 'mariadb';
+GRANT ALL ON bc_mdb_ed.* TO bc_pam;"""
+    rc, _, err = lib.my_sql(lib.MDB, sql)
+    assert rc == 0, err
+    subprocess.run(["docker", "exec", lib.MDB, "rm", "-f", "/tmp/r32-pam-received"], capture_output=True)
+    rc, out = psql("DROP SCHEMA IF EXISTS bc_cmp CASCADE;\nCREATE SCHEMA bc_cmp AUTHORIZATION bc_owner;")
+    assert rc == 0, out
+    users = {"owner": "bc_owner", "writer": "bc_writer", "native": "bc_native", "sha2": "bc_sha2", "sha256": "bc_sha256",
+             "mdb": "bc_owner", "ed": "bc_ed", "pam": "bc_pam"}
+    for k, cid in MYC.items():
+        lib.ensure_userpass(cid, users[k], pw[k], f"e2e-32 {'MariaDB' if k in ('mdb', 'ed', 'pam') else 'MySQL'} "
+                                                  f"account {users[k]}")
+    shapes = {r["user"]: r["plugin"] for r in lib.my_rows(lib.MY, "SELECT user, plugin FROM mysql.user WHERE user LIKE 'bc\\_%'")}
+    shapes_m = {r["User"]: r["plugin"] for r in lib.my_rows(lib.MDB, "SELECT User, plugin FROM mysql.user WHERE User LIKE 'bc\\_%'")}
+    note("P", "the accounts' authentication methods", mysql=shapes, mariadb=shapes_m,
+         mysql_version=lib.my_one(lib.MY, "SELECT VERSION() AS v"), mariadb_version=lib.my_one(lib.MDB, "SELECT VERSION() AS v"))
+    S["my_arranged"] = True
+
+
+def my_dbs():
+    """(label, container, database, flavour collation) of the two targets of P."""
+    return [("my84", lib.MY, "bc_my84", "utf8mb4_0900_bin"), ("mdb114", lib.MDB, "bc_mdb", "utf8mb4_nopad_bin")]
+
+
+def sec_P():
+    arrange_my()
+    marks = {"my": lib.my_log_mark(lib.MY), "mdb": lib.my_log_mark(lib.MDB)}
+    s = Session("admin", fresh=True)
+    s.go(lib.CONFIG)
+    p = s.page
+    blk = lib.add_block(p, MY_KIND)
+    blk.locator("select[name='_.tlsMode'] option[value='VERIFY_FULL']").wait_for(state="attached", timeout=15000)
+    title = blk.locator(".repeated-chunk__header").first.inner_text().strip()
+    st_new = blk.locator("[data-batch-control-export-status]").first.inner_text().strip()
+    defaults = {"port": blk.locator("input[name='_.port']").input_value(),
+                "tls": blk.locator("select[name='_.tlsMode']").input_value(),
+                "schema_fields": blk.locator("input[name='_.schema']").count(),
+                "database_fields": blk.locator("input[name='_.database']").count(),
+                "buttons": {b: blk.get_by_role("button", name=b).count() for b in ("Test connection", "Resend…", "Retry now")}}
+    check("P", "[design 8, 11a; contract 12] Add target -> Database (MySQL / MariaDB): the block 'Database target (MySQL / "
+               "MariaDB)' says 'New target. Nothing is sent until you save.', defaults port 3306 and TLS verify-full, a "
+               "Database field and no Schema field (MySQL has no schemas), Test connection but no Resend... or Retry now",
+          title.startswith("Database target (MySQL / MariaDB)") and st_new == "New target. Nothing is sent until you save."
+          and defaults == {"port": "3306", "tls": "VERIFY_FULL", "schema_fields": 0, "database_fields": 1,
+                           "buttons": {"Test connection": 1, "Resend…": 0, "Retry now": 0}},
+          title=title, status=st_new, defaults=defaults)
+    fill_my_block(blk, "my84", "export-mysql", "bc_my84", MYC["writer"])
+    warn_full = lib.field_message(blk, "tlsMode", p)
+    before = lib.my_rows(lib.MY, "SELECT (SELECT count(*) FROM bc_my84.bc_event) AS events,"
+                                 " (SELECT count(*) FROM bc_my84.bc_source) AS sources")
+    answer = lib.button_answer(blk, p, "Test connection", r"Connected|Could not connect")
+    lib.shoot(s, blk, "R32-P-mysql-test-connection")
+    after = lib.my_rows(lib.MY, "SELECT (SELECT count(*) FROM bc_my84.bc_event) AS events,"
+                                " (SELECT count(*) FROM bc_my84.bc_source) AS sources")
+    check("P", "[design 8, 11, 11a] MySQL 8.4, the writer bc_writer (caching_sha2_password; exactly design 11's rights on "
+               "tables an owner made with the shipped ops/sql/mysql/V1__tables.sql, ${collation} = utf8mb4_0900_bin), "
+               "verify-full: Test connection answers 'Connected (TLS mode verify-full). Tables: version 1; this account "
+               "may insert and update them, and may not delete or change past rows.', writes nothing, and the TLS mode "
+               "field shows no warning",
+          answer == "Connected (TLS mode verify-full). Tables: version 1; this account may insert and update them, and "
+                    "may not delete or change past rows." and before == after == [{"events": "0", "sources": "0"}]
+          and warn_full == "", answer=answer, rows_before=before, rows_after=after, tls_field=warn_full)
+    blk2 = lib.add_block(p, MY_KIND)
+    fill_my_block(blk2, "mdb114", "export-mariadb", "bc_mdb", MYC["mdb"])
+    answer2 = lib.button_answer(blk2, p, "Test connection", r"Connected|Could not connect")
+    check("P", "[design 8, 11a] MariaDB 11.4, the owner bc_owner on an empty database, verify-full: Test connection "
+               "answers 'Connected (TLS mode verify-full). Tables: none yet; this account may create them in database "
+               "bc_mdb.' and creates nothing",
+          answer2 == "Connected (TLS mode verify-full). Tables: none yet; this account may create them in database bc_mdb."
+          and lib.my_tables(lib.MDB, "bc_mdb") == [], answer=answer2, tables=lib.my_tables(lib.MDB, "bc_mdb"))
+    blk3 = lib.add_block(p, "Database (PostgreSQL)")
+    lib.fill_db_block(blk3, "pg-cmp", "bc_cmp", CRED["bc_owner"])
+    S["mark_P"] = outbox_mark()
+    since = lib.now_ms()
+    lib.save_config(p)
+    S["created_P"] = since
+    lib.poll(lambda: len(lib.my_tables(lib.MDB, "bc_mdb")) == 13, timeout=90, interval=1, what="13 tables in bc_mdb")
+    recs = cfg_changes_since(since)
+    detail = recs[-1]["detail"] if recs else ""
+    tc = target_changes(detail)
+    values = {"MySQL host": "export-mysql", "MariaDB host": "export-mariadb", "database bc_my84": "bc_my84",
+              "database bc_mdb": "bc_mdb", "schema bc_cmp": "bc_cmp", "port": "3306", "TLS mode": "VERIFY_FULL",
+              **{f"credential id {c}": c for c in (MYC["writer"], MYC["mdb"], CRED["bc_owner"])}}
+    check("P", "[design 8 'Recording', 9; security-42 S-42-04] the save wrote one CONFIG_CHANGE by admin naming the three "
+               "new targets with their start point ('added mysql target my84 (start point ALL_RETAINED)', the same for "
+               "mdb114, 'added database target pg-cmp ...') and no setting value: no host, port, database, schema, TLS "
+               "mode, credential id, password or JDBC URL",
+          len(recs) == 1 and recs[0]["user"] == "admin"
+          and tc == {"my84": {"op": "added", "kind": "mysql", "start": "ALL_RETAINED", "fields": []},
+                     "mdb114": {"op": "added", "kind": "mysql", "start": "ALL_RETAINED", "fields": []},
+                     "pg-cmp": {"op": "added", "kind": "database", "start": "ALL_RETAINED", "fields": []}}
+          and not [k for k, v in values.items() if v in detail] and not secrets_in(detail) and "jdbc:" not in detail,
+          records=[(r["user"], r["detail"][:500]) for r in recs], targets=tc,
+          values_found=[k for k, v in values.items() if v in detail], secrets=secrets_in(detail))
+    st = all_caught_up(["my84", "mdb114", "pg-cmp"], timeout=240)
+    s.go(lib.CONFIG)
+    p = s.page
+    boxes = {n: lib.status_box(p, n) for n in ("my84", "mdb114")}
+    html = p.content()
+    blk_my = lib.chunk_of(p, "my84")
+    lib.shoot(s, blk_my, "R32-P-mysql-delivering")
+    if lib.DOC_IMAGES:
+        lib.frame_and_write(p, "record-export-mysql", [blk_my.locator("[data-batch-control-export-status]").first],
+                            blk_my, pad=(16, 16))
+    log = jenkins_log()
+    check("P", "[design 8] after Save both MySQL / MariaDB blocks say 'Delivering. Last delivered <time>. Nothing "
+               "unsent.'; no database password and no JDBC URL in the page or the Jenkins log",
+          all(k == "DELIVERING" and re.match(r"^Delivering\. Last delivered .+\. Nothing unsent\.$", t) for k, t in
+              boxes.values()) and not secrets_in(html) and "jdbc:" not in html and not secrets_in(log)
+          and "jdbc:mariadb" not in log, status=st, boxes=boxes, page=secrets_in(html), log=secrets_in(log),
+          jdbc_in_log="jdbc:mariadb" in log)
+    s.done()
+    ver = {d: lib.my_rows(ct, f"SELECT version FROM {d}.bc_schema_version") for _, ct, d, _ in my_dbs()}
+    tabs = {d: lib.my_tables(ct, d) for _, ct, d, _ in my_dbs()}
+    check("P", "[design 11, 11a] both databases hold the 13 tables at bc_schema_version 1: bc_my84 from the shipped "
+               "script, bc_mdb created by the target with its owner's rights",
+          all(sorted(v) == sorted(lib.TABLES) for v in tabs.values()) and all(v == [{"version": "1"}] for v in ver.values()),
+          tables={k: len(v) for k, v in tabs.items()}, version=ver)
+    logins = {"bc_writer": lib.my_logins(lib.MY, "bc_writer", marks["my"]),
+              "bc_owner (MariaDB)": lib.my_logins(lib.MDB, "bc_owner", marks["mdb"])}
+    check("P", "[design 8, 11a] every connection Jenkins opened was authorised over TLS (the servers' general logs: each "
+               "'Connect' of bc_writer on MySQL and of bc_owner on MariaDB says 'using SSL/TLS')",
+          all(v and all("using SSL/TLS" in l for _, l in v) for v in logins.values()),
+          logins={k: [l for _, l in v][:3] + [len(v)] for k, v in logins.items()})
+    S["my_ready"] = True
+
+
+def same_rows_settled(schema, ct, db, names, timeout=60):
+    """lib.same_rows once both targets are caught up; read again while they differ (the stack's timer jobs write records
+    in the background, which one target may have before the other) until they agree or `timeout` passes."""
+    end = time.time() + timeout
+    while True:
+        all_caught_up(names)
+        diff = lib.same_rows(schema, ct, db)
+        bad = {t: v for t, v in diff.items() if v["only_pg"] or v["only_my"] or v["columns"]}
+        if not bad or time.time() >= end:
+            return diff, bad
+        time.sleep(3)  # noqa: a background record arriving at one target first; read both again
+
+
+def need_my():
+    if not S.get("my_ready"):
+        raise RuntimeError("skipped: the MySQL / MariaDB targets of P are not delivering")
+
+
+def sec_Q():
+    need_my()
+    pw = "r32-Pw-" + lib.secret_token(9)
+    S["secrets"].append(("SECRET parameter value (Q)", pw))
+    since = lib.now_ms()
+    st, rid, _ = timed_request("r32 mysql approval flow", secret=pw)
+    d1 = lib.decide(A1, "requests", rid, "approve", "r32 mysql go ahead")
+    end = lib.L30.L29.wait_status(rid, ["EXECUTED"], timeout=180)
+    builds = lib.L30.runs_of_request(rid).get("builds", [])
+    run_id = builds[0] if builds else None
+    st2, rid2, _ = timed_request("r32 mysql to be rejected")
+    d2 = lib.decide(A1, "requests", rid2, "reject", "r32 mysql not today")
+    sv = save_job(CFGJOB, "e2e-32 Q: a configuration change for the MySQL / MariaDB targets")[0]
+    ch = [r for r in lib.records(["CONFIGURE"], since=since, target=CFGJOB)]
+    check("Q", "precondition: requester's request approved by approver-1 and run, a second request rejected, an "
+               "administrator's save of r32-cfg recorded (CONFIGURE)",
+          end.get("status") == "EXECUTED" and run_id and d1 in (200, 302) and d2 in (200, 302) and sv == 200
+          and len(ch) == 1, executed=end.get("status"), run=run_id, approve=d1, reject=d2, save=sv, changes=len(ch))
+    cid = ch[0]["id"] if ch else None
+    all_caught_up(["my84", "mdb114", "pg-cmp"])
+    for label, ct, db, _ in my_dbs():
+        rr = lib.my_rows(ct, f"SELECT requester, decided_by, status, job_full_name, reason, executed_run_id,"
+                             f" decision_comment, self_approved FROM {db}.bc_run_request WHERE id = '{rid}'")
+        tr = lib.my_rows(ct, f"SELECT from_status, to_status, actor, request_kind FROM {db}.bc_request_transition"
+                             f" WHERE request_id = '{rid}' ORDER BY at, event_id")
+        who = lib.my_rows(ct, f"SELECT rr.decided_by FROM {db}.bc_run r JOIN {db}.bc_run_request rr ON rr.instance_id ="
+                              f" r.instance_id AND rr.id = r.run_request_id WHERE r.run_id = '{run_id}'")
+        rj = lib.my_rows(ct, f"SELECT status, decided_by, decision_comment FROM {db}.bc_run_request WHERE id = '{rid2}'")
+        tj = lib.my_rows(ct, f"SELECT from_status, to_status, actor FROM {db}.bc_request_transition"
+                             f" WHERE request_id = '{rid2}' ORDER BY at, event_id")
+        chg = lib.my_rows(ct, f"SELECT change_type, target, changed_by, has_diff, diff, event_id FROM {db}.bc_change"
+                              f" WHERE change_id = '{cid}'")
+        chain = all(tr[i]["from_status"] == tr[i - 1]["to_status"] for i in range(1, len(tr)))
+        check("Q", f"[SPEC 14 D-89 #1, design 11, 11a] {label} ({db}): bc_run_request of the approved request (requester, "
+                   "decided_by approver-1, EXECUTED, the job, reason, comment, executed run, not self-approved); its "
+                   "transitions PENDING by requester, PENDING->APPROVED by approver-1, ... ->EXECUTED, kind RUN; 'who "
+                   "approved run X' in SQL answers approver-1",
+              rr == [{"requester": R, "decided_by": A1, "status": "EXECUTED", "job_full_name": PAY,
+                      "reason": "r32 mysql approval flow", "executed_run_id": run_id,
+                      "decision_comment": "r32 mysql go ahead", "self_approved": "0"}]
+              and len(tr) >= 3 and tr[0]["from_status"] is None and tr[0]["to_status"] == "PENDING" and tr[0]["actor"] == R
+              and tr[1] == {"from_status": "PENDING", "to_status": "APPROVED", "actor": A1, "request_kind": "RUN"}
+              and tr[-1]["to_status"] == "EXECUTED" and chain and who == [{"decided_by": A1}],
+              request=rr, transitions=tr, who_approved=who, run=run_id)
+        check("Q", f"[design 11] {label} ({db}): the rejection (REJECTED by approver-1 with the comment; PENDING by "
+                   "requester, then PENDING->REJECTED by approver-1) and the configuration change in bc_change "
+                   "(CONFIGURE of r32-cfg by admin, has_diff true, diff NULL without the option)",
+              rj == [{"status": "REJECTED", "decided_by": A1, "decision_comment": "r32 mysql not today"}]
+              and [(t["from_status"], t["to_status"], t["actor"]) for t in tj] == [(None, "PENDING", R),
+                                                                                   ("PENDING", "REJECTED", A1)]
+              and len(chg) == 1 and chg[0]["change_type"] == "CONFIGURE" and chg[0]["target"] == CFGJOB
+              and chg[0]["changed_by"] == "admin" and chg[0]["has_diff"] == "1" and chg[0]["diff"] is None,
+              rejected=rj, transitions=tj, change=chg)
+    for label, ct, db, coll in my_dbs():
+        diff, bad = same_rows_settled("bc_cmp", ct, db, [label, "pg-cmp"])
+        check("Q", f"[design 11a 'the same 13 tables, with the same names, columns and mapping rules'] {label} ({db}) "
+                   "holds the same rows as the PostgreSQL target pg-cmp of the same save, table by table, every column "
+                   "(times to the microsecond, JSON by value), apart from when each row was written and a snapshot's "
+                   "read time", not bad and diff["bc_event"]["pg"] > 0,
+              rows={t: v["pg"] for t, v in diff.items()}, differences=bad)
+        cols = lib.my_text_collations(ct, db)
+        wrong = {k: v for k, v in cols.items() if v != coll}
+        check("Q", f"[design 11a{'; T-14-125' if ct == lib.MY else ''}] {label} ({db}): every text column of the 13 tables (the JSON "
+                   f"columns aside) is in {coll}; the guard columns bc_run.job_full_name, bc_run_request.reason and "
+                   "bc_incident_transition.comment are among them",
+              not wrong and all(k in cols for k in ("bc_run.job_full_name", "bc_run_request.reason",
+                                                    "bc_incident_transition.comment")),
+              columns=len(cols), wrong=wrong)
+    sem = lib.my_rows(lib.MY, "SELECT (SELECT count(*) FROM bc_my84.bc_run WHERE job_full_name = 'r32-pay') AS exact,"
+                              " (SELECT count(*) FROM bc_my84.bc_run WHERE job_full_name = 'R32-PAY') AS other_case,"
+                              " (SELECT count(*) FROM bc_my84.bc_run WHERE job_full_name = 'r32-pay ') AS trailing_space,"
+                              " (SELECT count(*) FROM bc_my84.bc_run WHERE job_full_name COLLATE utf8mb4_0900_ai_ci ="
+                              " 'R32-PAY') AS server_default")
+    check("Q", "[T-14-125] on MySQL 8.4 a value differing only by case or by a trailing space is another value: "
+               "bc_run.job_full_name = 'r32-pay' finds the job's runs, 'R32-PAY' and 'r32-pay ' find none (the server's "
+               "default collation utf8mb4_0900_ai_ci would find them for 'R32-PAY')",
+          sem and int(sem[0]["exact"]) > 0 and sem[0]["other_case"] == "0" and sem[0]["trailing_space"] == "0"
+          and sem[0]["server_default"] == sem[0]["exact"], counts=sem)
+
+
+def sec_R():
+    need_my()
+    lib.caught_up("my84")
+    mark_log = lib.my_log_mark(lib.MY)
+    rc, out = lib.docker("stop", "-t", "10", lib.MY)
+    stop_t = time.time()
+    t_save = save_job(CFGJOB, "e2e-32 R while MySQL is down")[1]
+    st, rid, t_req = timed_request("r32 R while MySQL is down")
+    d = lib.decide(A1, "requests", rid, "approve", "r32 R approve while MySQL is down")
+    end = lib.L30.L29.wait_status(rid, ["EXECUTED"], timeout=120)
+    note("R", "with MySQL stopped: a job save and a run request (seconds), an approval decided and run",
+         save_s=t_save, request_s=t_req, decision=d, executed=end.get("status"))
+    st = {}
+
+    def failing():
+        nonlocal st
+        st = lib.status("my84")
+        return st.get("kind") == "NOT_DELIVERED" and (st.get("failures") or 0) >= 2
+    lib.poll(failing, timeout=90, interval=1, what="my84 not delivered twice")
+    s = Session("admin", fresh=True)
+    s.go(lib.CONFIG)
+    p = s.page
+    kind, text = lib.status_box(p, "my84")
+    retry = lib.chunk_of(p, "my84").get_by_role("button", name="Retry now")
+    lib.shoot(s, lib.chunk_of(p, "my84"), "R32-R-mysql-not-delivered")
+    m = re.match(r"^Not delivered since .+ \(\d+ batch(?:es)? in a row\)\. Last failure: (.+?)\. Failing for "
+                 + SPAN + r"\.$", text)
+    check("R", "[design 7, 8, 11a] MySQL stopped (docker stop): the block says 'Not delivered since <time> (N batches in "
+               "a row). Last failure: <fixed text>. Failing for <length>.' with a fixed failure text (an SQL state or a "
+               "fixed kind, never the driver's message), offers Retry now; the target is not stopped",
+          rc == 0 and kind == "NOT_DELIVERED" and m is not None and MY_FIXED.match(m.group(1) or "") is not None
+          and m.group(1) == st.get("lastFailure") and retry.count() == 1 and st.get("stopped") is False
+          and not secrets_in(text), kind=kind, text=text, status=st, stop=out)
+    lib.docker("start", lib.MY)
+    lib.my_ready(lib.MY)
+    S["t_down_R"] = round(time.time() - stop_t, 1)
+    with p.expect_navigation(timeout=30000):
+        retry.click()
+    p.wait_for_load_state("load")
+    t_r = time.time()
+    st2 = lib.caught_up("my84", 90)
+    S["t_catchup_R"] = round(time.time() - t_r, 1)
+    s.done()
+    logins = lib.my_logins(lib.MY, "bc_writer", mark_log)
+    check("R", "[design 7, 8] docker start, Retry now in the browser: my84 catches up (the restarted server has an empty "
+               "caching_sha2_password cache, so this login was the full authentication, accepted with verify-full); its "
+               "connections are TLS",
+          st2.get("kind") == "DELIVERING" and st2.get("caughtUp") and logins
+          and all("using SSL/TLS" in l for _, l in logins), status=st2, seconds=S["t_catchup_R"],
+          logins=[l for _, l in logins][:3])
+    lib.my_compare("R", "my84", lib.MY, "bc_my84", scope_all(S["mark_P"]))
+    diff, bad = same_rows_settled("bc_cmp", lib.MY, "bc_my84", ["my84", "pg-cmp"])
+    check("R", "[design 7 'at least once', 11 rule 1] after the outage my84 still holds exactly the rows of the "
+               "PostgreSQL target pg-cmp (nothing lost, nothing twice)", not bad,
+          rows={t: v["pg"] for t, v in diff.items()}, differences=bad)
+
+
+def forward_start():
+    """The loopback twin's way to MySQL: r32/Forward.java in the Jenkins container on 127.0.0.1:13306 -> export-mysql."""
+    lib.docker("cp", str(lib.HERE / "Forward.java"), f"{lib.CONTAINER}:/tmp/Forward.java")
+    lib.docker("exec", "-d", lib.CONTAINER, "sh", "-c", f"java -Xmx32m /tmp/Forward.java {FORWARD_PORT} export-mysql 3306"
+               f" > /tmp/r32-forward.log 2>&1 & echo $! > {FORWARD_PID}")
+    return lib.poll(lambda: "forwarding" in (lib.container_file("/tmp/r32-forward.log") or ""), timeout=60, interval=1,
+                    what="the forwarder listens")
+
+
+def forward_stop():
+    subprocess.run(["docker", "exec", lib.CONTAINER, "sh", "-c", f"[ -f {FORWARD_PID} ] && kill $(cat {FORWARD_PID});"
+                    f" rm -f {FORWARD_PID} /tmp/Forward.java /tmp/r32-forward.log"], capture_output=True, timeout=30)
+
+
+def pam_received():
+    p = subprocess.run(["docker", "exec", lib.MDB, "cat", "/tmp/r32-pam-received"], capture_output=True, text=True)
+    return [l for l in p.stdout.splitlines() if l.strip()]
+
+
+def sec_T():
+    need_my()
+    mo = S["pw"]
+    mark_my, mark_mdb = lib.my_log_mark(lib.MY), lib.my_log_mark(lib.MDB)
+    # T-14-127: caching_sha2_password with require, in the browser
+    s = Session("admin", fresh=True)
+    s.go(lib.CONFIG)
+    p = s.page
+    blk = lib.add_block(p, MY_KIND)
+    fill_my_block(blk, "my-sha2-req", "export-mysql", "bc_my_loop", MYC["sha2"], tls="REQUIRE")
+    warn = lib.field_message(blk, "tlsMode", p, re.escape(SHA2_WARNING[:40]))
+    answer = lib.button_answer(blk, p, "Test connection", r"Connected|Could not connect")
+    lib.shoot(s, blk, "R32-T-sha2-require")
+    want = f"Could not connect (TLS mode require): {AUTH_REFUSED}. {SHA2_HINT}"
+    check("T", "[T-14-127; design 11a 'Passwords'] a block for MySQL with the caching_sha2_password account and TLS "
+               "require: the TLS mode field warns (" + SHA2_WARNING[:60] + "...), and Test connection answers 'Could not "
+               "connect (TLS mode require): " + AUTH_REFUSED + ".' and says why (caching_sha2_password is not allowed "
+               "with verify-ca or require to a host that is not a loopback address)",
+          warn == SHA2_WARNING and answer == want, tls_field=warn, answer=answer)
+    lib.save_config(p)
+    st = {}
+
+    def refused():
+        nonlocal st
+        st = lib.status("my-sha2-req")
+        return st.get("kind") == "NOT_DELIVERED"
+    lib.poll(refused, timeout=60, interval=1, what="my-sha2-req not delivered")
+    s.go(lib.CONFIG)
+    kind, text = lib.status_box(s.page, "my-sha2-req")
+    s.done()
+    tests = {m: lib.my_test("export-mysql", "bc_my_loop", m, MYC["sha2"]) for m in ("VERIFY_CA", "VERIFY_FULL")}
+    sha2_logins = lib.my_logins(lib.MY, "bc_sha2", mark_my)
+    full_ok = tests["VERIFY_FULL"][0] == ("Connected (TLS mode verify-full). Tables: none yet; this account may create "
+                                          "them in database bc_my_loop.")
+    check("T", "[T-14-127] saved with require, the target is 'Not delivered' with the fixed text '" + AUTH_REFUSED + "'; "
+               "verify-ca is refused the same way and names the mode; verify-full with the same account connects; the "
+               "server's general log has exactly one authorised login of bc_sha2 in all this, verify-full's",
+          kind == "NOT_DELIVERED" and st.get("lastFailure") == AUTH_REFUSED and f"Last failure: {AUTH_REFUSED}." in text
+          and tests["VERIFY_CA"][0] == f"Could not connect (TLS mode verify-ca): {AUTH_REFUSED}. {SHA2_HINT}" and full_ok
+          and len(sha2_logins) == 1 and "using SSL/TLS" in sha2_logins[0][1],
+          status=st, block=text, tests=tests, bc_sha2_logins=[l for _, l in sha2_logins])
+    lib.remove_target("my-sha2-req")
+    # the loopback twin (caching_sha2_password, require, 127.0.0.1) and MariaDB ed25519 in every mode; saved with
+    # require, each must deliver
+    fwd = forward_start()
+    tests = {"loopback require": lib.my_test("127.0.0.1", "bc_my_loop", "REQUIRE", MYC["sha2"], port=FORWARD_PORT),
+             **{f"ed25519 {m}": lib.my_test("export-mariadb", "bc_mdb_ed", m, MYC["ed"])
+                for m in ("VERIFY_FULL", "VERIFY_CA", "REQUIRE")}}
+    expect = {"loopback require": "Connected (TLS mode require). Tables: none yet; this account may create them in "
+                                  "database bc_my_loop.",
+              **{f"ed25519 {m}": f"Connected (TLS mode {m.lower().replace('_', '-')}). Tables: none yet; this account may "
+                                 "create them in database bc_mdb_ed." for m in ("VERIFY_FULL", "VERIFY_CA", "REQUIRE")}}
+    check("T", "[T-14-127, T-14-128; design 11a 'Passwords'] Test connection: the caching_sha2_password account through "
+               "a loopback address of the controller (127.0.0.1, a forwarder to MySQL) with require connects; the "
+               "MariaDB ed25519 account connects with verify-full, verify-ca and require",
+          fwd and all(tests[k][0] == v for k, v in expect.items()), answers={k: v[0] for k, v in tests.items()})
+    twins = [{"kind": "mysql", "name": "my-loop", "host": "127.0.0.1", "port": FORWARD_PORT, "database": "bc_my_loop",
+              "tlsMode": "REQUIRE", "credentialsId": MYC["sha2"], "startPoint": "NOW"},
+             {"kind": "mysql", "name": "mdb-ed", "host": "export-mariadb", "database": "bc_mdb_ed",
+              "tlsMode": "REQUIRE", "credentialsId": MYC["ed"], "startPoint": "NOW"},
+             {"kind": "mysql", "name": "my-native", "host": "export-mysql", "database": "bc_my_native",
+              "tlsMode": "REQUIRE", "credentialsId": MYC["native"], "startPoint": "NOW"}]
+    for t in twins:
+        lib.put_target(t)
+    since = lib.now_ms()
+    save_job(CFGJOB, "e2e-32 T: a change the twins must deliver")
+    ch = lib.records(["CONFIGURE"], since=since, target=CFGJOB)
+    cid = ch[0]["id"] if ch else "?"
+
+    def change_row(t):
+        ct = lib.MDB if t["name"] == "mdb-ed" else lib.MY
+        if "bc_change" not in lib.my_tables(ct, t["database"]):
+            return "no tables"
+        return lib.my_rows(ct, f"SELECT change_type, changed_by FROM {t['database']}.bc_change WHERE change_id = '{cid}'")
+    sts = all_caught_up([t["name"] for t in twins[:2]], timeout=120)
+    rows = {t["name"]: change_row(t) for t in twins[:2]}
+    logins = {"bc_sha2": lib.my_logins(lib.MY, "bc_sha2", mark_my), "bc_ed": lib.my_logins(lib.MDB, "bc_ed", mark_mdb)}
+    check("T", "[T-14-127, T-14-128] saved with require, each delivers: the loopback twin (caching_sha2_password) and "
+               "MariaDB ed25519 created their tables and hold the new CONFIGURE change; every login of the two accounts "
+               "was over TLS",
+          all(v[0] == "DELIVERING" and v[1] for v in sts.values())
+          and all(r == [{"change_type": "CONFIGURE", "changed_by": "admin"}] for r in rows.values())
+          and all(v and all("using SSL/TLS" in l for _, l in v) for v in logins.values()),
+          status=sts, rows=rows, logins={k: len(v) for k, v in logins.items()})
+    # mysql_native_password with require (design 11a: "mysql_native_password,client_ed25519,parsec in every mode";
+    # T-14-128; the TLS mode help: "give the account a method that never sends the password: mysql_native_password")
+    native = lib.my_test("export-mysql", "bc_my_native", "REQUIRE", MYC["native"])[0]
+    st_n = {}
+
+    def native_settled():
+        nonlocal st_n
+        st_n = lib.status("my-native")
+        return st_n.get("kind") in ("DELIVERING", "NOT_DELIVERED") and (st_n.get("caughtUp") or st_n.get("failures"))
+    lib.poll(native_settled, timeout=60, interval=1, what="my-native settled")
+    policy = lib.my_one(lib.MY, "SELECT @@authentication_policy AS p")
+    check("T", "[T-14-128; design 11a 'Passwords'] MySQL 8.4 as installed (authentication_policy '" + str(policy) + "'): "
+               "the mysql_native_password account with require connects in Test connection, and saved it delivers the "
+               "new CONFIGURE change",
+          native.startswith("Connected (TLS mode require).") and st_n.get("kind") == "DELIVERING"
+          and change_row(twins[2]) == [{"change_type": "CONFIGURE", "changed_by": "admin"}],
+          answer=native, status=st_n, authentication_policy=policy,
+          bc_native_logins=[l for _, l in lib.my_logins(lib.MY, "bc_native", mark_my)])
+    if st_n.get("kind") != "DELIVERING":
+        # what a database administrator can change: the method the server names first in its greeting
+        rc, _, err = lib.my_sql(lib.MY, "SET GLOBAL authentication_policy = 'mysql_native_password,,';")
+        after = lib.my_test("export-mysql", "bc_my_native", "REQUIRE", MYC["native"])[0]
+        lib.retry_now("my-native")
+        st_w = lib.caught_up("my-native", 60)
+        note("T", "with authentication_policy 'mysql_native_password,,' (the server's greeting names "
+                  "mysql_native_password), the same account with require", set_rc=rc, answer=after,
+             status={k: st_w.get(k) for k in ("kind", "caughtUp", "lastFailure")}, change=change_row(twins[2]))
+        lib.my_sql(lib.MY, "SET GLOBAL authentication_policy = '*,,';")
+    for t in twins:
+        lib.remove_target(t["name"])
+    forward_stop()
+    # refused methods: PAM on MariaDB (the server asks for the password through PAM) and sha256_password on MySQL
+    pam_pw = mo["my_pam"]
+    rc, out, err = lib.my_sql(lib.MDB, "SELECT CURRENT_USER() AS u", user="bc_pam", password=pam_pw,
+                              tcp_host="export-mariadb")
+    control = pam_received()
+    pam_mark = len(control)
+    pam_mark_log = lib.my_log_mark(lib.MDB)
+    tests = {m: lib.my_test("export-mariadb", "bc_mdb_ed", m, MYC["pam"]) for m in ("VERIFY_FULL", "REQUIRE")}
+    tests["sha256_password verify-full"] = lib.my_test("export-mysql", "bc_my_loop", "VERIFY_FULL", MYC["sha256"])
+    time.sleep(1)
+    after = pam_received()
+    check("T", "[T-14-128] the PAM account: the server's own client logs in by sending the password (r32/pam-log.sh "
+               "writes it down: the probe sees a sent password); Jenkins' Test connection with verify-full and with "
+               "require is refused ('" + AUTH_REFUSED + "') and the server never receives the password (no new line, no "
+               "authorised login of bc_pam); MySQL's sha256_password account is refused the same way with verify-full",
+          rc == 0 and "bc_pam@" in out and any(l.endswith(f"bc_pam {pam_pw}") for l in control)
+          and len(after) == pam_mark and not lib.my_logins(lib.MDB, "bc_pam", pam_mark_log)
+          and all(v[0].startswith(f"Could not connect (TLS mode {m}): {AUTH_REFUSED}.") for m, v in
+                  (("verify-full", tests["VERIFY_FULL"]), ("require", tests["REQUIRE"]),
+                   ("verify-full", tests["sha256_password verify-full"])))
+          and tests["sha256_password verify-full"][0].endswith(METHODS_HINT),
+          control_login=out.strip()[-40:], control_lines=len(control), lines_after=len(after),
+          answers={k: v[0] for k, v in tests.items()})
+    # verify-full to a host name that is not in the certificate
+    answer = lib.my_test("export-mysql-alias", "bc_my84", "VERIFY_FULL", MYC["writer"])[0]
+    lib.put_target({"kind": "mysql", "name": "my-alias", "host": "export-mysql-alias", "database": "bc_my84",
+                    "tlsMode": "VERIFY_FULL", "credentialsId": MYC["writer"], "startPoint": "NOW"})
+    st = {}
+
+    def alias_failed():
+        nonlocal st
+        st = lib.status("my-alias")
+        return st.get("kind") == "NOT_DELIVERED"
+    lib.poll(alias_failed, timeout=60, interval=1, what="my-alias not delivered")
+    lib.remove_target("my-alias")
+    check("T", "[design 8, 11a] verify-full to export-mysql-alias, a name of the same server that its certificate does "
+               "not carry: Test connection answers 'Could not connect (TLS mode verify-full): " + TLS_FAILED + ".' and the "
+               "saved target is 'Not delivered' with that fixed text",
+          answer == f"Could not connect (TLS mode verify-full): {TLS_FAILED}." and st.get("lastFailure") == TLS_FAILED,
+          answer=answer, status=st)
+
+
+def sec_V():
+    need_my()
+    all_caught_up(["my84", "mdb114"])
+    hold = 45
+    procs = {}
+    for label, ct, db, _ in my_dbs():
+        procs[label] = subprocess.Popen(
+            ["docker", "exec", "-i", "-e", f"MYSQL_PWD={lib.MY_ROOT_PW}", ct, lib.my_client(ct), "-uroot", db],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        procs[label].stdin.write(f"LOCK TABLES bc_event WRITE; SELECT SLEEP({hold}); UNLOCK TABLES;\n")
+        procs[label].stdin.close()
+    locked = lib.poll(lambda: all(lib.my_one(ct, "SELECT count(*) AS n FROM information_schema.processlist"
+                                                 " WHERE state = 'User sleep' OR info LIKE 'SELECT SLEEP%'") not in (None, "0")
+                                  for _, ct, _, _ in my_dbs()), timeout=20, interval=0.5, what="the locks are held")
+    t_lock = time.time()
+    since = lib.now_ms()
+    save_job(CFGJOB, "e2e-32 V: a change written while another session holds bc_event")
+    t0 = time.time()
+    first_fail = {}
+    seen = {}
+
+    def both_failed():
+        for label, _, _, _ in my_dbs():
+            if label not in first_fail:
+                st = lib.status(label)
+                if (st.get("failures") or 0) >= 1:
+                    first_fail[label] = round(time.time() - t0, 1)
+                    seen[label] = st
+        return len(first_fail) == 2
+    lib.poll(both_failed, timeout=hold + 15, interval=0.5, what="both batches failed")
+    for pr in procs.values():
+        pr.wait(timeout=hold + 30)
+    held_for = round(time.time() - t_lock, 1)
+    st = all_caught_up(["my84", "mdb114"], timeout=120)
+    ch = lib.records(["CONFIGURE"], since=since, target=CFGJOB)
+    cid = ch[0]["id"] if ch else "?"
+    rows = {label: lib.my_rows(ct, f"SELECT count(*) AS n FROM {db}.bc_change WHERE change_id = '{cid}'")
+            for label, ct, db, _ in my_dbs()}
+    check("V", "[T-14-126; design 7, 11a] another session holds bc_event (LOCK TABLES ... WRITE) on MySQL 8.4 and "
+               "MariaDB 11.4 for 45 s: each target's batch is stopped by the server after the session's 30 s limit "
+               "(failure seen 30..40 s after the change, not at the driver's 60 s socket timeout or the server's default "
+               "of a year), with a fixed failure text; once the lock is gone the batch is sent again and the change is "
+               "in each database once",
+          locked and all(29 <= v <= 42 for v in first_fail.values())
+          and all(MY_FIXED.match(v.get("lastFailure") or "") for v in seen.values())
+          and all(v[0] == "DELIVERING" and v[1] for v in st.values())
+          and all(r == [{"n": "1"}] for r in rows.values()),
+          failed_after_s=first_fail, failures={k: v.get("lastFailure") for k, v in seen.items()}, lock_held_s=held_for,
+          status=st, rows=rows)
+
+
+def sec_X():
+    need_my()
+    s = Session(MGR, fresh=True)
+    s.go(lib.CONFIG)
+    p = s.page
+    table = p.locator("[data-batch-control-export-targets=read-only]")
+    rows = table.locator("tbody tr").evaluate_all("rs => rs.map(r => [...r.cells].map(c => c.innerText.trim()))") \
+        if table.count() else []
+    byname = {r[0]: r for r in rows}
+    html = p.content()
+    lib.shoot(s, table if table.count() else "#main-panel", "R32-X-read-only")
+    s.done()
+    hidden = ["export-mysql", "export-mariadb", "bc_my84", "bc_mdb", "bc_cmp"] + list(MYC.values()) + [CRED["bc_owner"]]
+    check("X", "[design 8; contract 12] a BatchControl/Manage holder's read-only table names the kind of each target: "
+               "'Database (MySQL / MariaDB)' for my84 and mdb114, 'Database (PostgreSQL)' for pg-cmp; the HTML holds no "
+               "host, database, schema, credential id or password of them",
+          byname.get("my84", [None] * 7)[1] == MY_KIND and byname.get("mdb114", [None] * 7)[1] == MY_KIND
+          and byname.get("pg-cmp", [None] * 7)[1] == "Database (PostgreSQL)"
+          and not [h for h in hidden if h in html] and not secrets_in(html),
+          rows=[r[:3] for r in rows], found=[h for h in hidden if h in html], secrets=secrets_in(html))
+
+
+def smoke_start():
+    """W's servers: one container per SMOKE entry on the stack's network under its alias, the stack's certificate,
+    TLS required, data on tmpfs. Returns {alias: container}."""
+    _, nets = lib.docker("inspect", "-f", "{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}", lib.MY)
+    net = nets.split()[0]
+    vol = volume_of(lib.MY, "/var/export-certs")
+    out = {}
+    for alias, (image, client, extra) in lib.SMOKE.items():
+        name = f"{lib.PREFIX}-{alias}"
+        lib.docker("rm", "-f", "-v", name)
+        env = "MYSQL" if client == "mysql" else "MARIADB"
+        rc, msg = lib.docker("run", "-d", "--name", name, "--label", "bc-r32-smoke=1", "--network", net,
+                             "--network-alias", alias, "--memory", "768m", "--tmpfs", "/var/lib/mysql",
+                             "-v", f"{vol}:/var/export-certs:ro", "-e", f"{env}_ROOT_PASSWORD={lib.MY_ROOT_PW}",
+                             "-e", f"{env}_ROOT_HOST=localhost", image, "--ssl-ca=/var/export-certs/ca.crt",
+                             f"--ssl-cert=/var/export-certs/{alias}.crt", f"--ssl-key=/var/export-certs/{alias}.key",
+                             "--require-secure-transport=ON", "--innodb-buffer-pool-size=32M", "--skip-name-resolve",
+                             *extra, timeout=600)
+        assert rc == 0, msg
+        out[alias] = name
+    for name in out.values():
+        lib.my_ready(name, timeout=180)
+    return out
+
+
+def smoke_stop():
+    p = subprocess.run(["docker", "ps", "-aq", "--filter", "label=bc-r32-smoke=1", "--filter", f"name={lib.PREFIX}-export-"],
+                       capture_output=True, text=True)
+    for cid in p.stdout.split():
+        lib.docker("rm", "-f", "-v", cid)
+
+
+def sec_W():
+    need_my()
+    try:
+        cts = smoke_start()
+        plan = {"export-mysql97": ("s97", "bc_s97", "caching_sha2_password", "VERIFY_FULL", "utf8mb4_0900_bin"),
+                "export-mariadb1011": ("s1011", "bc_s1011", "mysql_native_password", "VERIFY_FULL", "utf8mb4_nopad_bin"),
+                "export-mariadb118": ("s118", "bc_s118", "parsec", "REQUIRE", "utf8mb4_nopad_bin")}
+        versions = {}
+        for alias, (name, db, method, tls, _) in plan.items():
+            ct = cts[alias]
+            pw = my_pw(name)
+            how = (f"IDENTIFIED WITH {method} BY '{pw}'" if method == "caching_sha2_password"
+                   else f"IDENTIFIED VIA parsec USING PASSWORD('{pw}')" if method == "parsec" else f"IDENTIFIED BY '{pw}'")
+            rc, _, err = lib.my_sql(ct, f"CREATE DATABASE {db}; CREATE USER bc_smoke {how}; GRANT ALL ON {db}.* TO bc_smoke;")
+            assert rc == 0, f"{alias}: {err}"
+            versions[alias] = (lib.my_one(ct, "SELECT VERSION() AS v"),
+                               lib.my_one(ct, "SELECT plugin FROM mysql.user WHERE user = 'bc_smoke'"))
+            lib.ensure_userpass(f"r32-smoke-{name}", "bc_smoke", pw, f"e2e-32 smoke account on {alias}")
+            lib.put_target({"kind": "mysql", "name": name, "host": alias, "database": db, "tlsMode": tls,
+                            "credentialsId": f"r32-smoke-{name}", "startPoint": "NOW"})
+        last = lambda: int(gv(f"return jenkins.model.Jenkins.get().getItemByFullName('{CFGJOB}')"  # noqa: E731
+                              ".lastCompletedBuild?.number ?: 0"))
+        n0 = last()
+        b = api("admin", J(CFGJOB) + "/build", "POST").status_code
+        num = lib.poll(lambda: last() > n0 and last(), timeout=90, interval=1, what="r32-cfg built")
+        run_id = f"{CFGJOB}#{num}"
+        sts = all_caught_up([v[0] for v in plan.values()], timeout=180)
+        got = {}
+        for alias, (name, db, method, tls, coll) in plan.items():
+            ct = cts[alias]
+            def has_run(ct=ct, db=db):
+                return lib.my_rows(ct, f"SELECT run_id, job_full_name, build_number, result FROM {db}.bc_run"
+                                       f" WHERE run_id = '{run_id}'")
+            lib.poll(lambda: bool(has_run()), timeout=60, interval=1, what=f"{name}: the run")
+            cols = lib.my_text_collations(ct, db)
+            got[alias] = {"version": versions[alias][0], "account": versions[alias][1], "tls": tls,
+                          "tables": len(lib.my_tables(ct, db)),
+                          "schema_version": lib.my_rows(ct, f"SELECT version FROM {db}.bc_schema_version"),
+                          "run": has_run(), "collations": sorted(set(cols.values())), "status": sts.get(name)}
+        check("W", "[design 11a 'Servers': MySQL 9.7, MariaDB 10.11 and 11.8 by a shorter run] one target each (MySQL "
+                   "9.7: caching_sha2_password, verify-full; MariaDB 10.11: mysql_native_password, verify-full; MariaDB "
+                   "11.8: parsec, require): the target created the 13 tables at version 1 in the flavour's collation and "
+                   "delivered a new run of r32-cfg (bc_run row with job, build number and result)",
+              all(g["tables"] == 13 and g["schema_version"] == [{"version": "1"}]
+                  and g["run"] == [{"run_id": run_id, "job_full_name": CFGJOB, "build_number": str(num),
+                                    "result": "SUCCESS"}]
+                  and g["collations"] == [plan[a][4]] and g["status"][0] == "DELIVERING" for a, g in got.items())
+              and b in (200, 201), build=b, run=run_id, servers=got)
+    finally:
+        for name in ("s97", "s1011", "s118"):
+            try:
+                lib.remove_target(name)
+            except Exception:  # noqa: cleanup removes every target anyway
+                pass
+        smoke_stop()
+
+
 # ---------------------------------------------------------------- Z: cleanup
 def cleanup():
+    smoke_stop()  # first: W's containers sit on the stack's network, so they must go whatever fails below
     lib.reset_clock()
     if S.get("no_export"):
         return
@@ -1948,6 +2698,7 @@ def cleanup():
         lib.revoke_open(user, "r32-")
     gv(lib.CFG + "cfg.setExportTargets([]); cfg.save(); return 'ok'")
     lib.remove_credentials("r32-")
+    forward_stop()
     psql("ALTER ROLE bc_k LOGIN;")
     note("Z", "timings", **{k: v for k, v in S.items() if k.startswith("t_")})
 
@@ -1964,7 +2715,8 @@ def needs_export(fn):
 
 TABLE = {"A": sec_A, **{k: needs_export(f) for k, f in {
     "B": sec_B, "C": sec_C, "D": sec_D, "F": sec_F, "G": sec_G, "H": sec_H, "I": sec_I, "J": sec_J, "L": sec_L,
-    "N": sec_N, "M": sec_M, "K": sec_K, "E": sec_E, "U": sec_U}.items()}}
+    "N": sec_N, "M": sec_M, "K": sec_K, "E": sec_E, "U": sec_U,
+    "P": sec_P, "Q": sec_Q, "R": sec_R, "T": sec_T, "V": sec_V, "X": sec_X, "W": sec_W}.items()}}
 
 if __name__ == "__main__":
     lib.run(sys.argv, TABLE, cleanup)

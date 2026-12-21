@@ -5,7 +5,11 @@ documentation images docs/images/record-export-*.png are written too (local only
 What it reaches besides Jenkins (compose.export.yml):
   * the PostgreSQL container <BC_CONTAINER>-export-db: SQL as the superuser through `docker exec ... psql` over the
     local socket (arrangement: roles, schemas, grants; evidence: the rows), `docker stop/start` for the outage;
-  * the receiver container <BC_CONTAINER>-export-receiver: its control port (`docker port`), the log of every POST.
+  * the receiver container <BC_CONTAINER>-export-receiver: its control port (`docker port`), the log of every POST;
+  * (#220) the MySQL and MariaDB containers <BC_CONTAINER>-export-mysql / -export-mariadb and the smoke servers of
+    section W: SQL as root through `docker exec ... mysql` / `mariadb` over the local socket (arrangement: databases,
+    accounts, grants, the shipped script run by the owner over TLS; evidence: the rows, the columns' collations, the
+    general log's logins), `docker stop/start` for the outage.
 Jenkins' side is read through the script console (reading only, except the arrangement helpers that say so): the
 stream files (runs, changes, the outbox) line by line with the event id the design gives each line
 (`<stream>/<YYYY-MM>/<offset, 12 digits>-<first 8 hex of the line's SHA-256>`), the entities of the store, the targets
@@ -225,6 +229,8 @@ TARGET_JSON = """def tj = { t -> def m = [name: t.name, kind: t.getClass().simpl
   includeDiffs: t.includeDiffs, startPoint: t.startPoint?.name(), startMonth: t.startMonth, enabled: t.enabled]
   if (t.getClass().simpleName == 'DatabaseExportTarget') { m.host = t.host; m.port = t.port; m.database = t.database
     m.schema = t.schema; m.tlsMode = t.tlsMode?.name(); m.credentialsId = t.credentialsId }
+  else if (t.getClass().simpleName == 'MysqlExportTarget') { m.host = t.host; m.port = t.port; m.database = t.database
+    m.tlsMode = t.tlsMode?.name(); m.credentialsId = t.credentialsId }
   else { m.credentialsId = t.credentialsId; m.signingCredentialsId = t.signingCredentialsId }
   return m }
 """
@@ -268,11 +274,12 @@ def _common(spec):
 
 
 def put_target(spec):
-    """Arrangement (script console, as a script or JCasC would): the target `spec` (a dict: kind "database" or
-    "webhook" and the fields) replaces the target of the same name or is added at the end, then the configuration is
+    """Arrangement (script console, as a script or JCasC would): the target `spec` (a dict: kind "database", "mysql"
+    or "webhook" and the fields) replaces the target of the same name or is added at the end, then the configuration is
     saved (the save applies a new target's start point and records the CONFIG_CHANGE). Returns the error text of a
     refused list, else the target names now configured."""
-    body = (_new_db(spec) if spec.get("kind", "database") == "database" else _new_hook(spec)) + _common(spec)
+    kind = spec.get("kind", "database")
+    body = (_new_db(spec) if kind == "database" else _new_my(spec) if kind == "mysql" else _new_hook(spec)) + _common(spec)
     script = (CFG + "def cl = jenkins.model.Jenkins.get().pluginManager.uberClassLoader\n" + "\n".join(body) + "\n"
               f"def list = cfg.exportTargets.findAll {{ it.name != {json.dumps(spec['name'])} }}\n"
               f"def i = cfg.exportTargets.findIndexOf {{ it.name == {json.dumps(spec['name'])} }}\n"
@@ -665,3 +672,290 @@ def shoot(s, target, name):
 
 def secret_token(n=18):
     return secrets.token_urlsafe(n)
+
+
+# ---------------------------------------------------------------- MySQL / MariaDB (#220, docker exec mysql / mariadb)
+# The servers of compose.export.yml (export-mysql: MySQL 8.4, export-mariadb: MariaDB 11.4) and the smoke servers that
+# section W starts itself on the stack's network (MySQL 9.7, MariaDB 10.11 and 11.8). The driver works as their
+# database administrator: root over the local socket (root may log in from localhost only), never over the network.
+MY_ROOT_PW = "e2e-export-root-not-used-by-jenkins"  # compose.export.yml; root is the image's requirement, Jenkins never uses it
+MY = f"{PREFIX}-export-mysql"
+MDB = f"{PREFIX}-export-mariadb"
+# alias -> (image, client, extra server options); the certificate of each alias comes from r32/certs.sh
+SMOKE = {"export-mysql97": ("mysql:9.7.2", "mysql", ["--performance-schema=OFF"]),
+         "export-mariadb1011": ("mariadb:10.11.20", "mariadb", []),
+         "export-mariadb118": ("mariadb:11.8.10", "mariadb", ["--plugin-load-add=auth_parsec"])}
+MY_JSON_COLS = {"payload", "parameters", "approver_changes", "approvers", "actions", "created_items", "changed_items",
+                "rerun_request_ids"}  # design 11a: section 11's jsonb and text[] columns are JSON
+
+
+def my_client(ct):
+    """The command line client of container `ct`: mysql for the MySQL images, mariadb for the MariaDB ones."""
+    return "mariadb" if "mariadb" in ct.rsplit("-export-", 1)[-1] else "mysql"
+
+
+def my_sql(ct, sql, db=None, user="root", password=MY_ROOT_PW, raw=False, timeout=120, tcp_host=None):
+    """Runs `sql` with the server's client in container `ct` (root over the local socket by default; with `tcp_host`,
+    over TCP with TLS checked against the stack's CA, as another account). Returns (rc, stdout, stderr)."""
+    args = ["docker", "exec", "-i", "-e", f"MYSQL_PWD={password}", ct, my_client(ct), "-u", user, "--batch",
+            "--default-character-set=utf8mb4"]
+    if raw:
+        args += ["--raw", "--skip-column-names"]
+    if tcp_host:
+        args += ["-h", tcp_host, "--protocol=TCP", "--ssl-ca=/var/export-certs/ca.crt"]
+        args += ["--ssl-mode=VERIFY_IDENTITY"] if my_client(ct) == "mysql" else ["--ssl-verify-server-cert"]
+    if db:
+        args.append(db)
+    p = subprocess.run(args, input=sql, capture_output=True, text=True, timeout=timeout)
+    return p.returncode, p.stdout, p.stderr.strip()
+
+
+def _unbatch(v):
+    """A value of the client's --batch output: NULL is None, the escapes \\n \\t \\0 \\\\ undone."""
+    if v == "NULL":
+        return None
+    return re.sub(r"\\(.)", lambda m: {"n": "\n", "t": "\t", "0": "\0", "\\": "\\"}.get(m.group(1), m.group(1)), v)
+
+
+def my_rows(ct, sql, db=None):
+    """The rows of one SELECT as a list of dicts of strings (None for NULL); raises with the client's message."""
+    rc, out, err = my_sql(ct, sql, db)
+    if rc != 0:
+        raise RuntimeError(f"{my_client(ct)} in {ct}: {err[:500]}")
+    lines = out.split("\n")
+    if not lines or not lines[0]:
+        return []
+    head = lines[0].split("\t")
+    return [dict(zip(head, (_unbatch(v) for v in l.split("\t")))) for l in lines[1:] if l != ""]
+
+
+def my_one(ct, sql, db=None):
+    rows = my_rows(ct, sql, db)
+    return list(rows[0].values())[0] if rows else None
+
+
+def my_ready(ct, timeout=120):
+    """Waits until the server in `ct` answers on TCP (the image's init server listens on the socket only), so the
+    server Jenkins reaches is the real one. mysqladmin ping succeeds once the server answers, even when it refuses the
+    login."""
+    admin = "mariadb-admin" if my_client(ct) == "mariadb" else "mysqladmin"
+    return poll(lambda: subprocess.run(["docker", "exec", ct, admin, "-h127.0.0.1", "--protocol=TCP", "ping"],
+                                       capture_output=True, timeout=30).returncode == 0,
+                timeout=timeout, interval=1, what=f"{ct} answers on TCP")
+
+
+def my_tables(ct, db):
+    return sorted(r["t"] for r in my_rows(ct, f"SELECT table_name AS t FROM information_schema.tables"
+                                              f" WHERE table_schema = '{db}'"))
+
+
+def my_columns(ct, db):
+    """{table: [(column, data_type, column_type, collation)]} of the database's bc_* tables."""
+    out = {}
+    for r in my_rows(ct, "SELECT table_name AS t, column_name AS c, data_type AS d, column_type AS ct,"
+                         f" collation_name AS co FROM information_schema.columns WHERE table_schema = '{db}'"
+                         " ORDER BY table_name, ordinal_position"):
+        out.setdefault(r["t"], []).append((r["c"], r["d"], r["ct"], r["co"]))
+    return out
+
+
+def my_text_collations(ct, db):
+    """{table.column: collation} of every column with a collation (text, enum, set) of the database's bc_* tables,
+    apart from the JSON columns of design 11a (MariaDB makes a JSON column a LONGTEXT in utf8mb4_bin)."""
+    return {f"{t}.{c}": co for t, cols in my_columns(ct, db).items() for c, d, _, co in cols
+            if co is not None and c not in MY_JSON_COLS}
+
+
+def my_table(ct, db, table):
+    """Every row of `table` as dicts: DATETIME(6) as 'YYYY-MM-DD HH:MM:SS.ffffff' (UTC, as stored), BOOLEAN as bool,
+    the JSON columns parsed, the rest as the server writes it into JSON (one JSON_OBJECT per row, --raw)."""
+    cols = my_columns(ct, db).get(table, [])
+    exprs = []
+    for c, d, ctype, co in cols:
+        # MariaDB refuses JSON_OBJECT over columns of two collations (its JSON columns are utf8mb4_bin, the others
+        # utf8mb4_nopad_bin): every text column is read in utf8mb4_bin, which changes no value
+        e = (f"DATE_FORMAT(`{c}`, '%Y-%m-%d %H:%i:%s.%f')" if d == "datetime"
+             else f"`{c}` COLLATE utf8mb4_bin" if co is not None and c not in MY_JSON_COLS else f"`{c}`")
+        exprs.append(f"'{c}', {e}")
+    rc, out, err = my_sql(ct, f"SELECT JSON_OBJECT({', '.join(exprs)}) FROM `{db}`.`{table}`;", raw=True)
+    if rc != 0:
+        raise RuntimeError(f"{ct} {db}.{table}: {err[:400]}")
+    booleans = {c for c, d, ctype, _ in cols if ctype.startswith("tinyint(1)")}
+    rows = []
+    for line in out.split("\n"):
+        if not line.strip():
+            continue
+        r = json.loads(line)
+        for k in list(r):
+            if k in MY_JSON_COLS and isinstance(r[k], str):
+                r[k] = json.loads(r[k])
+            elif k in booleans and r[k] is not None:
+                r[k] = bool(r[k])
+        rows.append(r)
+    return rows
+
+
+def pg_table(schema, table):
+    """Every row of a PostgreSQL target's `table` in the form of my_table: timestamptz as UTC text to the microsecond,
+    jsonb and text[] as JSON, booleans as booleans."""
+    cols = qj(f"SELECT column_name AS c, data_type AS d FROM information_schema.columns WHERE table_schema = '{schema}'"
+              f" AND table_name = '{table}' ORDER BY ordinal_position")
+    exprs = [(f"to_char({c['c']} AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.US')" if c["d"].startswith("timestamp")
+              else c["c"]) + f" AS {c['c']}" for c in cols]
+    return qj(f"SELECT {', '.join(exprs)} FROM {schema}.{table}")
+
+
+def _row_key(r, drop):
+    return json.dumps({k: v for k, v in r.items() if k not in drop}, sort_keys=True, ensure_ascii=False)
+
+
+def same_rows(schema, ct, db):
+    """Design 11a 'the same 13 tables ... with the same names, columns and mapping rules': the PostgreSQL target's
+    tables in `schema` against the MySQL / MariaDB target's in `db`, table by table, every row and every column, as
+    multisets. Left out: the MySQL-only key_sha256 column; when each was written (bc_event.written_at,
+    bc_source.first_seen_at/last_seen_at); and for a snapshot event, which each target reads at its own time (design 9:
+    "a snapshot's at is the time the entity was read"), its `at` (also in the payload) and a current row's
+    last_event_at when its last event is a snapshot. Returns {table: {"pg": n, "my": n, "only_pg": [...],
+    "only_my": [...], "columns": (pg columns, my columns)}} with up to 3 rows of each difference."""
+    out = {}
+    for t in TABLES:
+        pg = pg_table(schema, t)
+        my = my_table(ct, db, t)
+        drop = {"key_sha256", "written_at", "first_seen_at", "last_seen_at"}
+
+        def snap(r):
+            r = dict(r)
+            if str(r.get("event_id") or "").startswith("snapshot/") and t == "bc_event":
+                r.pop("at", None)
+                if isinstance(r.get("payload"), dict):
+                    r["payload"] = {k: v for k, v in r["payload"].items() if k != "at"}
+            if str(r.get("last_event_id") or "").startswith("snapshot/"):
+                r.pop("last_event_at", None)
+            r.pop("key_sha256", None)
+            return r
+        a = sorted(_row_key(snap(r), drop) for r in pg)
+        b = sorted(_row_key(snap(r), drop) for r in my)
+        sa, sb = {}, {}
+        for x in a:
+            sa[x] = sa.get(x, 0) + 1
+        for x in b:
+            sb[x] = sb.get(x, 0) + 1
+        only_pg = [x for x in sa if sa[x] > sb.get(x, 0)]
+        only_my = [x for x in sb if sb[x] > sa.get(x, 0)]
+        pg_cols = sorted(c["c"] for c in qj(f"SELECT column_name AS c FROM information_schema.columns"
+                                            f" WHERE table_schema = '{schema}' AND table_name = '{t}'"))
+        my_cols = sorted(c for c, _, _, _ in my_columns(ct, db).get(t, []) if c != "key_sha256")
+        out[t] = {"pg": len(a), "my": len(b), "only_pg": only_pg[:3], "only_my": only_my[:3],
+                  "columns": None if pg_cols == my_cols else (pg_cols, my_cols)}
+    return out
+
+
+def my_events(ct, db):
+    return my_rows(ct, f"SELECT event_id AS id, stream, stream_month AS month, stream_offset AS `offset`, entity,"
+                       f" entity_key AS `key`, category, op FROM `{db}`.bc_event")
+
+
+def my_compare(sec, label, ct, db, scope, timeout=150):
+    """The exactly-once check of a MySQL / MariaDB target against Jenkins' files, as compare() does it for
+    PostgreSQL: every stream line in `scope` is in bc_event under its event id, no stream row without a line of the
+    files, no stream position twice, a bc_run row under every run line's event id and a bc_change row per change id."""
+    lines = stream_lines()
+
+    def in_scope(l):
+        if l["stream"] in ("runs", "changes"):
+            first = scope.get(l["stream"])
+            return first is not None and l["month"] >= first
+        after = scope.get("entities_after")
+        return after is not None and l["month"] >= (min(after) if after else "0000-00") \
+            and l["offset"] >= after.get(l["month"], 0)
+    want = {l["id"]: l for l in lines if in_scope(l)}
+    missing = []
+
+    def all_in():
+        nonlocal missing
+        have = {r["id"] for r in my_events(ct, db)}
+        missing = [i for i in want if i not in have]
+        return not missing
+    t0 = time.time()
+    poll(all_in, timeout=timeout, interval=2, what=f"{label}: every line in {db}")
+    waited = round(time.time() - t0, 1)
+    files = {l["id"] for l in stream_lines()}
+    rows = [r for r in my_events(ct, db) if r["stream"]]
+    stored = set(stream_sizes())
+    foreign = [r["id"] for r in rows if r["id"] not in files and f"{r['stream']}/{r['month']}" in stored]
+    pos = {}
+    for r in rows:
+        pos.setdefault((r["stream"], r["month"], r["offset"]), []).append(r["id"])
+    dup = [v for v in pos.values() if len(v) > 1]
+    ids = [r["id"] for r in rows]
+    dup_ids = sorted({i for i in ids if ids.count(i) > 1})[:5]
+    run_events = {r["e"] for r in my_rows(ct, f"SELECT event_id AS e FROM `{db}`.bc_run")}
+    changes = {r["k"] for r in my_rows(ct, f"SELECT change_id AS k FROM `{db}`.bc_change")}
+    run_missing = sorted(i for i, l in want.items() if l["stream"] == "runs" and i not in run_events)[:10]
+    change_missing = sorted({l["key"] for l in want.values() if l["stream"] == "changes"} - changes)[:10]
+    ok = not missing and not foreign and not dup and not dup_ids and not run_missing and not change_missing
+    check(sec, f"{label}: every record of Jenkins' stream files in scope is in {db}.bc_event exactly once (by the "
+               "event id of design section 6), no row without a line, no position or event id twice; bc_run has a row "
+               "for every run line (by its event id) and bc_change every change id", ok, database=db,
+          lines_in_scope=len(want), stream_rows=len(rows), waited_s=waited, missing=missing[:8], foreign=foreign[:8],
+          dup_positions=dup[:5], dup_event_ids=dup_ids, run_missing=run_missing, change_missing=change_missing,
+          by_stream={s: sum(1 for l in want.values() if l["stream"] == s) for s in ("runs", "changes", "entities")})
+    return {"want": len(want), "rows": len(rows), "missing": missing, "foreign": foreign, "dup": dup}
+
+
+def my_general_log(ct):
+    """The server's general log (compose.export.yml: /var/lib/mysql/general.log): a 'Connect' line per connection with
+    the account and the transport, then the connection's statements under its thread id."""
+    p = subprocess.run(["docker", "exec", ct, "cat", "/var/lib/mysql/general.log"], capture_output=True, timeout=60)
+    return p.stdout.decode("utf-8", "replace")
+
+
+# a general log line: MySQL starts each with an ISO time, MariaDB the first of each second with "YYMMDD H:MM:SS",
+# then the thread id and the command
+_GL = re.compile(r"^(?:\d{6}\s+\d{1,2}:\d{2}:\d{2}|\S+)?\s+(\d+)\s+([A-Z][A-Za-z ]*?)\t")
+
+
+def my_logins(ct, user, after_line=0):
+    """The general log's authorised connections of `user` after line number `after_line`: [(line no, text)]. MariaDB
+    writes the Connect line of every login it tries, before the method has run, and MySQL that of a login refused for
+    its transport, so a connection counts only when it then ran a statement (a Query line of its thread id before
+    that id connects again); a client that gave up during the handshake runs none."""
+    lines = my_general_log(ct).splitlines()
+    out = []
+    for i, l in enumerate(lines):
+        m = _GL.match(l)
+        if i < after_line or not m or m.group(2) != "Connect" or not re.search(r"\bConnect\s+" + re.escape(user) + "@", l):
+            continue
+        tid = m.group(1)
+        for later in lines[i + 1:]:
+            n = _GL.match(later)
+            if n and n.group(1) == tid:
+                if n.group(2) == "Query":
+                    out.append((i, l.strip()))
+                    break
+                if n.group(2) in ("Connect", "Quit"):
+                    break
+    return out
+
+
+def my_log_mark(ct):
+    return len(my_general_log(ct).splitlines())
+
+
+def _new_my(spec):
+    s = dict(spec)
+    return [f"def t = cl.loadClass('{EX}.MysqlExportTarget').getConstructor(String, String, String, String)"
+            f".newInstance({json.dumps(s['name'])}, {json.dumps(s['host'])}, {json.dumps(s['database'])}, "
+            f"{json.dumps(s.get('credentialsId'))})",
+            f"t.port = {int(s.get('port', 3306))}",
+            f"t.tlsMode = Enum.valueOf(cl.loadClass('{EX}.TlsMode'), {json.dumps(s.get('tlsMode', 'VERIFY_FULL'))})"]
+
+
+def my_test(host, database, tls, cred, port=3306, user="admin"):
+    """Test connection of a MySQL / MariaDB block over REST, as the button posts it (POST with the crumb): the text of
+    the answer and its kind (ok, warning, error)."""
+    import html as _html
+    r = api(user, f"/descriptorByName/{EX}.MysqlExportTarget/testConnection", "POST",
+            data={"host": host, "port": str(port), "database": database, "tlsMode": tls, "credentialsId": cred})
+    m = re.search(r'class="?(ok|warning|error)', r.text)
+    return _html.unescape(text_of(r.text)).strip(), (m.group(1) if m else f"HTTP {r.status_code}")
