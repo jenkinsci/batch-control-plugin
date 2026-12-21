@@ -165,12 +165,11 @@ public class MysqlExportTarget extends ExportTarget {
 
         /**
          * The warning of {@link #doCheckTlsMode} for {@code verify-ca} or {@code require} to a host
-         * that is not a loopback address (design section 11a "Passwords").
+         * that is not a loopback address (design section 11a "Passwords", e2e-24 F-10).
          */
-        static final String CACHING_SHA2_WARNING = "An account that uses caching_sha2_password, MySQL's default, cannot"
-                + " log in with verify-ca or require to a host that is not a loopback address: that method can send the"
-                + " password itself, and these modes do not check that the certificate belongs to this host. Choose"
-                + " verify-full, or give the account mysql_native_password, client_ed25519 or parsec.";
+        static final String MYSQL_NEEDS_VERIFY_FULL = "Every login to a MySQL server is refused in this mode to a host that"
+                + " is not a loopback address, so MySQL needs verify-full. MariaDB accounts using mysql_native_password,"
+                + " ed25519 or parsec work in this mode.";
 
         @NonNull
         @Override
@@ -238,11 +237,11 @@ public class MysqlExportTarget extends ExportTarget {
 
         /**
          * The TLS mode: {@code disable} only to a loopback address, as for PostgreSQL (an error).
-         * {@code verify-ca} or {@code require} to any other host is a warning: an account that uses
-         * {@code caching_sha2_password}, MySQL's default, cannot log in then, since this plugin
-         * allows that method only with {@code verify-full} or to a loopback address (design section
-         * 11a "Passwords"; {@code MariadbConnector.allowsCachingSha2}). Read-only (no name is looked
-         * up); OK without {@code Overall/Administer}.
+         * {@code verify-ca} or {@code require} to any other host is a warning: no MySQL account can
+         * log in then, since MySQL names {@code caching_sha2_password} for every account and this
+         * plugin allows that method only with {@code verify-full} or to a loopback address (design
+         * section 11a "Passwords", e2e-24 F-10; {@code MariadbConnector.allowsCachingSha2}). Read-only
+         * (no name is looked up); OK without {@code Overall/Administer}.
          */
         @Restricted(NoExternalUse.class)
         @POST
@@ -253,7 +252,7 @@ public class MysqlExportTarget extends ExportTarget {
             }
             TlsMode mode = tlsModeOf(value);
             if ((mode == TlsMode.VERIFY_CA || mode == TlsMode.REQUIRE) && !MariadbConnector.allowsCachingSha2(mode, host)) {
-                return FormValidation.warning(CACHING_SHA2_WARNING);
+                return FormValidation.warning(MYSQL_NEEDS_VERIFY_FULL);
             }
             return shared;
         }

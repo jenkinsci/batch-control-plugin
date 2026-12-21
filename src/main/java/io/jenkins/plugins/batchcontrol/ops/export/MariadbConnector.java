@@ -6,8 +6,10 @@ import java.sql.Connection;
 import java.sql.Driver;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.List;
 import java.util.Locale;
 import java.util.Properties;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import jenkins.model.Jenkins;
 import org.kohsuke.accmod.Restricted;
@@ -55,6 +57,23 @@ final class MariadbConnector {
      * ({@code verify-full}) or the controller itself (a loopback address).
      */
     static final String CACHING_SHA2 = "caching_sha2_password";
+
+    /**
+     * The methods a server may ask for that the allow-list refuses (always, or for
+     * {@value #CACHING_SHA2} in some modes), by the name the driver's refusal quotes. A refusal is
+     * named only with one of these; anything else is reported without a name (e2e-24 UX-15).
+     */
+    static final List<String> REFUSED_METHODS = List.of(CACHING_SHA2, "sha256_password", "mysql_clear_password", "dialog",
+            "mysql_old_password", "auth_gssapi_client", "authentication_kerberos_client", "authentication_ldap_sasl_client",
+            "authentication_windows_client", "authentication_oci_client", "authentication_fido_client",
+            "authentication_webauthn_client", "authentication_openid_connect_client");
+
+    /**
+     * Where Connector/J 4 quotes the method it refused (SQL state 08004, error 1251): "doesn't permit
+     * requested plugin ('dialog')" for one not on {@code restrictedAuth}, "plugin type was =
+     * 'dialog'" for one it does not know.
+     */
+    private static final Pattern REFUSED_METHOD = Pattern.compile("(?:requested plugin \\(|plugin type was = )'([A-Za-z0-9_]{1,64})'");
 
     /** The database identifier (design section 11a): MySQL has no schemas, the database holds the tables. */
     static final Pattern DATABASE = Pattern.compile("[A-Za-z_][A-Za-z0-9_]{0,63}");
@@ -132,6 +151,29 @@ final class MariadbConnector {
     /** Whether {@value #CACHING_SHA2} is allowed with {@code tls} to {@code host}. */
     static boolean allowsCachingSha2(TlsMode tls, @CheckForNull String host) {
         return tls == TlsMode.VERIFY_FULL || ExportTarget.isLoopback(host);
+    }
+
+    /**
+     * The method the server asked for, as the driver's refusal of it quotes it (in {@code e} or a
+     * cause), if it is one of {@link #REFUSED_METHODS}; else {@code null}. Only that fixed name is
+     * ever returned, never any other part of the driver's message.
+     */
+    @CheckForNull
+    static String refusedMethod(SQLException e) {
+        for (Throwable t = e; t != null; t = t.getCause() == t ? null : t.getCause()) {
+            String message = t.getMessage();
+            if (message == null) {
+                continue;
+            }
+            Matcher m = REFUSED_METHOD.matcher(message);
+            while (m.find()) {
+                int i = REFUSED_METHODS.indexOf(m.group(1));
+                if (i >= 0) {
+                    return REFUSED_METHODS.get(i);
+                }
+            }
+        }
+        return null;
     }
 
     /** Whether {@code host} is a host this plugin writes into a URL. */

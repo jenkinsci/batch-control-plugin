@@ -100,6 +100,23 @@ final class MysqlDialect extends SqlDialect {
             + " store of the controller, or the server's TLS is not usable";
     static final String NO_TLS = "the server does not offer TLS";
     static final String AUTH_REFUSED = "the server asked for an authentication method this plugin does not allow";
+    /**
+     * A refused {@code caching_sha2_password}: refused only with verify-ca or require to a host that
+     * is not a loopback address, where MySQL names it for every account (design 11a "Passwords",
+     * e2e-24 F-10).
+     */
+    static final String AUTH_REFUSED_CACHING_SHA2 = "the server asked for caching_sha2_password, which this plugin allows"
+            + " only with verify-full or to a loopback address, so MySQL needs verify-full to this host";
+    /** Why, after {@link #AUTH_REFUSED_CACHING_SHA2}, for Test connection. */
+    static final String CACHING_SHA2_WHY = " A MySQL server asks for caching_sha2_password first by default, whatever"
+            + " method the account uses, and that method can send the password itself to a server whose host name was"
+            + " not checked.";
+    /** After a refusal that names another method, for Test connection. */
+    static final String OTHER_METHOD_HINT = " Give the account a method this plugin allows: mysql_native_password,"
+            + " ed25519 or parsec, or caching_sha2_password with verify-full or to a loopback address.";
+    /** After a refusal that names no known method, for Test connection. */
+    static final String ALLOWED_METHODS = " This plugin allows mysql_native_password, ed25519 and parsec, and"
+            + " caching_sha2_password only with verify-full or to a loopback address.";
     static final String NO_CREATE = "the tables do not exist and this account may not create them";
     static final String LOCK_BUSY = "another connection is creating the tables";
 
@@ -134,8 +151,9 @@ final class MysqlDialect extends SqlDialect {
 
     /**
      * The fixed text of a failed attempt: a TLS handshake the trust store refused, a server without
-     * TLS, an authentication method that is not allowed, or else the SQL state. Never the driver's
-     * message, which carries a connection tag and may carry the host.
+     * TLS, an authentication method that is not allowed (named when the refusal names one of
+     * {@link MariadbConnector#REFUSED_METHODS}), or else the SQL state. Never the driver's message,
+     * which carries a connection tag and may carry the host.
      */
     static String describeFailure(SQLException e) {
         if (tlsHandshakeFailed(e)) {
@@ -145,7 +163,14 @@ final class MysqlDialect extends SqlDialect {
             return NO_TLS;
         }
         if (e.getErrorCode() == AUTH_METHOD_REFUSED) {
-            return AUTH_REFUSED;
+            String method = MariadbConnector.refusedMethod(e);
+            if (method == null) {
+                return AUTH_REFUSED;
+            }
+            if (MariadbConnector.CACHING_SHA2.equals(method)) {
+                return AUTH_REFUSED_CACHING_SHA2;
+            }
+            return "the server asked for " + method + ", an authentication method this plugin does not allow";
         }
         return DatabaseWriter.describe(e);
     }
@@ -727,7 +752,7 @@ final class MysqlDialect extends SqlDialect {
         } catch (DatabaseWriter.SetupProblem e) {
             return FormValidation.error("Could not connect (" + mode + "): " + e.getMessage() + ".");
         } catch (SQLException e) {
-            return FormValidation.error("Could not connect (" + mode + "): " + describeFailure(e) + "." + hint(e, tls, host));
+            return FormValidation.error("Could not connect (" + mode + "): " + describeFailure(e) + "." + hint(e));
         } catch (RuntimeException e) {
             return FormValidation.error("Could not connect (" + mode + "): " + CANNOT_CONNECT + ".");
         }
@@ -825,19 +850,18 @@ final class MysqlDialect extends SqlDialect {
     }
 
     /**
-     * What a refused connection may mean, for Test connection; {@code ""} otherwise. Names the
-     * authentication methods this plugin allows, never the server's message.
+     * What a refused connection may mean, for Test connection; {@code ""} otherwise. For a refused
+     * authentication method the advice follows the method the refusal names (e2e-24 F-10, UX-15),
+     * not the TLS mode; never the server's message.
      */
-    private static String hint(SQLException e, TlsMode tls, String host) {
+    private static String hint(SQLException e) {
         int code = e.getErrorCode();
         if (code == AUTH_METHOD_REFUSED) {
-            if (!MariadbConnector.allowsCachingSha2(tls, host)) {
-                return " With verify-ca or require to a host that is not a loopback address, this plugin does not allow"
-                        + " caching_sha2_password (MySQL's default), which can send the password itself to a server whose"
-                        + " certificate was not checked. Choose verify-full, or give the account mysql_native_password,"
-                        + " client_ed25519 or parsec.";
+            String method = MariadbConnector.refusedMethod(e);
+            if (method == null) {
+                return ALLOWED_METHODS;
             }
-            return " This plugin allows mysql_native_password, client_ed25519, parsec and caching_sha2_password only.";
+            return MariadbConnector.CACHING_SHA2.equals(method) ? CACHING_SHA2_WHY : OTHER_METHOD_HINT;
         }
         if (code == ACCESS_DENIED) {
             return " The server refused the user name or the password.";
