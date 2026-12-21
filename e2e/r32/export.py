@@ -99,7 +99,8 @@ R  docker stop of MySQL: a save, a run request and an approval; the block says N
    every record exactly once, still the same rows as pg-cmp.
 Y  (after e2e-24 'Not covered') with my84, mdb114 and pg-cmp: docker stop of MariaDB (mdb114 Not delivered, the others
    deliver a request decided meanwhile; docker start, Retry now: caught up); a SIGKILL of Jenkins under a burst of run
-   requests (every accepted request in both databases); Resend from M-1 on both (every M-1 and M line offered again,
+   requests, with a JCasC file listing them (symbol mysql) applied by the boot: the same targets and cursors, every
+   accepted request in both databases; Resend from M-1 on both (every M-1 and M line offered again,
    seen in the general log, answered as already there: no row rewritten or added). Each time the same rows as pg-cmp.
 T  (T-14-127, T-14-128, after e2e-24 F-10 and fbb5e46d) MySQL 8.4 with its default authentication_policy '*,,':
    caching_sha2_password with require in the browser (the TLS mode field's warning that MySQL needs verify-full;
@@ -1740,6 +1741,12 @@ def casc_doc(extra):
             if t.get("startMonth"):
                 e["startMonth"] = t["startMonth"]
             return {"database": e}
+        if t["kind"] == "MysqlExportTarget":
+            e = {k: t[k] for k in ("name", "host", "port", "database", "tlsMode", "credentialsId", "categories",
+                                   "includeDiffs", "startPoint", "enabled")}
+            if t.get("startMonth"):
+                e["startMonth"] = t["startMonth"]
+            return {"mysql": e}
         return {"webhook": {k: t[k] for k in ("name", "credentialsId", "signingCredentialsId", "categories",
                                               "includeDiffs", "startPoint", "enabled")}}
     return json.dumps({"unclassified": {"batchControl": {"exportTargets": [entry(t) for t in lib.targets()] + extra}}},
@@ -2444,6 +2451,16 @@ def sec_Y():
                 made.append(("error", repr(e)[:80]))
                 time.sleep(0.2)
             i += 1
+    # the boot applies the JCasC file K wrote, which would set the target list back to K's (without my84, mdb114 and
+    # pg-cmp): the file is written again from the targets now, so the restart also applies MySQL targets through JCasC
+    # (symbol mysql), which must leave their cursors alone
+    tg0 = {t["name"]: t for t in lib.targets()}
+    cur0 = {n: (re.search(r"<createdAt>([^<]+)</createdAt>", lib.cursor_xml(n) or "") or [None, None])[1]
+            for n in MY_TARGETS}
+    doc = casc_doc([])
+    wr = subprocess.run(["docker", "exec", "-i", lib.CONTAINER, "sh", "-c", f"mkdir -p {CASC_FILE.rsplit('/', 1)[0]} && cat > {CASC_FILE}"],
+                        input=doc, text=True, capture_output=True)
+    since_y = lib.now_ms()
     th = threading.Thread(target=burst)
     th.start()
     lib.poll(lambda: len([m for m in made if m[1]]) >= 12, timeout=60, interval=0.2, what="burst under way")
@@ -2457,6 +2474,17 @@ def sec_Y():
     check("Y", "precondition: Jenkins was killed (SIGKILL) while run requests were being filed and exported to MySQL "
                "and MariaDB, and started again", rc == 0 and waited is not None and len(accepted) >= 12,
           kill=out, ready_s=waited, accepted=len(accepted), in_my84_at_kill=in_my)
+    tg1 = {t["name"]: t for t in lib.targets()}
+    cur1 = {n: (re.search(r"<createdAt>([^<]+)</createdAt>", lib.cursor_xml(n) or "") or [None, None])[1]
+            for n in MY_TARGETS}
+    boot = [r["detail"][-300:] for r in lib.records(["CONFIG_CHANGE"], since=since_y)]
+    check("Y", "[design 8, export contract JCasC] the boot applied a JCasC file listing the MySQL / MariaDB targets "
+               "(symbol mysql): my84 and mdb114 are there with the same kind and settings, their cursors are the same "
+               "(createdAt), and the boot wrote no CONFIG_CHANGE",
+          wr.returncode == 0 and '"mysql"' in doc and all(tg1.get(n) == tg0.get(n) for n in MY_TARGETS)
+          and cur1 == cur0 and all(cur0.values()) and not boot,
+          kinds={n: (tg1.get(n) or {}).get("kind") for n in MY_TARGETS}, cursors_before=cur0, cursors_after=cur1,
+          changed=[n for n in MY_TARGETS if tg1.get(n) != tg0.get(n)], boot_records=boot, write=wr.stderr[:200])
     ups = all_caught_up(MY_TARGETS, timeout=240)
     check("Y", "[SPEC 14 D-89 #1] my84, mdb114 and pg-cmp are caught up after the restart", all(v[1] for v in ups.values()),
           targets=ups)
