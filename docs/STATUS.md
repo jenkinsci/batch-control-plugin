@@ -13,6 +13,18 @@
 
 ---
 
+## 2026-12-21 — D-89 ready for review; MySQL / MariaDB (#220) started
+- test-author ← c6c6e52b: T-14-96 (note 415). One save that changes a database target's schema, TLS mode and credential keeps its cursors and sends nothing again. The run uses the embedded PostgreSQL with TLS. 96 `Export*Test` pass.
+- Fork PR YongGoose/batch-control-plugin#74 on c6c6e52b: 63 of 63 checks green.
+- Upstream PR jenkinsci/batch-control-plugin#221 is open (head YongGoose:feat/record-export).
+- Waiting on the owner before the merge: D-89a in DECISIONS and the storage text in ARCHITECTURE §2, §3 and §5. The proposed text is in the session scratchpad, `human-proposals-d89.md`.
+- #220: owner request "이거 진행하고 mysql등 다른 db에도 추출할 수 있게 하자". Branch `feat/export-mysql` is stacked on feat/record-export.
+  - release-manager researched the MySQL and MariaDB drivers. Chosen: one kind, "Database (MySQL / MariaDB)", using MariaDB Connector/J from the optional `mariadb-api`. `mysql-api` is not used (its Connector/J has open CVEs and only a deny-list).
+  - Design §11a (e3d4c1a3).
+  - release-manager ← 0343d39d: `mariadb-api` at the BOM version (3.5.10). The driver is loaded by name and must be 4.0.0 or later at run time. Tests use driver 4.0.0 and MariaDB4j 11.4.5.
+  - Proposed for the owner: D-89b, the SPEC line 248 wording, and ARCHITECTURE §3.
+  - Next: test-author red rows (T-14-97..), then core-dev, ui-dev, e2e with MySQL 8.4 and MariaDB 11.4, reviews and the guide. SQL Server comes later as another dialect. Oracle is out (no driver plugin).
+
 ## 2026-12-21 — D-89 resumed: CI, e2e-24, security-42, spec-review-d89
 - Owner said "계속 진행해" (2026-12-20): resume after the screens.
 - core-dev ← abec8562: every export descriptor fill/check answers POST and Overall/Administer only (the open request above).
