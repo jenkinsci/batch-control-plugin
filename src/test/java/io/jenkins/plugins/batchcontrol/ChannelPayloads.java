@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -21,12 +22,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The per-platform payload checks of the D-88 contract ("Payloads (what a receiver sees)"), shared
- * by {@link ChannelPayloadTest} and {@link ChannelInjectionTest}. Every check works on the parsed
- * document (decoded string values), not on the raw body, so a JSON encoder that writes {@code <}
- * as {@code <} cannot make a check pass by accident.
+ * by {@link ChannelPayloadTest} and {@link ChannelInjectionTest}.
+ * Every check works on the parsed document (decoded string values), not on the raw body, so a JSON
+ * encoder that writes {@code <} as {@code \u003c} cannot make a check pass by accident.
  *
- * <p>Written from the frozen D-88 contract and docs/DESIGN-CHAT-NOTIFICATIONS.md section 7; no
- * src/main knowledge.
+ * <p>Written from the frozen D-88 contract and docs/DESIGN-CHAT-NOTIFICATIONS.md section 7 (the
+ * Slack checks from its "Slack message layout", owner decision 2026-12-21, note 416); no src/main
+ * knowledge.
  */
 final class ChannelPayloads {
 
@@ -37,39 +39,370 @@ final class ChannelPayloads {
         // utility class
     }
 
-    // ------------------------------------------------------------------ Slack
+    // ------------------------------------------------------------------ Slack (the status-colour card, note 416)
+    //
+    // docs/DESIGN-CHAT-NOTIFICATIONS.md section 7, "Slack message layout (owner decision, 2026-12-21)":
+    // {"text": <fallback>, "blocks": [header, (mention section)], "attachments": [{"color", "blocks": [
+    //   people rich_text, (notices context), (reason rich_text_quote), (details section), (actions button),
+    //   id context]}], "unfurl_links": false, "unfurl_media": false}
 
-    /** {@code {"text": <fallback>, "blocks": [...]}} without {@code link_names} or {@code parse} anywhere. */
+    /** The status colours of the design's table. */
+    static final String SLACK_YELLOW = "#ECB22E";
+    static final String SLACK_GREEN = "#2EB67D";
+    static final String SLACK_RED = "#E01E5A";
+    static final String SLACK_GREY = "#868686";
+
+    /** Status symbols of the design's table: U+23F3, U+2705, U+26D4, U+26AA, U+1F9EA. */
+    static final String SLACK_HOURGLASS = "\u23F3";
+    static final String SLACK_CHECK = "\u2705";
+    static final String SLACK_NO_ENTRY = "\u26D4";
+    static final String SLACK_WHITE_CIRCLE = "\u26AA";
+    static final String SLACK_TEST_TUBE = new String(Character.toChars(0x1F9EA));
+
+    /** The button: its {@code action_id} and its three fixed labels. */
+    static final String SLACK_ACTION_ID = "batch-control-open";
+    static final String SLACK_REVIEW = "Review request";
+    static final String SLACK_VIEW = "View request";
+    static final String SLACK_OPEN_BATCH_CONTROL = "Open Batch Control";
+
+    /** The people line's separator element: two spaces, U+00B7 MIDDLE DOT, two spaces. */
+    static final String SLACK_SEPARATOR = "  \u00B7  ";
+
+    /** The test message's title (header after the symbol, and its whole fallback). */
+    static final String SLACK_TEST_TITLE = "Test message from Batch Control";
+
+    /** The parts a rich_text block may hold (each holding only text elements). */
+    private static final Set<String> SLACK_RICH_TEXT_PARTS = Set.of("rich_text_section", "rich_text_quote");
+
+    /**
+     * The card's shape: a non-empty top-level {@code text}; a top-level {@code blocks} that starts
+     * with the {@code header} and holds at most the mention section after it; exactly one
+     * attachment with a {@code #RRGGBB} colour and non-empty {@code blocks}, none of them a header;
+     * no {@code link_names} or {@code parse} key anywhere.
+     */
     @SuppressWarnings("unchecked")
     static void slackStructure(Map<String, Object> p, String what) {
         String text = at(p, "text", String.class, what);
         assertFalse(text.isEmpty(), what + ": the fallback text must not be empty");
-        List<Object> blocks = at(p, "blocks", List.class, what);
-        assertFalse(blocks.isEmpty(), what + ": blocks must not be empty");
+        List<Object> top = at(p, "blocks", List.class, what);
+        assertTrue(top.size() == 1 || top.size() == 2, what + ": the top-level blocks hold the header and, with a group, the"
+                + " mention section; was " + top);
+        for (Object b : top) {
+            assertTrue(b instanceof Map && ((Map<String, Object>) b).get("type") instanceof String, what + ": every block has a type: " + b);
+        }
+        assertEquals("header", ((Map<String, Object>) top.get(0)).get("type"), what + ": the first top-level block is the header"
+                + " (design 7: top-level blocks are always present, so Slack does not show the fallback above the card)");
+        if (top.size() == 2) {
+            assertEquals("section", ((Map<String, Object>) top.get(1)).get("type"), what + ": the second top-level block can only be"
+                    + " the mention section: " + top);
+        }
+        Map<String, Object> attachment = slackAttachment(p, what);
+        String color = at(attachment, "color", String.class, what);
+        assertTrue(color.matches("#[0-9A-Fa-f]{6}"), what + ": the attachment's colour is #RRGGBB, was " + color);
+        List<Object> blocks = at(attachment, "blocks", List.class, what);
+        assertFalse(blocks.isEmpty(), what + ": the attachment's blocks must not be empty");
         for (Object b : blocks) {
             assertTrue(b instanceof Map && ((Map<String, Object>) b).get("type") instanceof String, what + ": every block has a type: " + b);
+            assertFalse("header".equals(((Map<String, Object>) b).get("type")), what + ": the attachment holds no header (it is the"
+                    + " first top-level block): " + blocks);
         }
         List<String> keys = keys(p);
         assertFalse(keys.contains("link_names"), what + ": link_names must never be sent");
         assertFalse(keys.contains("parse"), what + ": parse must never be sent");
     }
 
-    /**
-     * Every occurrence of {@code value} outside the top-level fallback is the {@code text} of a
-     * {@code plain_text} object, and there is at least one such occurrence.
-     */
-    static void slackOnlyInPlainText(Map<String, Object> p, String value, String what) {
-        int inBlocks = 0;
-        for (Str s : containing(strings(p), value)) {
-            if (s.ancestors.size() == 1 && "text".equals(s.key)) {
-                continue; // the top-level fallback text (escaped; slackFallbackEscaped)
-            }
-            Map<String, Object> parent = s.parent();
-            assertTrue("text".equals(s.key) && parent != null && "plain_text".equals(parent.get("type")),
-                    what + ": user text (" + value + ") may appear only in plain_text objects, found at " + s.path + ": " + s.value);
-            inBlocks++;
+    /** The top-level {@code blocks}. */
+    @SuppressWarnings("unchecked")
+    static List<Map<String, Object>> slackTopBlocks(Map<String, Object> p, String what) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Object b : at(p, "blocks", List.class, what)) {
+            assertTrue(b instanceof Map, what + ": every top-level block is an object: " + b);
+            out.add((Map<String, Object>) b);
         }
-        assertTrue(inBlocks > 0, what + ": the message must name " + value + " in its blocks; strings: " + strings(p));
+        return out;
+    }
+
+    /** The header's {@code text} object (asserted to be plain_text): the first top-level block. */
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> slackHeaderText(Map<String, Object> p, String what) {
+        List<Map<String, Object>> top = slackTopBlocks(p, what);
+        assertFalse(top.isEmpty(), what + ": the top-level blocks must hold the header");
+        assertEquals("header", top.get(0).get("type"), what + ": the first top-level block is the header: " + top);
+        Map<String, Object> text = at(top.get(0), "text", Map.class, what);
+        assertEquals("plain_text", text.get("type"), what + ": the header's text is plain_text: " + text);
+        return text;
+    }
+
+    /** The header line: the {@code text} of the header's plain_text. */
+    static String slackHeader(Map<String, Object> p, String what) {
+        return at(slackHeaderText(p, what), "text", String.class, what);
+    }
+
+    /** The one attachment. */
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> slackAttachment(Map<String, Object> p, String what) {
+        List<Object> attachments = at(p, "attachments", List.class, what);
+        assertEquals(1, attachments.size(), what + ": one attachment: " + attachments);
+        assertTrue(attachments.get(0) instanceof Map, what + ": the attachment is an object: " + attachments.get(0));
+        return (Map<String, Object>) attachments.get(0);
+    }
+
+    /** The attachment's {@code color}. */
+    static String slackColor(Map<String, Object> p, String what) {
+        return at(slackAttachment(p, what), "color", String.class, what);
+    }
+
+    /** The attachment's blocks. */
+    @SuppressWarnings("unchecked")
+    static List<Map<String, Object>> slackCardBlocks(Map<String, Object> p, String what) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Object b : at(slackAttachment(p, what), "blocks", List.class, what)) {
+            assertTrue(b instanceof Map, what + ": every attachment block is an object: " + b);
+            out.add((Map<String, Object>) b);
+        }
+        return out;
+    }
+
+    /** The types of the attachment's blocks, in order. */
+    static List<String> slackCardTypes(Map<String, Object> p, String what) {
+        return slackCardBlocks(p, what).stream().map(b -> String.valueOf(b.get("type"))).collect(Collectors.toList());
+    }
+
+    /**
+     * The people line: the first attachment block is a {@code rich_text} with exactly one
+     * {@code rich_text_section}; returns that section's elements, each asserted to be a
+     * {@code text} element.
+     */
+    static List<Map<String, Object>> slackPeopleLine(Map<String, Object> p, String what) {
+        List<Map<String, Object>> blocks = slackCardBlocks(p, what);
+        assertFalse(blocks.isEmpty(), what + ": the attachment must hold the people line");
+        return richTextPart(blocks.get(0), "rich_text_section", what + " (people line)");
+    }
+
+    /**
+     * The elements of the reason quote: the {@code rich_text} attachment block whose one element is
+     * a {@code rich_text_quote}; null when the attachment has none.
+     */
+    @SuppressWarnings("unchecked")
+    static List<Map<String, Object>> slackReasonQuote(Map<String, Object> p, String what) {
+        List<Map<String, Object>> found = null;
+        for (Map<String, Object> b : slackCardBlocks(p, what)) {
+            Object elements = b.get("elements");
+            if ("rich_text".equals(b.get("type")) && elements instanceof List && !((List<Object>) elements).isEmpty()
+                    && ((List<Object>) elements).get(0) instanceof Map
+                    && "rich_text_quote".equals(((Map<String, Object>) ((List<Object>) elements).get(0)).get("type"))) {
+                assertTrue(found == null, what + ": one reason quote at most: " + slackCardBlocks(p, what));
+                found = richTextPart(b, "rich_text_quote", what + " (reason quote)");
+            }
+        }
+        return found;
+    }
+
+    /** The elements of the one {@code partType} element of a rich_text block, each asserted to be a text element. */
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> richTextPart(Map<String, Object> block, String partType, String what) {
+        assertEquals("rich_text", block.get("type"), what + ": a rich_text block: " + block);
+        List<Object> parts = at(block, "elements", List.class, what);
+        assertEquals(1, parts.size(), what + ": the rich_text holds exactly one " + partType + ": " + parts);
+        assertTrue(parts.get(0) instanceof Map && partType.equals(((Map<String, Object>) parts.get(0)).get("type")),
+                what + ": the rich_text's element is a " + partType + ": " + parts);
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Object e : at((Map<String, Object>) parts.get(0), "elements", List.class, what)) {
+            assertTrue(e instanceof Map && "text".equals(((Map<String, Object>) e).get("type"))
+                    && ((Map<String, Object>) e).get("text") instanceof String, what + ": every element is a text element: " + e);
+            out.add((Map<String, Object>) e);
+        }
+        return out;
+    }
+
+    /** The {@code text} of each element. */
+    static List<String> texts(List<Map<String, Object>> elements) {
+        return elements.stream().map(e -> String.valueOf(e.get("text"))).collect(Collectors.toList());
+    }
+
+    /** Whether a rich_text text element is bold ({@code "style": {"bold": true}}). */
+    @SuppressWarnings("unchecked")
+    static boolean isBold(Map<String, Object> element) {
+        Object style = element.get("style");
+        return style instanceof Map && Boolean.TRUE.equals(((Map<String, Object>) style).get("bold"));
+    }
+
+    /**
+     * A people line of five text elements: a bold label, its value (not bold), the separator, a
+     * bold label, its value (not bold). Returns the five texts.
+     */
+    static List<String> slackPeopleLineShape(List<Map<String, Object>> people, String what) {
+        List<String> t = texts(people);
+        assertEquals(5, people.size(), what + ": the people line is label, value, separator, label, value: " + t);
+        assertTrue(isBold(people.get(0)) && isBold(people.get(3)), what + ": the labels are bold: " + people);
+        assertFalse(isBold(people.get(1)) || isBold(people.get(4)), what + ": the values are not bold: " + people);
+        assertEquals(SLACK_SEPARATOR, t.get(2), what + ": the separator element is two spaces, a middle dot, two spaces");
+        return t;
+    }
+
+    /** The {@code button} elements of the attachment's {@code actions} blocks; asserts that no button sits anywhere else. */
+    @SuppressWarnings("unchecked")
+    static List<Map<String, Object>> slackButtons(Map<String, Object> p) {
+        String what = "Slack buttons";
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Map<String, Object> b : slackCardBlocks(p, what)) {
+            if ("actions".equals(b.get("type"))) {
+                for (Object e : at(b, "elements", List.class, what)) {
+                    if (e instanceof Map && "button".equals(((Map<String, Object>) e).get("type"))) {
+                        out.add((Map<String, Object>) e);
+                    }
+                }
+            }
+        }
+        long anywhere = objects(p).stream().filter(o -> "button".equals(o.get("type"))).count();
+        assertEquals(anywhere, out.size(), "Slack: a button may sit only in the attachment's actions block");
+        return out;
+    }
+
+    /** The {@code url} of each button. */
+    static List<String> slackButtonUrls(Map<String, Object> p) {
+        return slackButtons(p).stream().map(b -> String.valueOf(b.get("url"))).collect(Collectors.toList());
+    }
+
+    /** The one button: exactly one {@code actions} block in the attachment holding exactly one button, with a plain_text label. */
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> slackButton(Map<String, Object> p, String what) {
+        List<Map<String, Object>> actions = slackCardBlocks(p, what).stream().filter(b -> "actions".equals(b.get("type")))
+                .collect(Collectors.toList());
+        assertEquals(1, actions.size(), what + ": one actions block: " + slackCardTypes(p, what));
+        List<Object> elements = at(actions.get(0), "elements", List.class, what);
+        assertEquals(1, elements.size(), what + ": the actions block holds one element: " + elements);
+        assertTrue(elements.get(0) instanceof Map && "button".equals(((Map<String, Object>) elements.get(0)).get("type")),
+                what + ": the element is a button: " + elements);
+        Map<String, Object> button = (Map<String, Object>) elements.get(0);
+        Map<String, Object> label = at(button, "text", Map.class, what);
+        assertEquals("plain_text", label.get("type"), what + ": the button's text is plain_text: " + label);
+        return button;
+    }
+
+    /** The button's label. */
+    @SuppressWarnings("unchecked")
+    static String slackButtonLabel(Map<String, Object> button) {
+        return String.valueOf(((Map<String, Object>) button.get("text")).get("text"));
+    }
+
+    /** The id line: the last attachment block is a {@code context} with exactly one plain_text element; returns its text. */
+    @SuppressWarnings("unchecked")
+    static String slackIdContext(Map<String, Object> p, String what) {
+        List<Map<String, Object>> blocks = slackCardBlocks(p, what);
+        Map<String, Object> last = blocks.get(blocks.size() - 1);
+        assertEquals("context", last.get("type"), what + ": the last attachment block is the id context: " + slackCardTypes(p, what));
+        List<Object> elements = at(last, "elements", List.class, what);
+        assertEquals(1, elements.size(), what + ": the id context holds one element: " + elements);
+        assertTrue(elements.get(0) instanceof Map && "plain_text".equals(((Map<String, Object>) elements.get(0)).get("type")),
+                what + ": the id context's element is plain_text: " + elements);
+        return at((Map<String, Object>) elements.get(0), "text", String.class, what);
+    }
+
+    // ---- the fallback text
+
+    /**
+     * The fallback {@code text} the design prescribes (owner decision 2026-12-21, plugin words
+     * only): {@code <channel title>: <request kind> <first 8 characters of the id>}, escaped; the
+     * test message's is {@value #SLACK_TEST_TITLE} ({@code channelTitle} null). The wording is
+     * stated here only.
+     */
+    static String expectedSlackFallback(String channelTitle, String kindLabel, String requestId) {
+        if (channelTitle == null) {
+            return SLACK_TEST_TITLE;
+        }
+        return slackEscape(channelTitle + ": " + kindLabel + " " + requestId.substring(0, 8));
+    }
+
+    /** The top-level {@code text} is {@link #expectedSlackFallback}. */
+    static void assertSlackFallback(Map<String, Object> p, String channelTitle, String kindLabel, String requestId, String what) {
+        assertEquals(expectedSlackFallback(channelTitle, kindLabel, requestId), p.get("text"), what + ": the fallback text (design 7)");
+    }
+
+    /** {@code & < >} escaped as Slack wants them. */
+    static String slackEscape(String s) {
+        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
+    }
+
+    /**
+     * Security review 41 and design 7: the top-level fallback {@code text} (which a notification
+     * shows) holds plugin words only; none of {@code userValues} (job, display names, reason) may
+     * be in it, raw or escaped.
+     */
+    static void slackFallbackHoldsNoUserText(Map<String, Object> p, List<String> userValues, String what) {
+        String text = at(p, "text", String.class, what);
+        for (String v : userValues) {
+            assertFalse(text.contains(v) || text.contains(slackEscape(v)), what + ": the fallback text holds plugin words only, found"
+                    + " user text (" + v + ") in: " + text);
+        }
+    }
+
+    // ---- the security invariants (criterion 4)
+
+    /**
+     * Every occurrence of {@code value} is the {@code text} of a {@code plain_text} object or of a
+     * {@code text} element of a {@code rich_text_section} or {@code rich_text_quote} in a
+     * {@code rich_text} block (design 7); the top-level fallback is not a slot (it holds plugin
+     * words only); and there is at least one occurrence.
+     */
+    static void slackOnlyInTextSlots(Map<String, Object> p, String value, String what) {
+        int found = 0;
+        for (Str s : containing(strings(p), value)) {
+            assertTrue(isSlackTextSlot(s), what + ": user text (" + value + ") may appear only in plain_text objects and rich_text text"
+                    + " elements, found at " + s.path + ": " + s.value);
+            found++;
+        }
+        assertTrue(found > 0, what + ": the message must name " + value + " in its blocks; strings: " + strings(p));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static boolean isSlackTextSlot(Str s) {
+        Map<String, Object> parent = s.parent();
+        if (!"text".equals(s.key) || parent == null || s.ancestors.size() == 1) {
+            return false;
+        }
+        if ("plain_text".equals(parent.get("type"))) {
+            return true;
+        }
+        if (!"text".equals(parent.get("type"))) {
+            return false;
+        }
+        Object inner = s.ancestor(1);
+        Object part = s.ancestor(2);
+        Object outer = s.ancestor(3);
+        Object block = s.ancestor(4);
+        return inner instanceof List && part instanceof Map && SLACK_RICH_TEXT_PARTS.contains(((Map<String, Object>) part).get("type"))
+                && ((Map<String, Object>) part).get("elements") == inner
+                && outer instanceof List && block instanceof Map && "rich_text".equals(((Map<String, Object>) block).get("type"))
+                && ((Map<String, Object>) block).get("elements") == outer;
+    }
+
+    /**
+     * Every {@code rich_text} block holds only {@code rich_text_section} and {@code rich_text_quote}
+     * parts, and those hold only {@code text} elements with the keys {@code type}, {@code text} and
+     * {@code style}: never a {@code link}, {@code user}, {@code usergroup}, {@code broadcast},
+     * {@code channel} or {@code emoji} element (design 7).
+     */
+    @SuppressWarnings("unchecked")
+    static void slackRichTextOnlyText(Map<String, Object> p, String what) {
+        for (Map<String, Object> o : objects(p)) {
+            if (!"rich_text".equals(o.get("type"))) {
+                continue;
+            }
+            List<Object> parts = at(o, "elements", List.class, what);
+            assertFalse(parts.isEmpty(), what + ": a rich_text block holds a part: " + o);
+            for (Object part : parts) {
+                assertTrue(part instanceof Map && SLACK_RICH_TEXT_PARTS.contains(((Map<String, Object>) part).get("type")),
+                        what + ": a rich_text block may hold only rich_text_section and rich_text_quote: " + part);
+                for (Object e : at((Map<String, Object>) part, "elements", List.class, what)) {
+                    assertTrue(e instanceof Map && "text".equals(((Map<String, Object>) e).get("type"))
+                            && ((Map<String, Object>) e).get("text") instanceof String,
+                            what + ": rich_text may hold only text elements (no link, user, usergroup, broadcast, channel or emoji): " + e);
+                    assertTrue(Set.of("type", "text", "style").containsAll(((Map<String, Object>) e).keySet()),
+                            what + ": a rich_text text element carries only type, text and style: " + e);
+                }
+            }
+        }
     }
 
     /** No {@code <!} in any string except the configured {@code <!subteam^ID>} (null: no mention configured). */
@@ -81,42 +414,63 @@ final class ChannelPayloads {
         }
     }
 
-    /** The top-level fallback escapes {@code & < >}: apart from the mention and the Jenkins link, no {@code <}, {@code >} or bare {@code &}. */
-    static void slackFallbackEscaped(Map<String, Object> p, String mentionGroupId, String what) {
-        String text = (String) p.get("text");
-        String rest = stripAllowedSlackMarkup(text, mentionGroupId);
-        assertFalse(rest.contains("<") || rest.contains(">"), what + ": the fallback text must escape < and >: " + text);
-        assertFalse(Pattern.compile("&(?!amp;|lt;|gt;)").matcher(rest).find(), what + ": the fallback text must escape &: " + text);
-    }
-
-    /** No mrkdwn text carries user text, and its only {@code <} sequences are the mention and the Jenkins link. */
-    static void slackMrkdwnClean(Map<String, Object> p, List<String> userValues, String mentionGroupId, String what) {
+    /**
+     * The mention (design 7): with a group, the top-level blocks are exactly the header and a
+     * {@code section} whose {@code text} is the mrkdwn {@code <!subteam^ID>}; without one, only the
+     * header. Either way that section's text is the only mrkdwn object of the payload.
+     */
+    @SuppressWarnings("unchecked")
+    static void slackMention(Map<String, Object> p, String mentionGroupId, String what) {
+        List<Map<String, Object>> top = slackTopBlocks(p, what);
+        Map<String, Object> mention = null;
+        if (mentionGroupId == null) {
+            assertEquals(1, top.size(), what + ": without a group the top-level blocks hold only the header: " + top);
+        } else {
+            assertEquals(2, top.size(), what + ": with a group the top-level blocks are the header and the mention: " + top);
+            assertEquals("section", top.get(1).get("type"), what + ": the mention is a section: " + top.get(1));
+            mention = at(top.get(1), "text", Map.class, what);
+            assertEquals("mrkdwn", mention.get("type"), what + ": the mention section's text is mrkdwn: " + mention);
+            assertEquals("<!subteam^" + mentionGroupId + ">", mention.get("text"), what + ": the mention is the configured group");
+        }
         for (Map<String, Object> o : objects(p)) {
-            if ("mrkdwn".equals(o.get("type")) && o.get("text") instanceof String) {
-                String t = (String) o.get("text");
-                for (String v : userValues) {
-                    assertFalse(t.contains(v), what + ": user text (" + v + ") must never be in a mrkdwn object: " + t);
-                }
-                assertFalse(stripAllowedSlackMarkup(t, mentionGroupId).contains("<"),
-                        what + ": mrkdwn may hold only the group mention and the Jenkins link: " + t);
+            if ("mrkdwn".equals(o.get("type"))) {
+                assertTrue(o == mention, what + ": the only mrkdwn object may be the mention section's text, found " + o);
             }
         }
     }
 
-    /** The mrkdwn texts that carry the {@code Open request} link. */
-    static List<String> slackLinks(Map<String, Object> p) {
-        List<String> out = new ArrayList<>();
-        for (Map<String, Object> o : objects(p)) {
-            if ("mrkdwn".equals(o.get("type")) && o.get("text") instanceof String && ((String) o.get("text")).contains("|Open request>")) {
-                out.add((String) o.get("text"));
-            }
-        }
-        return out;
+    /** The top-level fallback escapes {@code & < >}: no {@code <} or {@code >} at all, and no bare {@code &}. */
+    static void slackFallbackEscaped(Map<String, Object> p, String what) {
+        String text = at(p, "text", String.class, what);
+        assertFalse(text.contains("<") || text.contains(">"), what + ": the fallback text must escape < and >: " + text);
+        assertFalse(Pattern.compile("&(?!amp;|lt;|gt;)").matcher(text).find(), what + ": the fallback text must escape &: " + text);
     }
 
-    private static String stripAllowedSlackMarkup(String text, String mentionGroupId) {
-        String rest = mentionGroupId == null ? text : text.replace("<!subteam^" + mentionGroupId + ">", "");
-        return rest.replaceAll("<" + Pattern.quote(CONFIGURED_URL) + "[^<>]*>", "");
+    /**
+     * The link is the button (design 7): at most one button; each string that holds {@code ://},
+     * the configured Jenkins URL or a request or grant page path is a button's {@code url}; that
+     * url starts with the configured URL and carries no U+2060; the button's {@code action_id} is
+     * {@value #SLACK_ACTION_ID}.
+     */
+    static void slackOnlyLinkIsTheButton(Map<String, Object> p, String what) {
+        List<Map<String, Object>> buttons = slackButtons(p);
+        assertTrue(buttons.size() <= 1, what + ": one button at most: " + buttons);
+        for (Str s : strings(p)) {
+            boolean link = s.value.contains("://") || s.value.contains(CONFIGURED_URL) || s.value.contains("batch-control/requests/")
+                    || s.value.contains("batch-control/grants/");
+            if (!link) {
+                continue;
+            }
+            Map<String, Object> parent = s.parent();
+            assertTrue("url".equals(s.key) && parent != null && "button".equals(parent.get("type")),
+                    what + ": the only link may be the button's url, found at " + s.path + ": " + s.value);
+        }
+        for (Map<String, Object> b : buttons) {
+            String url = String.valueOf(b.get("url"));
+            assertTrue(url.startsWith(CONFIGURED_URL) && url.indexOf(WORD_JOINER) < 0, what + ": the button's url is built from the"
+                    + " configured Jenkins URL: " + url);
+            assertEquals(SLACK_ACTION_ID, b.get("action_id"), what + ": the button's action_id");
+        }
     }
 
     // ------------------------------------------------------------------ Microsoft Teams
@@ -243,11 +597,14 @@ final class ChannelPayloads {
     /** The three chat formats, by the label their rows use. */
     static final List<String> CHAT_PLATFORMS = List.of("Slack", "Teams", "Google Chat");
 
-    /** {@code value} appears, and only in the platform's user-text slot (Slack plain_text, Teams TextRun, Google Chat decoratedText). */
+    /**
+     * {@code value} appears, and only in the platform's user-text slot (Slack plain_text or rich_text
+     * text element, Teams TextRun, Google Chat decoratedText).
+     */
     static void inUserText(String platform, Map<String, Object> p, String value, String what) {
         switch (platform) {
             case "Slack":
-                slackOnlyInPlainText(p, value, what);
+                slackOnlyInTextSlots(p, value, what);
                 break;
             case "Teams":
                 teamsOnlyInTextRuns(p, value, what);
@@ -262,7 +619,7 @@ final class ChannelPayloads {
 
     /**
      * How often {@code value} occurs in the payload's strings, the Slack top-level fallback
-     * excepted (it repeats the blocks for notifications).
+     * excepted (a notification line; since note 416 it holds plugin words only).
      */
     static int occurrences(Map<String, Object> p, String value) {
         int n = 0;

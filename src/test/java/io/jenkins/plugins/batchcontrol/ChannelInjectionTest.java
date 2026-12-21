@@ -40,15 +40,19 @@ import static io.jenkins.plugins.batchcontrol.ChannelFixtures.install;
 import static io.jenkins.plugins.batchcontrol.ChannelFixtures.marker;
 import static io.jenkins.plugins.batchcontrol.ChannelFixtures.secretText;
 import static io.jenkins.plugins.batchcontrol.ChannelFixtures.strings;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.WORD_JOINER;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.chatCard;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.chatFixedLabels;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.chatOnlyInDecoratedText;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.chatOpenLinks;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.slackButtonUrls;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.slackFallbackEscaped;
-import static io.jenkins.plugins.batchcontrol.ChannelPayloads.slackLinks;
-import static io.jenkins.plugins.batchcontrol.ChannelPayloads.slackMrkdwnClean;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.slackFallbackHoldsNoUserText;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.slackMention;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.slackNoBroadcast;
-import static io.jenkins.plugins.batchcontrol.ChannelPayloads.slackOnlyInPlainText;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.slackOnlyInTextSlots;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.slackOnlyLinkIsTheButton;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.slackRichTextOnlyText;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.slackStructure;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.teamsCard;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.teamsNoMentionMarkup;
@@ -118,10 +122,15 @@ public class ChannelInjectionTest {
     }
 
     /**
-     * T-13-57 (Slack): user text appears only in plain_text objects, never in mrkdwn; the only
+     * T-13-57 (Slack): user text appears only in plain_text objects and rich_text text elements,
+     * never in the fallback; rich_text holds only text elements (no link, user, usergroup or
+     * broadcast element); the only mrkdwn is the top-level mention section, and the only
      * {@code <!} in any string is the configured {@code <!subteam^S0614TZR7>} (present); the
-     * fallback escapes {@code & < >}; no {@code link_names} or {@code parse}. Guard: a second
-     * Slack channel without a group has no {@code <!} at all.
+     * fallback escapes {@code & < >}; the only link is the button; no {@code link_names} or
+     * {@code parse}. Guard: a second Slack channel without a group has no mention section and no
+     * {@code <!} at all. The premise that each message names the job, the requester and both
+     * approvers is checked after the injection checks, so the conflict of note 416 (the card's
+     * decided messages leave the approvers out) does not hide them.
      */
     @Test
     public void t_13_57_slackRendersUserTextInert() throws Exception {
@@ -138,16 +147,21 @@ public class ChannelInjectionTest {
             assertJsonPost(hit, "Slack");
             Map<String, Object> p = hit.json();
             slackStructure(p, "Slack");
-            for (String token : tokensOf(p)) {
-                slackOnlyInPlainText(p, token, "Slack");
+            for (String token : tokensPresent(p)) {
+                slackOnlyInTextSlots(p, token, "Slack");
             }
-            slackMrkdwnClean(p, TOKENS, GROUP, "Slack");
+            slackFallbackHoldsNoUserText(p, TOKENS, "Slack");
+            slackRichTextOnlyText(p, "Slack");
+            slackMention(p, GROUP, "Slack");
             slackNoBroadcast(p, GROUP, "Slack");
-            slackFallbackEscaped(p, GROUP, "Slack");
+            slackFallbackEscaped(p, "Slack");
+            slackOnlyLinkIsTheButton(p, "Slack");
             assertTrue(strings(p).stream().anyMatch(s -> s.value.contains("<!subteam^" + GROUP + ">")),
                     "Slack: the configured group is mentioned as <!subteam^" + GROUP + ">: " + strings(p));
+            requireNamed(p);
         }
         for (Hit hit : twoMessages(mPlain, id)) {
+            slackMention(hit.json(), null, "Slack without a group");
             slackNoBroadcast(hit.json(), null, "Slack without a group");
         }
     }
@@ -258,14 +272,16 @@ public class ChannelInjectionTest {
      * T-13-86 (A2, Slack): with the requester's display name and the reason ending in
      * {@value #LINKS}, no Slack string carries {@code ://} except the Jenkins link, and no string
      * of user text carries a {@code .} or {@code @} link sequence without U+2060. Guards: the
-     * requester's name and the reason arrive in plain_text with exactly the A2 insertions; the
-     * Open request link still points at the configured Jenkins URL.
+     * requester's name and the reason arrive in the text slots (plain_text, rich_text text
+     * elements) with exactly the A2 insertions; the button's url still points at the configured
+     * Jenkins URL, without U+2060 (note 416).
      */
     @Test
     public void t_13_86_slackNeutralisesLinksInUserText() throws Exception {
         Map<String, Object> p = linkPayload(new SlackChannel("slack", "link-hook"), "Slack");
         slackStructure(p, "Slack");
-        assertTrue(slackLinks(p).stream().anyMatch(l -> l.contains("<" + CONFIGURED_URL)), "Slack: guard: the Jenkins link is intact");
+        assertTrue(slackButtonUrls(p).stream().anyMatch(u -> u.startsWith(CONFIGURED_URL) && u.indexOf(WORD_JOINER) < 0),
+                "Slack: guard: the Jenkins link is intact: " + slackButtonUrls(p));
     }
 
     /** T-13-87 (A2, Teams): the same for Teams; the Action.OpenUrl still points at the configured URL. */
@@ -388,11 +404,21 @@ public class ChannelInjectionTest {
 
     /** The tokens this payload carries; each payload must carry the job and every display name it names. */
     private static List<String> tokensOf(Map<String, Object> p) {
-        List<String> present = TOKENS.stream().filter(t -> !containing(strings(p), t).isEmpty()).toList();
+        requireNamed(p);
+        return tokensPresent(p);
+    }
+
+    /** The tokens this payload carries. */
+    private static List<String> tokensPresent(Map<String, Object> p) {
+        return TOKENS.stream().filter(t -> !containing(strings(p), t).isEmpty()).toList();
+    }
+
+    /** Premise (SPEC 13 criterion 3): the payload names the job, the requester and both approvers. */
+    private static void requireNamed(Map<String, Object> p) {
+        List<String> present = tokensPresent(p);
         for (String required : new String[] {"INJJOB", "DNUTOKEN", "DNATOKEN", "DNBTOKEN"}) {
             assertTrue(present.contains(required), "premise: the message names " + required + " (job, requester, approvers); strings: "
                     + strings(p));
         }
-        return present;
     }
 }
