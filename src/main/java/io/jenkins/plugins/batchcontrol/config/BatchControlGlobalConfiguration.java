@@ -987,12 +987,26 @@ public class BatchControlGlobalConfiguration extends GlobalConfiguration {
             }
             Integer first = firstPosition.putIfAbsent(target.getName().toLowerCase(Locale.ROOT), position);
             if (first != null) {
-                return new TargetProblem(LABEL_EXPORT + ": targets " + first + " and " + position + " are both named '"
-                        + target.getName() + "' (names are compared without case). Each target needs a name of its own.",
-                        "name");
+                return new TargetProblem(duplicateTargetNameMessage(first, targets.get(first - 1).getName(), position,
+                        target.getName()), "name");
             }
         }
         return null;
+    }
+
+    /**
+     * Two targets whose names differ only in case clash (D-89). Each is named as written
+     * (e2e-24 UX-10), so the clash shows when the spellings differ; {@code first} and
+     * {@code second} are 1-based positions on the page.
+     */
+    static String duplicateTargetNameMessage(int first, String firstName, int second, String secondName) {
+        if (firstName.equals(secondName)) {
+            return LABEL_EXPORT + ": targets " + first + " and " + second + " are both named '" + secondName
+                    + "'. Each target needs a name of its own.";
+        }
+        return LABEL_EXPORT + ": target " + first + " is named '" + firstName + "' and target " + second + " '"
+                + secondName + "', the same name, since names are compared without case. Each target needs a name"
+                + " of its own.";
     }
 
     /** A target that keeps its name keeps the start point it was created with (design section 9). */
