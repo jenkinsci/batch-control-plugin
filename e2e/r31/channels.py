@@ -201,7 +201,10 @@ def received(kind=None):
             doc = None
         hdr = CaseInsensitiveDict({h[0]: h[1] for h in r["headers"]})
         strs = list(strings(doc)) if doc is not None else []
-        event = hdr.get("X-Batch-Control-Event") or next((e for e, t in TITLES.items() if t in strs), None)
+        # Slack (design 7, 2026-12-22): the title leads the header and the fallback ("<title>: <job>", "<title>: Run
+        # request <short id>"), so a Slack payload matches on the prefix; the other types hold the title as a string
+        event = hdr.get("X-Batch-Control-Event") or next(
+            (e for e, t in TITLES.items() if t in strs or (k == "slack" and any(x.startswith(t + ": ") for x in strs))), None)
         out.append(dict(kind=k, path=r["path"], t=r["t"], headers=hdr, body=body, text=text, doc=doc, event=event,
                         remote=r["remote"], method=r["method"], seq=r["seq"]))
     return out
@@ -919,7 +922,10 @@ def sec_D():
     g = by_kind["generic"][0] if by_kind["generic"] else None
     check("D", "[1] the receiver got one test sample per type, with the fixed sample data; the generic one is event TEST "
           "and signed (the guide's snippet verifies it)",
-          all(len(v) == 1 for v in by_kind.values()) and all("example/sample-job" in v[0]["text"] for v in by_kind.values())
+          all(len(v) == 1 for v in by_kind.values())
+          # the Slack card names no job on the test message (design 7), only the sample people and "Run request TEST"
+          and all(("sample-requester" in v[0]["text"] and "Run request TEST" in v[0]["text"]) if k == "slack"
+                  else "example/sample-job" in v[0]["text"] for k, v in by_kind.items())
           and g is not None and g["headers"].get("X-Batch-Control-Event") == "TEST"
           and verify(SIG_SECRET, g["headers"], g["body"]),
           counts={k: len(v) for k, v in by_kind.items()})
