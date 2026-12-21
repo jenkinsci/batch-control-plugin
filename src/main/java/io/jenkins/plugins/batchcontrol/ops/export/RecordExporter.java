@@ -1184,7 +1184,13 @@ public final class RecordExporter {
         /** Set under this worker's monitor, so a cursor write in progress has finished once it is set. */
         private volatile boolean released;
 
-        // guarded by this
+        /*
+         * Guarded by this worker's monitor: the position (cursor, pending batch, snapshot pass) and
+         * every field the status shows. A batch result changes them in one critical section, and
+         * status() reads them in one, so a reader never sees a half-applied result: the cursors
+         * moved past an acknowledged batch while its failure is still shown, or a failure counted
+         * without its time and kind.
+         */
         private ExportCursor cursor;
         private Batch pending;
         private long generation;
@@ -1193,29 +1199,32 @@ public final class RecordExporter {
         private Instant snapshotReadAt;
         private BatchWriter writer;
         private String writerFor;
+        private Instant lastDeliveredAt;
+        private Instant failingSince;
+        private int failuresInARow;
+        private String lastFailure;
+        /**
+         * {@link System#nanoTime()} at the first failed attempt of the batch now pending, or 0 while
+         * it has not failed (design section 7 "Warning", SG-D89-10). Memory only: a restart counts
+         * again.
+         */
+        private long batchFailingSinceNanos;
+        private int snapshotDone;
+        private int snapshotTotal;
+        /** The lines above 1 MiB this target moved past since the start (design section 6 "Size"). */
+        private long skippedLines;
 
         /**
          * Why the target is stopped, or {@code null}: a newer table version (design section 7,
          * SG-D89-06). No attempt is made until Retry now ({@link #retryNow}), a configuration save
-         * ({@link #update}) or a restart.
+         * ({@link #update}) or a restart. Set by a failed batch under this worker's monitor, with
+         * the failure it comes from; cleared by Retry now and a save, which change nothing else
+         * the status shows, so they need not wait for the monitor.
          */
         private volatile ExportStatus.StopReason stopReason;
 
-        private volatile Instant lastDeliveredAt;
-        private volatile Instant failingSince;
-        private final java.util.concurrent.atomic.AtomicInteger failuresInARow = new java.util.concurrent.atomic.AtomicInteger();
-        private volatile String lastFailure;
-        /**
-         * {@link System#nanoTime()} at the first failed attempt of the batch now pending, or 0 while
-         * it has not failed (design section 7 "Warning", SG-D89-10). Memory only: a restart counts
-         * again. Written by this worker's thread only.
-         */
-        private volatile long batchFailingSinceNanos;
+        /** When the next attempt is due after a failure ({@link System#nanoTime()}); 0 for at once. */
         private volatile long nextAttemptNanos;
-        private volatile int snapshotDone;
-        private volatile int snapshotTotal;
-        /** The lines above 1 MiB this target moved past since the start (design section 6 "Size"). */
-        private final java.util.concurrent.atomic.AtomicLong skippedLines = new java.util.concurrent.atomic.AtomicLong();
 
         Worker(ExportTarget target) {
             this.name = target.getName();
@@ -1333,7 +1342,7 @@ public final class RecordExporter {
                         continue;
                     }
                     long wait = nextAttemptNanos - System.nanoTime();
-                    if (failuresInARow.get() > 0 && wait > 0) {
+                    if (wait > 0 && isFailing()) {
                         sleep(Math.max(1, wait / 1_000_000));
                         continue;
                     }
@@ -1344,9 +1353,11 @@ public final class RecordExporter {
                             batchFailingSinceNanos = 0;
                         }
                         b = pending;
+                        if (b == null) {
+                            clearLostWhenCaughtUp(); // with the monitor held: caught up and found again at once
+                        }
                     }
                     if (b == null) {
-                        clearLostWhenCaughtUp();
                         sleep(pollMillis());
                         continue;
                     }
@@ -1361,7 +1372,7 @@ public final class RecordExporter {
                     if (r.ok()) {
                         acknowledge(b, true);
                     } else {
-                        failed(r);
+                        failed(r, b);
                     }
                 } catch (InterruptedException e) {
                     return;
@@ -1372,7 +1383,7 @@ public final class RecordExporter {
                         return;
                     }
                     LOGGER.log(Level.WARNING, "Record export target {0}: {1}", new Object[] {name, e.getClass().getName()});
-                    failed(BatchWriter.Result.failed("internal error"));
+                    failed(BatchWriter.Result.failed("internal error"), null);
                 }
             }
             closeWriter();
@@ -1398,24 +1409,42 @@ public final class RecordExporter {
             }
         }
 
-        private void failed(BatchWriter.Result r) {
-            int n = failuresInARow.incrementAndGet();
-            if (batchFailingSinceNanos == 0) {
-                batchFailingSinceNanos = System.nanoTime();
-            }
-            if (r.fatal()) {
-                stopReason = r.stop();
-                LOGGER.log(Level.WARNING, "Record export target {0}: not delivered ({1}); the target is stopped until Retry"
-                        + " now, a configuration save or a restart", new Object[] {name, r.failure()});
-                if (failingSince == null) {
+        /** Whether a batch failed since the last acknowledged one, so the backoff applies. */
+        private synchronized boolean isFailing() {
+            return failuresInARow > 0;
+        }
+
+        /**
+         * A batch was not acknowledged. The count, the failure start, the last failure and a stop
+         * change in one critical section, so the status never shows a failure counted without its
+         * time and kind; the log follows outside it. {@code b} is the batch that failed, or
+         * {@code null} for a failure before one was sent: a batch a resend replaced while it was on
+         * its way does not start the failing time of the batch now pending (SG-D89-10).
+         */
+        private void failed(BatchWriter.Result r, @CheckForNull Batch b) {
+            int n;
+            boolean first;
+            synchronized (this) {
+                n = ++failuresInARow;
+                if (batchFailingSinceNanos == 0 && (b == null || b == pending)) {
+                    batchFailingSinceNanos = System.nanoTime();
+                }
+                first = failingSince == null;
+                if (first) {
                     failingSince = BatchClock.now();
                 }
-            } else if (failingSince == null) {
-                failingSince = BatchClock.now();
+                lastFailure = r.failure();
+                if (r.fatal()) {
+                    stopReason = r.stop();
+                }
+            }
+            if (r.fatal()) {
+                LOGGER.log(Level.WARNING, "Record export target {0}: not delivered ({1}); the target is stopped until Retry"
+                        + " now, a configuration save or a restart", new Object[] {name, r.failure()});
+            } else if (first) {
                 LOGGER.log(Level.WARNING, "Record export target {0}: not delivered ({1}); the batch is sent again",
                         new Object[] {name, r.failure()});
             }
-            lastFailure = r.failure();
             List<Long> delays = retryDelaysMillis();
             long cap = delays.get(delays.size() - 1);
             Long retryAfter = r.retryAfterMillis();
@@ -1423,7 +1452,15 @@ public final class RecordExporter {
             nextAttemptNanos = System.nanoTime() + delay * 1_000_000L;
         }
 
+        /**
+         * The batch was acknowledged ({@code delivered}) or held no event. The cursors move past it,
+         * the skipped lines are counted, a delivery clears the failure, and a target that lost its
+         * position and has now read everything is found again, all in one critical section: a
+         * reader that sees the cursors at the end of the files sees the rest of the result too.
+         * The log follows outside it.
+         */
         private void acknowledge(Batch b, boolean delivered) {
+            boolean deliveringAgain = false;
             synchronized (this) {
                 if (b.generation != generation || pending != b) {
                     pending = null;
@@ -1442,24 +1479,25 @@ public final class RecordExporter {
                 }
                 pending = null;
                 persist(cursor);
+                skippedLines += b.skipped.size();
+                if (delivered) {
+                    lastDeliveredAt = BatchClock.now();
+                    deliveringAgain = failuresInARow > 0;
+                    failuresInARow = 0;
+                    failingSince = null;
+                    batchFailingSinceNanos = 0;
+                    lastFailure = null;
+                }
+                clearLostWhenCaughtUp();
             }
             for (Line line : b.skipped) {
-                skippedLines.incrementAndGet();
                 LOGGER.log(Level.WARNING, "Record export target {0}: skipped a line longer than {1} bytes in the {2} stream,"
                         + " month {3}, at byte offset {4} (SPEC 4)", new Object[] {name, Integer.toString(MAX_LINE_BYTES),
                             line.stream(), line.month().toString(), Long.toString(line.offset())});
             }
-            if (delivered) {
-                lastDeliveredAt = BatchClock.now();
-                if (failuresInARow.get() > 0) {
-                    LOGGER.log(Level.INFO, "Record export target {0}: delivering again", name);
-                }
-                failuresInARow.set(0);
-                failingSince = null;
-                batchFailingSinceNanos = 0;
-                lastFailure = null;
+            if (deliveringAgain) {
+                LOGGER.log(Level.INFO, "Record export target {0}: delivering again", name);
             }
-            clearLostWhenCaughtUp();
         }
 
         /** Called with this worker's monitor held. */
@@ -1473,13 +1511,16 @@ public final class RecordExporter {
             snapshotTotal = 0;
         }
 
+        /**
+         * A target that lost its position and has read everything is found again. Called with this
+         * worker's monitor held, in the critical section that made it caught up, so no reader sees
+         * it caught up and still lost.
+         */
         private void clearLostWhenCaughtUp() {
-            synchronized (this) {
-                if (cursor.positionLostFrom != null && pending == null && !cursor.snapshotPending && atEndOfFiles()) {
-                    LOGGER.log(Level.INFO, "Record export target {0} caught up after it lost its position", name);
-                    cursor.positionLostFrom = null;
-                    persist(cursor);
-                }
+            if (cursor.positionLostFrom != null && pending == null && !cursor.snapshotPending && atEndOfFiles()) {
+                LOGGER.log(Level.INFO, "Record export target {0} caught up after it lost its position", name);
+                cursor.positionLostFrom = null;
+                persist(cursor);
             }
         }
 
@@ -1691,6 +1732,12 @@ public final class RecordExporter {
                 cursor.snapshotOpenOnly = false;
                 cursor.snapshotSince = from;
                 snapshotQueue = null;
+                // the new pass and the dropped batch: no count of the pass this one replaces, and
+                // no failing time until a batch of the new position fails (SG-D89-10)
+                snapshotIndex = 0;
+                snapshotDone = 0;
+                snapshotTotal = 0;
+                batchFailingSinceNanos = 0;
                 generation++;
                 pending = null;
                 persist(cursor);
@@ -1802,17 +1849,8 @@ public final class RecordExporter {
             return cursor.snapshotPending || earliestUnread(ExportingStore.OUTBOX_STREAM) != null;
         }
 
-        /** The months this target keeps that retention would delete now (the same as {@link RecordExporter#heldMonths()}). */
-        private List<YearMonth> statusHeldMonths() {
-            if (Jenkins.getInstanceOrNull() == null) {
-                return List.of();
-            }
-            TreeSet<YearMonth> candidates = retentionCandidates();
-            return candidates.isEmpty() ? List.of() : heldMonths(candidates, incidentLines(candidates), null);
-        }
-
-        /** The earliest month of runs or changes not read yet, if it is before the current month. */
-        private synchronized YearMonth backfillMonth() {
+        /** The earliest month of runs or changes not read yet, if it is before the current month. Called with this worker's monitor held. */
+        private YearMonth backfillMonth() {
             YearMonth current = currentMonth();
             YearMonth earliest = null;
             for (String stream : new String[] {"runs", "changes"}) {
@@ -1827,19 +1865,47 @@ public final class RecordExporter {
             return earliest != null && earliest.isBefore(current) ? earliest : null;
         }
 
+        /**
+         * One consistent snapshot of this target: everything that depends on the position or on a
+         * batch result is read in one critical section, the one every result is applied in, so
+         * the kind, the failure fields, the last delivery and "caught up" always belong to the
+         * same moment. What retention would delete is read before it, from the store alone.
+         */
         ExportStatus status() {
-            ExportTarget t = target;
+            TreeSet<YearMonth> candidates = Jenkins.getInstanceOrNull() == null ? new TreeSet<>() : retentionCandidates();
+            Map<YearMonth, List<ExportingStore.LastLine>> incidents = candidates.isEmpty() ? Map.of() : incidentLines(candidates);
+            ExportTarget t;
             boolean snapshot;
             YearMonth lost;
             boolean caughtUp;
+            List<YearMonth> held;
+            YearMonth backfill;
+            int failures;
+            long since;
+            Instant delivered;
+            Instant failing;
+            String failure;
+            int done;
+            int total;
+            long skipped;
+            ExportStatus.StopReason stop;
             synchronized (this) {
+                t = target;
+                stop = stopReason;
                 snapshot = cursor.snapshotPending;
                 lost = cursor.positionLostFrom;
                 caughtUp = pending == null && !snapshot && atEndOfFiles();
+                held = candidates.isEmpty() ? List.of() : heldMonths(candidates, incidents, null);
+                backfill = backfillMonth();
+                failures = failuresInARow;
+                since = batchFailingSinceNanos;
+                delivered = lastDeliveredAt;
+                failing = failingSince;
+                failure = lastFailure;
+                done = snapshotDone;
+                total = snapshotTotal;
+                skipped = skippedLines;
             }
-            List<YearMonth> held = statusHeldMonths();
-            YearMonth backfill = backfillMonth();
-            int failures = failuresInARow.get();
             ExportStatus.Kind kind;
             if (!t.isEnabled()) {
                 kind = ExportStatus.Kind.PAUSED;
@@ -1850,12 +1916,11 @@ public final class RecordExporter {
             } else {
                 kind = ExportStatus.Kind.DELIVERING;
             }
-            long since = batchFailingSinceNanos;
             Duration failingFor = failures > 0 && since != 0
                     ? Duration.ofNanos(Math.max(0, System.nanoTime() - since)) : null;
-            return new ExportStatus(name, kind, lastDeliveredAt, failingSince, failures, lastFailure, failingFor, held,
+            return new ExportStatus(name, kind, delivered, failing, failures, failure, failingFor, held,
                     kind == ExportStatus.Kind.SENDING_PAST ? (backfill != null ? backfill : lost) : null,
-                    snapshotDone, snapshotTotal, lost, caughtUp && t.isEnabled(), skippedLines.get(), stopReason);
+                    done, total, lost, caughtUp && t.isEnabled(), skipped, stop);
         }
     }
 
