@@ -8,6 +8,7 @@ import hudson.model.AbstractDescribableImpl;
 import hudson.model.Descriptor;
 import hudson.util.FormValidation;
 import hudson.util.ListBoxModel;
+import io.jenkins.plugins.batchcontrol.ops.LoopbackHost;
 import java.time.YearMonth;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
@@ -242,34 +243,7 @@ public abstract class ExportTarget extends AbstractDescribableImpl<ExportTarget>
 
     /** Whether {@code host} is a loopback address written as such: {@code localhost}, {@code 127.0.0.0/8} or {@code ::1}. */
     public static boolean isLoopback(@CheckForNull String host) {
-        if (host == null) {
-            return false;
-        }
-        String h = host.trim().toLowerCase(Locale.ROOT);
-        if (h.startsWith("[") && h.endsWith("]")) {
-            h = h.substring(1, h.length() - 1);
-        }
-        if (h.equals("localhost")) {
-            return true;
-        }
-        if (h.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}")) {
-            String[] parts = h.split("\\.");
-            for (String p : parts) {
-                if (Integer.parseInt(p) > 255) {
-                    return false;
-                }
-            }
-            return Integer.parseInt(parts[0]) == 127;
-        }
-        if (h.indexOf(':') >= 0 && h.matches("[0-9a-f:]+")) {
-            // An IPv6 literal: parsed without any name lookup.
-            try {
-                return java.net.InetAddress.getByName(h).isLoopbackAddress();
-            } catch (java.net.UnknownHostException e) {
-                return false;
-            }
-        }
-        return false;
+        return LoopbackHost.is(host);
     }
 
     // ------------------------------------------------------------------ describing (D-52)

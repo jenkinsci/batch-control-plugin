@@ -52,7 +52,8 @@ import org.kohsuke.accmod.restrictions.NoExternalUse;
  *   <li>The client is built from {@link ProxyConfiguration#newHttpClientBuilder()} with redirects
  *       explicitly off ({@link ProxyConfiguration#newHttpClient()} would follow them), and requests
  *       from {@link ProxyConfiguration#newHttpRequestBuilder(URI)}, so the Jenkins proxy, its
- *       no-proxy hosts and the Jenkins User-Agent apply.</li>
+ *       no-proxy hosts and the Jenkins User-Agent apply. A loopback host is the one exception: it
+ *       is reached directly, never through the proxy (security-42 S-42-06).</li>
  *   <li>Any 2xx is success; a 3xx is a failure. The response body is never read: the stream is
  *       closed as soon as the status is known.</li>
  *   <li>Up to two retries (by default after 2 s and 10 s) on a failure that sent nothing (the
@@ -237,11 +238,7 @@ public final class WebhookPoster {
         byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
         HttpClient client;
         try {
-            client = ProxyConfiguration.newHttpClientBuilder()
-                    .followRedirects(HttpClient.Redirect.NEVER)
-                    .version(HttpClient.Version.HTTP_1_1)
-                    .connectTimeout(Duration.ofSeconds(positive(CONNECT_TIMEOUT_SECONDS, DEFAULT_CONNECT_TIMEOUT_SECONDS)))
-                    .build();
+            client = newClient(uri);
         } catch (RuntimeException e) {
             LOGGER.log(Level.WARNING, "Could not create the HTTP client for {0}: {1}",
                     new Object[] {logContext, e.getClass().getName()});
@@ -287,11 +284,7 @@ public final class WebhookPoster {
     static Single postOnce(URI uri, byte[] body, Map<String, String> headers, String logContext) {
         HttpClient client;
         try {
-            client = ProxyConfiguration.newHttpClientBuilder()
-                    .followRedirects(HttpClient.Redirect.NEVER)
-                    .version(HttpClient.Version.HTTP_1_1)
-                    .connectTimeout(Duration.ofSeconds(positive(CONNECT_TIMEOUT_SECONDS, DEFAULT_CONNECT_TIMEOUT_SECONDS)))
-                    .build();
+            client = newClient(uri);
         } catch (RuntimeException e) {
             LOGGER.log(Level.WARNING, "Could not create the HTTP client for {0}: {1}",
                     new Object[] {logContext, e.getClass().getName()});
@@ -303,6 +296,24 @@ public final class WebhookPoster {
         } finally {
             client.shutdownNow();
         }
+    }
+
+    /**
+     * The client of one delivery: redirects off, HTTP/1.1, the connect timeout, and the Jenkins
+     * proxy (with its no-proxy hosts and credentials), except for a loopback host (security-42
+     * S-42-06): that request is sent directly and never through the proxy, which would carry plain
+     * {@code http} in clear text off the controller (and whose own loopback is not the
+     * controller's). The exception is limited to loopback hosts written as such, so it reaches
+     * nothing a direct connection from the controller could not.
+     */
+    private static HttpClient newClient(URI uri) {
+        HttpClient.Builder builder = LoopbackHost.isLoopbackUri(uri)
+                ? HttpClient.newBuilder().proxy(HttpClient.Builder.NO_PROXY)
+                : ProxyConfiguration.newHttpClientBuilder();
+        return builder.followRedirects(HttpClient.Redirect.NEVER)
+                .version(HttpClient.Version.HTTP_1_1)
+                .connectTimeout(Duration.ofSeconds(positive(CONNECT_TIMEOUT_SECONDS, DEFAULT_CONNECT_TIMEOUT_SECONDS)))
+                .build();
     }
 
     /** One attempt's outcome, whether it may be retried, and the server's Retry-After for a 429. */
