@@ -52,8 +52,9 @@ import org.kohsuke.accmod.restrictions.NoExternalUse;
  *   <li>The client is built from {@link ProxyConfiguration#newHttpClientBuilder()} with redirects
  *       explicitly off ({@link ProxyConfiguration#newHttpClient()} would follow them), and requests
  *       from {@link ProxyConfiguration#newHttpRequestBuilder(URI)}, so the Jenkins proxy, its
- *       no-proxy hosts and the Jenkins User-Agent apply. A loopback host is the one exception: it
- *       is reached directly, never through the proxy (security-42 S-42-06).</li>
+ *       no-proxy hosts and the Jenkins User-Agent apply, for every URL (SPEC 13 criterion 5). Record
+ *       export ({@link #postOnce}) has the one exception: a loopback host is reached directly,
+ *       never through the proxy (security-42 S-42-06, docs/DESIGN-RECORD-EXPORT.md section 7).</li>
  *   <li>Any 2xx is success; a 3xx is a failure. The response body is never read: the stream is
  *       closed as soon as the status is known.</li>
  *   <li>Up to two retries (by default after 2 s and 10 s) on a failure that sent nothing (the
@@ -238,7 +239,7 @@ public final class WebhookPoster {
         byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
         HttpClient client;
         try {
-            client = newClient(uri);
+            client = newClient(uri, false);
         } catch (RuntimeException e) {
             LOGGER.log(Level.WARNING, "Could not create the HTTP client for {0}: {1}",
                     new Object[] {logContext, e.getClass().getName()});
@@ -279,12 +280,13 @@ public final class WebhookPoster {
     /**
      * D-89: one attempt of a record export batch, with the same client settings as {@link #post}
      * (the Jenkins proxy, no redirects, the same timeouts) and no retry: the record exporter owns
-     * the retries of its batches. Never throws for an HTTP or I/O failure.
+     * the retries of its batches. A loopback URL is the one difference: it is posted directly,
+     * never through the proxy (security-42 S-42-06). Never throws for an HTTP or I/O failure.
      */
     static Single postOnce(URI uri, byte[] body, Map<String, String> headers, String logContext) {
         HttpClient client;
         try {
-            client = newClient(uri);
+            client = newClient(uri, true);
         } catch (RuntimeException e) {
             LOGGER.log(Level.WARNING, "Could not create the HTTP client for {0}: {1}",
                     new Object[] {logContext, e.getClass().getName()});
@@ -300,14 +302,16 @@ public final class WebhookPoster {
 
     /**
      * The client of one delivery: redirects off, HTTP/1.1, the connect timeout, and the Jenkins
-     * proxy (with its no-proxy hosts and credentials), except for a loopback host (security-42
-     * S-42-06): that request is sent directly and never through the proxy, which would carry plain
-     * {@code http} in clear text off the controller (and whose own loopback is not the
-     * controller's). The exception is limited to loopback hosts written as such, so it reaches
-     * nothing a direct connection from the controller could not.
+     * proxy (with its no-proxy hosts and credentials). A D-88 channel uses the proxy for every URL
+     * (SPEC 13 criterion 5). Only record export ({@code directToLoopback}) sends a request to a
+     * loopback host directly and never through the proxy (security-42 S-42-06,
+     * docs/DESIGN-RECORD-EXPORT.md section 7), because the proxy would carry plain {@code http} in
+     * clear text off the controller (and its own loopback is not the controller's). The exception
+     * is limited to loopback hosts written as such, so it reaches nothing a direct connection from
+     * the controller could not.
      */
-    private static HttpClient newClient(URI uri) {
-        HttpClient.Builder builder = LoopbackHost.isLoopbackUri(uri)
+    private static HttpClient newClient(URI uri, boolean directToLoopback) {
+        HttpClient.Builder builder = directToLoopback && LoopbackHost.isLoopbackUri(uri)
                 ? HttpClient.newBuilder().proxy(HttpClient.Builder.NO_PROXY)
                 : ProxyConfiguration.newHttpClientBuilder();
         return builder.followRedirects(HttpClient.Redirect.NEVER)

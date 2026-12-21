@@ -12,9 +12,9 @@ import org.kohsuke.accmod.restrictions.NoExternalUse;
  * The one rule for a loopback host, written as such: {@code localhost}, an IPv4 literal in
  * {@code 127.0.0.0/8}, or the IPv6 loopback literal ({@code ::1} in any form). No name is ever
  * looked up. D-89 accepts a database connection without TLS and a webhook over plain {@code http}
- * only to such a host (docs/DESIGN-RECORD-EXPORT.md section 8), and a webhook request to one never
- * goes through the Jenkins proxy (security-42 S-42-06), since that traffic must not leave the
- * controller.
+ * only to such a host (docs/DESIGN-RECORD-EXPORT.md section 8), and a record export webhook request
+ * to one never goes through the Jenkins proxy (security-42 S-42-06), since that traffic must not
+ * leave the controller. D-88 channels keep the proxy for every URL (SPEC 13 criterion 5).
  */
 @Restricted(NoExternalUse.class)
 public final class LoopbackHost {
