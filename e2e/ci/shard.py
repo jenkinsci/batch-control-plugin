@@ -5,6 +5,7 @@
     shard.py check                      check GROUPS (every unit in exactly one group, ...) and print the groups
     shard.py matrix                     the GitHub Actions matrix of the groups as JSON (after the same check)
     shard.py label <k>/<N>              the label of group k
+    shard.py compose <k>/<N>            the compose overlays group k's units need (Unit.compose), absolute paths
     shard.py plan <k>/<N> [--json]      the units and steps shard k of N (= group k) runs
     shard.py plan-all [N]               every group with its estimated duration
     shard.py run <k>/<N> --out DIR      run shard k of N against $BC_BASE, write DIR/summary.{json,md}
@@ -71,8 +72,11 @@ JOB_OVERHEAD = 3.2
 
 
 class Unit:
-    def __init__(self, name, weight, steps, last=False, doc="", group=None):
+    """`compose`: compose overlays (paths relative to e2e/) the unit's stack needs on top of the three every shard
+    starts with; ci/run.sh adds the overlays of its shard's units (`shard.py compose <k>/<N>`)."""
+    def __init__(self, name, weight, steps, last=False, doc="", group=None, compose=()):
         self.name, self.weight, self.steps, self.last, self.doc, self.group = name, weight, steps, last, doc, group
+        self.compose = list(compose)
 
 
 def crawl_unit(role, weight):
@@ -615,6 +619,27 @@ UNITS = [
              "its timeout counted from the recovery, and runs once; an approved run whose queue item was cancelled "
              "before the kill is not submitted again and expires (D-72b (7)); a kill around a build's start never runs "
              "it twice. Stops and kills Jenkins (last)"),
+    # e2e-32 (D-89 record export, report docs/reports/e2e-24.md). r32/export.py needs a PostgreSQL with TLS and an https
+    # receiver next to Jenkins and the PostgreSQL API plugin in Jenkins' image: compose.export.yml, which ci/run.sh adds
+    # for this unit's shard only (compose=, `shard.py compose`), so no other stack changes. It restarts and kills
+    # Jenkins in its last two sections (K, E), so it is `last`; its own group, the eleventh, since no group's label
+    # fits and each group with room already has its `last` unit. Weight: a fresh local stack through ci/run.sh
+    # (2026-12-21, MacBook, Docker Desktop): 170 s with two restarts of Jenkins, counted as 5.0 for the runner (r31-channels
+    # was counted 160 s -> 3.0; the restarts and the image build of compose.export.yml take longer there).
+    Unit("r32-export", 5.0, [("r32-export", py("r32/export.py"))], last=True, group="record export",
+         compose=["compose.export.yml"],
+         doc="e2e-32 D-89: an administrator adds a PostgreSQL target in the browser (Test connection: TLS verify-full, "
+             "no tables yet; Save creates the 13 tables at version 1; CONFIG_CHANGE names it and its start point, no "
+             "password or URL anywhere); approval, rejection and a revoked window as rows (who approved run X in SQL); "
+             "diffs and console tails only with the option, no password value in the database dump; the database "
+             "stopped: Not delivered, the behind monitor, Jenkins as fast as before, Retry now catches up exactly once; "
+             "three start points in one save; privileges (no UPDATE, no CREATE, no SELECT on bc_event, the design's "
+             "list delivers); TLS (alias not in the certificate, require, disable refused); tables of version 2 stop the "
+             "target, no connection until Retry now, which tries once; a webhook target (401, 503, "
+             "429 Retry-After, signed body of the design, Send test batch); Resend from a month; the read-only table "
+             "and 403/405 for BatchControl/Manage; a retention hold named on both screens and released on removal; a "
+             "lost cursor after a restart; a JCasC target at boot not applied twice; SIGKILL during a burst loses and "
+             "duplicates nothing. Restarts and kills Jenkins (last)"),
 ]
 BY_NAME = {u.name: u for u in UNITS}
 ORDER = {u.name: i for i, u in enumerate(UNITS)}
@@ -658,6 +683,8 @@ GROUPS = [
     ("recovery and gap checks", []),
     # e2e-31 (2026-12-18): the D-88 chat and webhook channels; its unit names this group (group=)
     ("chat and webhook channels", []),
+    # e2e-32 (2026-12-21): D-89 record export on the stack of compose.export.yml; its unit names this group (group=)
+    ("record export", []),
 ]
 # A unit may name its group in UNITS (Unit(..., group=<label>)) instead of being listed above: it joins the end of that
 # group's list here, before anything reads GROUPS (a label that is no group's leaves the unit in no group, which `check`
@@ -750,6 +777,16 @@ def bc_units():
 def units_for(k, n):
     _, names = group_for(k, n)
     return group_units(bc_units() or names)
+
+
+def compose_for(k, n):
+    """The compose overlays the units of shard k need (Unit.compose), each once, in unit order, as paths under e2e/."""
+    out = []
+    for u in units_for(k, n):
+        for f in u.compose:
+            if f not in out:
+                out.append(f)
+    return out
 
 
 def label_for(k, n):
@@ -1097,6 +1134,8 @@ def main():
     sub.add_parser("matrix")
     p = sub.add_parser("label")
     p.add_argument("shard")
+    p = sub.add_parser("compose")
+    p.add_argument("shard")
     p = sub.add_parser("plan")
     p.add_argument("shard")
     p.add_argument("--json", action="store_true")
@@ -1121,6 +1160,12 @@ def main():
     elif a.cmd == "label":
         k, n = parse_shard(a.shard)
         print(label_for(k, n))
+    elif a.cmd == "compose":
+        k, n = parse_shard(a.shard)
+        missing = [f for f in compose_for(k, n) if not (E2E / f).is_file()]
+        if missing:
+            raise SystemExit(f"compose overlays missing: {missing}")
+        print(" ".join(str(E2E / f) for f in compose_for(k, n)))
     elif a.cmd == "plan":
         k, n = parse_shard(a.shard)
         units = units_for(k, n)

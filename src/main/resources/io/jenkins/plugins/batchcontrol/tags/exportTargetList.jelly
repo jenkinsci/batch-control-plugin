@@ -1,0 +1,84 @@
+<?jelly escape-by-default='true'?>
+<!-- D-89 (contract section 8): the record export target list of the Batch Control configuration.
+     Core's f:hetero-list (2.568.3), with one difference: core titles a block and its "Add" menu
+     entry alike, with the descriptor's display name, while a target block is titled "Database target
+     (PostgreSQL)" or "Webhook target" and the menu offers "Database (PostgreSQL)" and "Webhook" (the
+     display names). Without the PostgreSQL API plugin the menu leaves the database kind out (the
+     caller passes only the kinds that can deliver), while a stored database target's block still
+     shows, so that block's title must not be the menu's word. Everything else is core's markup
+     and classes (hetero-list-container, repeated-chunk, prototypes, hetero-list-add), so core's
+     scripts add, remove and drag the blocks and build the form's JSON exactly as for core's list.
+     No inline script. Every value is escaped by default. -->
+<j:jelly xmlns:j="jelly:core" xmlns:st="jelly:stapler" xmlns:d="jelly:define" xmlns:l="/lib/layout" xmlns:f="/lib/form" xmlns:bcx="bcExportTargetList">
+  <st:documentation>
+    The record export targets as core's hetero list, with a block title of each kind's own.
+    <st:attribute name="name" use="required">Form name of the list (exportTargets).</st:attribute>
+    <st:attribute name="items" use="required" type="java.util.Collection">The saved targets.</st:attribute>
+    <st:attribute name="descriptors" use="required">The kinds the "Add target" menu offers.</st:attribute>
+    <st:attribute name="addCaption">Caption of the add button.</st:attribute>
+  </st:documentation>
+  <d:taglib uri="bcExportTargetList">
+    <d:tag name="body">
+      <j:set var="help" value="${descriptor.helpFile}"/>
+      <j:choose>
+        <j:when test="${descriptor.id == 'io.jenkins.plugins.batchcontrol.ops.export.DatabaseExportTarget'}">
+          <j:set var="bcBlockTitle" value="Database target (PostgreSQL)"/>
+        </j:when>
+        <j:when test="${descriptor.id == 'io.jenkins.plugins.batchcontrol.ops.export.WebhookExportTarget'}">
+          <j:set var="bcBlockTitle" value="Webhook target"/>
+        </j:when>
+        <j:otherwise>
+          <j:set var="bcBlockTitle" value="${descriptor.displayName}"/>
+        </j:otherwise>
+      </j:choose>
+      <div class="repeated-chunk__header">
+        <div class="dd-handle"/>
+        ${bcBlockTitle}
+        <f:helpLink url="${help}"/>
+        <f:repeatableDeleteButton/>
+      </div>
+      <f:class-entry descriptor="${descriptor}"/>
+      <j:if test="${help != null}">
+        <f:helpArea/>
+      </j:if>
+      <div class="jenkins-repeated-chunk__content">
+        <d:invokeBody/>
+      </div>
+    </d:tag>
+  </d:taglib>
+
+  <div class="jenkins-form-item hetero-list-container with-drag-drop">
+    <!-- the saved targets -->
+    <j:forEach var="i" items="${attrs.items}">
+      <j:set var="descriptor" value="${i.descriptor}"/>
+      <j:set var="instance" value="${i}"/>
+      <div name="${attrs.name}" class="repeated-chunk" descriptorId="${descriptor.id}">
+        <bcx:body>
+          <st:include from="${descriptor}" page="${descriptor.configPage}" optional="true"/>
+        </bcx:body>
+      </div>
+    </j:forEach>
+
+    <template class="repeatable-insertion-point"/>
+
+    <!-- one prototype per kind the menu offers; its title is the menu entry -->
+    <div class="prototypes to-be-removed">
+      <j:set var="instance" value="${null}"/>
+      <j:forEach var="descriptor" items="${h.filterDescriptors(it, attrs.descriptors)}">
+        <div name="${attrs.name}" title="${descriptor.displayName}" tooltip="${descriptor.tooltip}" descriptorId="${descriptor.id}">
+          <bcx:body>
+            <l:renderOnDemand tag="div" clazz="config-page" capture="descriptor,it,instance">
+              <l:ajax>
+                <st:include from="${descriptor}" page="${descriptor.configPage}" optional="true"/>
+              </l:ajax>
+            </l:renderOnDemand>
+          </bcx:body>
+        </div>
+      </j:forEach>
+    </div>
+
+    <span>
+      <button type="button" class="jenkins-button hetero-list-add" suffix="${attrs.name}"><l:icon src="symbol-add"/>${attrs.addCaption}</button>
+    </span>
+  </div>
+</j:jelly>

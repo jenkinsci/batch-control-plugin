@@ -7,13 +7,23 @@ import hudson.model.Descriptor.FormException;
 import hudson.model.ManagementLink;
 import hudson.security.Permission;
 import hudson.util.FormApply;
+import io.jenkins.plugins.batchcontrol.model.ChangeRecord;
+import io.jenkins.plugins.batchcontrol.model.ChangeType;
+import io.jenkins.plugins.batchcontrol.ops.export.ExportStatus;
+import io.jenkins.plugins.batchcontrol.ops.export.ExportTarget;
+import io.jenkins.plugins.batchcontrol.ops.export.RecordExporter;
 import io.jenkins.plugins.batchcontrol.security.BatchControlPermissions;
+import io.jenkins.plugins.batchcontrol.store.Store;
 import jakarta.servlet.ServletException;
 import java.io.IOException;
+import java.time.YearMonth;
 import jenkins.model.Jenkins;
 import net.sf.json.JSONObject;
 import org.kohsuke.accmod.Restricted;
 import org.kohsuke.accmod.restrictions.NoExternalUse;
+import org.kohsuke.stapler.HttpResponse;
+import org.kohsuke.stapler.HttpResponses;
+import org.kohsuke.stapler.QueryParameter;
 import org.kohsuke.stapler.StaplerRequest2;
 import org.kohsuke.stapler.StaplerResponse2;
 import org.kohsuke.stapler.interceptor.RequirePOST;
@@ -143,5 +153,74 @@ public class BatchControlConfigurationLink extends ManagementLink {
             return;
         }
         FormApply.success(".").generateResponse(req, rsp, null);
+    }
+
+    // ---------------------------------------------------------------- record export actions (D-89)
+
+    /**
+     * Retry now (docs/DESIGN-RECORD-EXPORT.md section 8): the target's pending batch is sent at once
+     * instead of after the backoff. It changes nothing else and is not recorded. 404 for a target
+     * that is not saved.
+     */
+    @RequirePOST
+    public HttpResponse doExportRetry(@QueryParameter String target) {
+        Jenkins.get().checkPermission(Jenkins.ADMINISTER);
+        if (target == null || !RecordExporter.get().retry(target)) {
+            return HttpResponses.notFound();
+        }
+        return HttpResponses.redirectTo(".");
+    }
+
+    /**
+     * Resend from a month (design section 9): every cursor of the saved target goes back to the
+     * month (or the oldest retained month if that is later) and a snapshot pass runs. Recorded as a
+     * {@code CONFIG_CHANGE} naming the target and the month. 404 for a target that is not saved, or
+     * whose writer has not started yet (Jenkins is still starting; security-42 S-42-09), 400 for a
+     * month that is malformed or not retained.
+     */
+    @RequirePOST
+    public HttpResponse doExportResend(@QueryParameter String target, @QueryParameter String month) {
+        Jenkins.get().checkPermission(Jenkins.ADMINISTER);
+        RecordExporter exporter = RecordExporter.get();
+        if (target == null || !exporter.isSaved(target)) {
+            return HttpResponses.notFound();
+        }
+        YearMonth from = ExportTarget.parseMonth(month);
+        if (from == null || !exporter.retainedMonths().contains(from)) {
+            return HttpResponses.errorWithoutStack(400, "Choose a retained month, written YYYY-MM.");
+        }
+        try {
+            exporter.resend(target, from);
+        } catch (IllegalStateException e) {
+            return HttpResponses.notFound();
+        } catch (IllegalArgumentException e) {
+            // retention deleted the month since it was checked
+            return HttpResponses.errorWithoutStack(400, "Choose a retained month, written YYYY-MM.");
+        }
+        try {
+            Store.get().appendChangeRecord(ChangeRecord.create(ChangeType.CONFIG_CHANGE,
+                    BatchControlGlobalConfiguration.CONFIG_CHANGE_TARGET, Jenkins.getAuthentication2().getName(),
+                    "Record export target " + target + ": resend from " + from));
+        } catch (RuntimeException e) {
+            java.util.logging.Logger.getLogger(BatchControlConfigurationLink.class.getName()).log(java.util.logging.Level.WARNING,
+                    "Could not record the resend of a record export target: {0}", e.getClass().getName());
+        }
+        return HttpResponses.redirectTo(".");
+    }
+
+    /** The months a resend may start from (for the Resend dialog). */
+    public java.util.List<YearMonth> getExportRetainedMonths() {
+        return RecordExporter.get().retainedMonths();
+    }
+
+    /** The status of a configured target, or {@code null} (for the status line of its block). */
+    @edu.umd.cs.findbugs.annotations.CheckForNull
+    public ExportStatus exportStatus(String target) {
+        return RecordExporter.get().status(target);
+    }
+
+    /** Month to the targets that keep it from retention (for the line below "Retention period"). */
+    public java.util.Map<YearMonth, java.util.List<String>> getExportHeldMonths() {
+        return RecordExporter.get().heldMonths();
     }
 }

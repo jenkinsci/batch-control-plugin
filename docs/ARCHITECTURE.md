@@ -31,21 +31,22 @@
 | 관리 경고 | `hudson.model.AdministrativeMonitor` | 권한 부여 없이 Configure를 가진 사용자 감지 |
 | 전역 설정 | `jenkins.model.GlobalConfiguration` | JCasC는 2차 |
 | Chat and webhook notifications (D-88) | `ops.BatchControlNotifier` implementation `ops.ChannelNotifier`; channel types are `ops.NotificationChannel` `Describable`s with `@Symbol` (`SlackChannel`, `TeamsChannel`, `GoogleChatChannel`, `GenericWebhookChannel`); `ops.WebhookPoster` on `ProxyConfiguration`; `ops.ChannelFailureMonitor` (`AdministrativeMonitor`) | Webhook URLs and signing secrets are Secret text credentials (credentials, plain-credentials). The channel list is a field of the global configuration, so no new file format. Delivery has its own bounded single-thread executor, separate from the e-mail path |
+| Record export (D-89) | `store.ExportingStore`, the decorator `Store.get()` returns around `FileStore` (every `Store` method is classified as STREAM, OUTBOX or NOT_EXPORTED, checked by reflection); `ops.export.ExportTarget` `Describable`s with `@Symbol` (`DatabaseExportTarget` `database`, `WebhookExportTarget` `webhook`); `ops.export.RecordExporter` (`@Initializer(after = JOB_CONFIG_ADAPTED)`, `@Terminator`, one daemon thread per target); `ops.export.DatabaseWriter` through `ops.export.PostgresConnector`, the only class that links `org.postgresql` (optional PostgreSQL API plugin); `ops.export.WebhookWriter` on `ops.WebhookPoster` through `ops.ExportBridge`; `ExportBehindMonitor`, `ExportRetentionHeldMonitor`, `ExportPositionLostMonitor` (`AdministrativeMonitor`) | The target list is a field of the global configuration and holds credential ids only (Username with password for a database; Secret text for a webhook URL and its signing secret). The DDL is `ops/sql/postgresql/V<n>__tables.sql` under `src/main/resources/io/jenkins/plugins/batchcontrol/`. `RetentionPeriodicWork` asks `RecordExporter` which months and closed entities a target still holds. With no target nothing is written, started or connected |
 
 ## 3. 패키지 구조
 
 ```
 io.jenkins.plugins.batchcontrol
 ├── model/        RunRequest, GrantRequest, Grant, RunRecord, Incident, ChangeRecord, enums
-├── store/        Store 인터페이스 + FileStore 구현 (XStream/JSONL), 잠금, 보관 정리
+├── store/        Store 인터페이스 + FileStore 구현 (XStream/JSONL), 잠금, 보관 정리, ExportingStore (D-89 capture point and outbox), ExportJson
 ├── config/       BatchControlGlobalConfiguration, BatchControlJobProperty
 ├── security/     BatchControlPermissions, BatchControlMatrixAuthorizationStrategy / BatchControlRoleBasedAuthorizationStrategy (D-35a), GrantService, MoveGuard (D-59)
 ├── policy/       ApprovalPolicy(누가 결재 가능한가), RunRequestService, GrantRequestService (상태 전이의 유일한 진입점)
 ├── queue/        ApprovalQueueDecisionHandler, ApprovedRunAction, ApprovedCause
 ├── listener/     ItemChangeListener, ConfigSnapshotListener, RunRecordListener, DeleteVetoListener
-├── ops/          IncidentService, ExpiryPeriodicWork, RetentionPeriodicWork, StartupRecovery, ConfigureWithoutGrantMonitor, notifications (BatchControlNotifier, NotificationDispatcher, MailNotifier, ChannelNotifier, NotificationChannel and its channel types, WebhookPoster, ChannelFailureMonitor)
+├── ops/          IncidentService, ExpiryPeriodicWork, RetentionPeriodicWork, StartupRecovery, ConfigureWithoutGrantMonitor, notifications (BatchControlNotifier, NotificationDispatcher, MailNotifier, ChannelNotifier, NotificationChannel and its channel types, WebhookPoster, ChannelFailureMonitor), export/ (D-89: ExportTarget and its two kinds, RecordExporter, DatabaseWriter, WebhookWriter, PostgresConnector, ExportCursor, ExportFields, ExportStatus, the three export monitors), ExportBridge, LoopbackHost
 ├── action/       BatchControlRootAction(전역 /batch-control/) + RequestsSection, GrantsSection, ActiveGrantsSection, DashboardSection, IncidentsSection, HistorySection, ChangesSection, JobRequestAction(잡별 요청 화면), JobGrantRequestAction
-└── ui/           뷰 모델, 페이징, 필터 파서
+└── ui/           뷰 모델, 페이징, 필터 파서, ExportScreens
 ```
 
 소유권: `model, store, config, security, policy, queue, listener, ops` → core-dev / `action, ui, resources` → ui-dev.
@@ -97,7 +98,17 @@ $JENKINS_HOME/batch-control/
 ├── incidents/<id>.xml            Incident (상태 전이가 있으므로 XML)
 ├── incidents/index/YYYY-MM.jsonl 월별 인덱스 (id, runId, jobFullName, result, createdAt)
 ├── changes/YYYY-MM.jsonl         ChangeRecord, 월별 append-only. diff는 changes/diff/<id>.patch
-└── snapshots/<jobFullName 인코딩>.xml   직전 config.xml (diff 계산용, 최신 1개)
+├── snapshots/<jobFullName 인코딩>.xml   직전 config.xml (diff 계산용, 최신 1개)
+├── export/outbox/YYYY-MM.jsonl         D-89 outbox: append-only month files (plugin clock's zone), each append forced,
+│                                       written only while at least one target exists. One line per exported entity
+│                                       change: entity, key, category, op (UPSERT|DELETE), transition {from?, to} or null,
+│                                       at, recovered?, previousKey?, hash, data (the masked after-image); plus a marker
+│                                       line {"mark":"capture","at"} when the first target is added
+└── export/targets/<encoded name>.xml   D-89 cursor of one target (root exportCursor, not XStream): target, createdAt;
+                                        per stream (runs, changes, entities) its base month and, per month file read, the
+                                        offset of the next unread line with the SHA-256 of the line before it; the snapshot
+                                        pass still owed (openOnly, since); positionLostFrom. Written through a forced
+                                        temporary file moved into place; deleted when the target is removed
 ```
 
 - ID: `yyyyMMdd-HHmmss-<6자리 랜덤>` (파일명 안전, 시간순 정렬 가능).
@@ -115,6 +126,7 @@ $JENKINS_HOME/batch-control/
 - Grant request and grant file fields (D-71): `scope` is `{type: ITEM, fullName}`; `itemKind` records the item's kind at submission (descriptor id, display name and icon class name), and a grant copies it from its request. Files with the earlier scope types `JOB`, `FOLDER` or `FOLDER_ONLY` are not converted (D-69).
 - 보관: `retentionMonths` 초과 월 파일 삭제 + ChangeRecord(RETENTION).
 - 잡 이름 인코딩: `/` → `%2F`, 기타 URL-safe 인코딩. 디코딩 시 경로 탈출(`..`) 검증.
+- Record export (D-89): nothing under `export/` is read by the screens. Retention keeps a month that a target's `runs` or `changes` cursor has not passed or that a pending snapshot pass owes, and a closed request or grant whose last outbox line a target has not read (none at all while a snapshot pass that is not 'open only' runs), and writes no RETENTION record for what it keeps; a month that holds an incident whose last outbox line a target has not read, or any month holding an incident while a snapshot pass runs, is kept too. An outbox month is deleted once every target has passed it and it is older than the retention period. A cursor that is missing, unreadable or no longer matches its files is replaced by one starting at the oldest retained month.
 
 ### Activation store (#15, D-39)
 

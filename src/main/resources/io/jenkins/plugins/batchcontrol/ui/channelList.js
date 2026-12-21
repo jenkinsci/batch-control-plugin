@@ -16,14 +16,34 @@
  * button. Core's menu closes on Escape only while the focus is inside it, and then leaves the focus
  * nowhere; after a click on the button the focus is on the button, so Escape did nothing.
  *
+ * D-89: the record export target list (the element carrying data-batch-control-export-list, the
+ * same hetero list markup) gets both behaviours too, with its own words and the server's own name
+ * rule for targets: names are compared without case and without trimming (ExportTarget names are
+ * stored as typed and compared lower-cased), and a blank name is never marked.
+ *
  * Text only (textContent), never HTML. Without JavaScript nothing is marked and the save is still
  * refused with its message.
  */
 (function () {
-  var LIST_SELECTOR = "[data-batch-control-channel-list]";
+  var LIST_SELECTOR = "[data-batch-control-channel-list], [data-batch-control-export-list]";
   var MARK_CLASS = "batch-control-duplicate-name";
   var MARK_TEXT = "Another channel in this list has the same name.";
+  var EXPORT_MARK_TEXT = "Another target in this list has the same name.";
   var NAME_SELECTOR = 'input[name="_.name"]';
+
+  function isExportList(list) {
+    return list.hasAttribute("data-batch-control-export-list");
+  }
+
+  // The key two blocks of one list must not share ("" for a name that is never marked): a channel
+  // name as the server trims it; a target name as typed, without case (ASCII only, so the
+  // browser's lower case is the server's Locale.ROOT one).
+  function nameKey(list, value) {
+    if (isExportList(list)) {
+      return value.trim() === "" ? "" : value.toLowerCase();
+    }
+    return trimLikeJava(value);
+  }
 
   // Java's String#trim, which the server's name check uses: drops code units up to U+0020 at
   // either end (and nothing else, so a name the server keeps distinct is not marked).
@@ -80,10 +100,10 @@
     return anchor || field;
   }
 
-  function addMark(field) {
+  function addMark(list, field) {
     var mark = document.createElement("div");
     mark.className = "error " + MARK_CLASS;
-    mark.textContent = MARK_TEXT;
+    mark.textContent = isExportList(list) ? EXPORT_MARK_TEXT : MARK_TEXT;
     var anchor = anchorOf(field);
     anchor.parentNode.insertBefore(mark, anchor.nextSibling);
   }
@@ -94,7 +114,7 @@
     var counts = Object.create(null);
     all.forEach(function (block) {
       var field = block.querySelector(NAME_SELECTOR);
-      var name = field ? trimLikeJava(field.value || "") : "";
+      var name = field ? nameKey(list, field.value || "") : "";
       names.push(name);
       if (name !== "") {
         counts["n:" + name] = (counts["n:" + name] || 0) + 1;
@@ -105,7 +125,7 @@
       var duplicate = field != null && names[index] !== "" && counts["n:" + names[index]] > 1;
       var marks = block.querySelectorAll("." + MARK_CLASS);
       if (duplicate && marks.length === 0) {
-        addMark(field);
+        addMark(list, field);
       } else if (!duplicate) {
         for (var i = 0; i < marks.length; i++) {
           marks[i].remove();

@@ -1441,6 +1441,199 @@ channels ([user guide](USER-GUIDE.md#chat-and-webhook-notifications), D-88).
     sends the configured link unchanged; the conversion is Google's (design
     section 8).
 
+## Record export
+
+These concern record export targets, the PostgreSQL database and the webhook
+that receive a copy of the records ([user guide](USER-GUIDE.md#record-export),
+D-89). "Design section" refers to
+[`DESIGN-RECORD-EXPORT.md`](DESIGN-RECORD-EXPORT.md).
+
+73. **A crash at the wrong moment can cost the copy one intermediate state.**
+    A request, grant, activation state or incident is saved to its own file
+    first, and its line in the export journal (the outbox) is appended right
+    after. If Jenkins stops between the two, or the append fails, that event is
+    not written. The plugin closes the gap at the next start, and right after a
+    failed append: it compares each entity that changed since the last journal
+    line with what was last exported, and appends an event for every
+    difference, with the transition from the last exported status and
+    `recovered: true`. The copy then holds the entity's current state in full,
+    since every event carries the whole entity; what it can lack is one
+    intermediate state of that entity, for example one row of
+    `bc_request_transition`. The order is deliberate: export must never fail or
+    hold up a save, so the journal line cannot come before the save it records
+    (design section 5).
+74. **Order is exact within a stream, and best effort across streams.** Events
+    come from three streams: the run records, the change records and the
+    journal of entity changes. Each target reads the three in order and merges
+    them by time (`at`), so the events of one stream arrive in the order they
+    were written, but an event of one stream can arrive before a slightly
+    earlier event of another. The tables do not depend on arrival order: a
+    current row takes an event only when it is newer (by `at`, then by its
+    position in its stream), so the same events in any order leave the same
+    rows. Sort by `at` when you read. An exact order across streams would need
+    one sequence number shared by every write of the plugin (design section 7).
+75. **The masking of exported diffs and console tails is best effort.** Both are
+    off by default. When a target includes them, change records carry the
+    configuration diff and incidents the console tail, masked as on the History
+    screens (items 15 and 17). A secret written into a job's configuration or
+    printed to its console in a form the masking does not recognise can end up
+    in the copy, and everyone who can read the target reads it, whatever their
+    Jenkins permissions. Turn the option on only for a target protected as well
+    as Jenkins is. Configuration snapshots and typed parameter values are never
+    exported (design section 6).
+76. **A target that is not receiving holds retention, and the disk grows.**
+    Retention does not delete a month, a closed request or grant, or an
+    incident that a target has not received yet, and writes no `RETENTION`
+    record for what it keeps; Manage Jenkins names the target. Incidents are
+    stored in their month and deleted with it, so a whole month is kept while
+    it holds an incident some target has not received, and every month that
+    holds an incident is kept while a target is still sending current states
+    after its start point or a resend. This applies to a target that keeps
+    failing, to a paused target, and to one that lost its position (item 77),
+    until it has caught up. Disk use grows for as long as the target stays
+    behind, without an upper bound. There is no "skip to now": to accept the
+    gap, remove the target, which releases its hold at the next retention run,
+    and add it again later as a new target. The copy is lossless only if
+    Jenkins keeps what has not been delivered (design section 10,
+    spec-review-d89 SG-D89-02).
+77. **A target that lost its position sends everything retained again.** A
+    target's position is kept in a file on the controller. When that file is
+    missing or unreadable, or no longer matches the record files, for example
+    after `$JENKINS_HOME` was restored from a backup, the target sends again
+    from the oldest retained month, with the current state of every entity,
+    whatever its start point: a target that started "From now" then receives
+    older records after all. The database ignores events it already has, and a
+    webhook receiver must do the same. Retention stays held until the target
+    has caught up, Manage Jenkins says so, and no change record is written,
+    since nobody changed the configuration. A position that cannot be trusted
+    could otherwise skip records the target never received (design section 9).
+78. **The copy is protected from the writing role, not from Jenkins
+    administrators.** With the rights the user guide grants, the role Jenkins
+    writes with cannot change or delete a row once it is written: it has no
+    `DELETE` or `TRUNCATE`, and no `UPDATE` on `bc_event` or the history
+    tables. A role with more rights, the tables' owner for example, removes
+    that protection, and Test connection warns about it. The role's password is
+    a Jenkins credential, though, and a Jenkins administrator can read any
+    credential, so an administrator could log in as the role and add rows, or
+    sign batches of their own with a webhook's signing secret. The copy does not
+    protect against that. A credential with scope Global would let any job do
+    the same, which is why every credential field of a target warns about that
+    scope. Whoever can read the database or the receiver reads every exported
+    record, with job names, masked parameters, reasons and decision comments,
+    whatever their Jenkins permissions; only `Overall/Administer` can set a
+    target up (design section 12).
+79. **U+0000 is stored as U+FFFD in PostgreSQL.** PostgreSQL `text` and `jsonb`
+    cannot hold the character U+0000, which a build parameter, for example, can
+    contain. The database kind writes U+FFFD (the replacement character) in its
+    place, in every column and in `bc_event.payload`, and keeps the event's id,
+    so the copy differs from Jenkins' own record in that character and a
+    resend is still recognised as a duplicate. Jenkins' own records are not
+    changed: a run record stores its parameters as it did before record
+    export existed, and only the database writer replaces the character. The
+    webhook kind sends the character unchanged (`\u0000` in the JSON), and a
+    receiver that writes PostgreSQL has to replace it the same way. Without
+    the replacement, one such character would stop every database target for
+    good (security-42 S-42-01, spec-review-d89 SG-D89-04).
+80. **The PostgreSQL driver must be 42.7.11 or later.** Refusing clear-text,
+    GSSAPI and SSPI logins (item 81) needs driver settings that pgjdbc offers
+    from 42.7.11 on. With an older driver the plugin makes no connection at
+    all, and the target's status says "the PostgreSQL driver cannot refuse a
+    clear-text password (it needs 42.7.11 or later)". The driver comes from the
+    PostgreSQL API plugin, whose version starts with the driver's
+    (`42.7.11-94.v50c5c1c8f3b_d`); Batch Control does not load with an older
+    PostgreSQL API plugin installed (security-42 S-42-02).
+81. **Clear-text, GSSAPI and SSPI logins are refused; md5 is accepted.** A
+    database connection never sends the role's password in clear text and
+    never logs in with the controller's own Kerberos or Windows identity: a
+    server that asks for a clear-text password (method `password` in
+    `pg_hba.conf`), GSSAPI or SSPI gets no answer, whatever the TLS mode, and
+    the connection fails (SQL state `08004` in Test connection). Otherwise a
+    machine in the middle could ask for the password in clear text under
+    `require` or `verify-ca` (item 82) and receive it, and a server could make
+    the driver log in with the controller's Kerberos identity (security-42
+    S-42-02). `md5` stays accepted, so that a server set up for it keeps
+    working; use `scram-sha-256` where you can, with `verify-full`, which keeps
+    a machine in the middle out.
+82. **`require` and `verify-ca` belong only on a network you trust.** `require`
+    encrypts without checking the certificate. `verify-ca` checks that the
+    certificate was issued by an authority in the controller's Java trust store,
+    but not the host name, and that trust store usually holds the public
+    authorities, so a certificate any of them issued, for any name, passes.
+    With either mode a machine in the middle can pose as the database: the
+    records it accepts count as delivered, never reach the real database, and
+    are not sent again. The password is still never sent in clear text (item
+    81), but the copy is lost. Both modes stay for networks the administrator
+    trusts; use `verify-full` everywhere else (security-42 S-42-02).
+83. **Records longer than 1 MiB are skipped.** The export reads the files the
+    screens read and follows the same rule (SPEC item 4): a run record, change
+    record or journal line longer than 1 MiB is skipped, as every reader skips
+    it, so the screens, the CSV exports and the copy never disagree about which
+    records exist. The skip is logged at `WARNING` with the stream, the month
+    and the byte offset, and the target's status says "Since Jenkins started,
+    2 over-long records (larger than 1 MiB) were skipped and not sent."
+    (item 87). An incident is never skipped for its console tail: its journal
+    line is written within 1 MiB, with the tail cut and marked
+    `logTailTruncated: true`. An event that would exceed 1 MiB only because of
+    its diff or console tail is not skipped either: the diff is cut first
+    (`diffTruncated: true`), then, if it is still too large, the console tail
+    (`logTailTruncated: true`). In the tables, a cut diff shows in
+    `bc_change.diff_truncated`; a cut console tail shows only in the event in
+    `bc_event.payload`, since `bc_incident` has no column for it (design
+    section 6, spec-review-d89 SG-D89-09).
+84. **PostgreSQL is the only database for now.** The database kind writes
+    PostgreSQL only; MySQL and MariaDB are planned
+    ([issue #220](https://github.com/jenkinsci/batch-control-plugin/issues/220)).
+    Each database needs its own versioned scripts for the same tables and its
+    own SQL for the rules that fill them, and PostgreSQL came first. Until then,
+    a team with another database can use a webhook target and a receiver that
+    writes the tables by the rules of design section 11.
+85. **The Database kind needs the PostgreSQL API plugin.** Batch Control
+    bundles no database driver: it uses the one the PostgreSQL API plugin
+    carries, as an optional dependency, as Pipeline Maven Integration does, so
+    the driver is updated with its own plugin and an instance that exports to
+    no database needs neither. Until that plugin is installed, **Add target**
+    offers only **Webhook**. A database target saved earlier stays in the list
+    when the plugin is removed, and its status says "the PostgreSQL API plugin
+    is not installed"; its records wait, and are sent once the plugin is back
+    (design section 8).
+86. **The count of closed requests, grants and incidents held for a target
+    reflects the last retention run.** The retention warning and the line under
+    **Retention period** name two kinds of hold. The months ("Retention is
+    keeping 2026-10 for record export target m-held, which has not received it
+    yet.") are worked out each time the page is shown. The closed requests,
+    grants and incidents ("At its last run, retention kept 3 closed requests,
+    grants or incidents for record export target m-held, which has not received
+    them yet.") are counted when retention runs, once a day, and the count is
+    kept in memory. It does not go down while the target catches up, a target
+    that has caught up completely is left out, and after a restart no such
+    line appears until retention next runs. Only the wording is late: what
+    retention keeps is decided afresh at each run (design section 10,
+    spec-review-d89 SG-D89-11).
+87. **A target's failure details and its count of skipped records start again
+    at a restart.** "Not delivered since", the number of batches in a row,
+    "Failing for", "Last delivered" and "Since Jenkins started, ... skipped"
+    are kept in memory. After a restart, a target that was failing shows, for
+    example, "Delivering. Nothing delivered yet. Sending the newest records."
+    until its next attempt fails, and "Failing for" counts from that attempt,
+    so the one-hour reason for the behind warning comes an hour after the
+    restart at the earliest. Three failed batches in a row still raise the
+    warning, and with the default backoff of 2 and 10 seconds they come within
+    about a minute. Skipped records counted before the restart are only in the
+    controller log. Nothing about delivery is lost: the target's position is
+    kept on disk (design sections 6 and 7, spec-review-d89 SG-D89-09 and
+    SG-D89-10).
+88. **Controllers that share tables must run Batch Control versions that know
+    the same table version.** Several controllers may write into the same
+    schema. When one of them runs a Batch Control whose tables are newer, and
+    migrates them, every target of an older controller that writes there stops
+    at its next connection: it makes no further attempt until Retry now, a
+    save of the configuration or a restart, and Manage Jenkins lists it at
+    once. Its records wait on its controller, and hold retention, until that
+    controller is upgraded. The plugin never writes into tables whose layout it
+    does not know, and a newer layout does not go away by waiting, so the
+    target waits for an administrator instead of retrying (design section 7,
+    spec-review-d89 SG-D89-06).
+
 ## Activation and other plugins' buttons
 
 39. **While run control is on, a job created under it runs unattended only

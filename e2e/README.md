@@ -72,6 +72,7 @@ moved to `ci/out/_previous/` first). For shards in parallel on one machine, use 
    transient failures, including 429, up to seven times, honoring `Retry-After` within a 180-second retry window
    (30-second timeout per attempt). A download with missing, empty, or mismatched content is not installed.
 4. `docker compose -p bc-cov-<k> -f docker-compose.yml -f compose.prefix.yml -f compose.coverage.yml up -d --build`
+   (plus the overlays the shard's units name, `ci/shard.py compose <k>/<N>`: `compose.export.yml` for `r32-export`)
    from an empty JENKINS_HOME, then waits for the login page, the admin API and `batch-control` active.
 5. `python -m pytest ci/test_shard.py --bc-shard <k>/<N>` (e2e-20; `BC_RUNNER=legacy` runs `ci/shard.py run <k>/<N>`
    instead, with the same verdicts and summaries): one test per step, the setup (`r7/arrange.py`, `r8/arrange.py`,
@@ -244,6 +245,13 @@ The tenth group, `chat and webhook channels` (2026-12-18, e2e-31), holds `r31-ch
 `last` unit, so only the minutes and the label decide. No label fitted it, and the two groups with room,
 `core windows and runs` (13.7 minutes) and `recovery and gap checks` (12.3), against 19.4 to 22.0 for the others, say
 something else; as its own job a red result also names the feature.
+
+The eleventh group, `record export` (2026-12-21, e2e-32), holds `r32-export`, the D-89 unit. It is the only unit that
+needs another stack: a PostgreSQL with TLS, an https receiver and the PostgreSQL API plugin in Jenkins' image
+(`compose.export.yml`). A unit names the overlays it needs (`Unit(..., compose=[...])`), `shard.py compose <k>/<N>`
+prints those of the shard's units and `ci/run.sh` adds them to its compose files, so the workflow needed no change and
+no other shard's stack has the plugin or the two services. The unit restarts and kills Jenkins (`last`), and every
+group already had its `last` unit.
 
 The weights were calibrated against that run at the same time: the step seconds in each shard's `summary.json`, summed
 per unit. Where the CI minutes differed from the weight by more than 0.3 min and more than 10%, the weight became the
@@ -493,6 +501,7 @@ Other profiles:
 | `compose.jdk25.yml` | `docker compose -f docker-compose.yml -f compose.prefix.yml -f compose.jdk25.yml up -d --build` | The same image built on `jenkins/jenkins:2.568.3-lts-jdk25` (Dockerfile `ARG JENKINS_TAG`), tagged `batch-control-e2e-jenkins:2.568.3-jdk25`; shares the JENKINS_HOME volume, so `down -v` first for a fresh home (e2e-11, R4-1) |
 | `compose.ci-fs.yml` | `BC_CI_FS_DIR=<empty host directory>` with `BC_COMPOSE_EXTRA` (`ci/run.sh`) or as an extra `-f` | `JENKINS_HOME/batch-control` on the host's file system, case-insensitive on default macOS: the S-39-01 premise for `r17/s39.py` P (e2e-17) |
 | `compose.permissions.yml` | extra overlay through `BC_COMPOSE_EXTRA` (`ci/run.sh`): `BC_COMPOSE_EXTRA=$PWD/e2e/compose.permissions.yml BC_UNITS=r27-revert-permissions e2e/ci/run.sh 3/10` | Overall/Manage and Overall/SystemRead switched on by their system properties (`JENKINS_JAVA_OPTS`), as an operator does; without it `r27/revert_permissions.py` switches on what is off through the script console for its pass and says so in its arrangement check (e2e-27) |
+| `compose.export.yml` | added by `ci/run.sh` for the shard of `r32-export` (`shard.py compose`); by hand `docker compose -f docker-compose.yml -f compose.prefix.yml -f compose.export.yml up -d --build` | D-89 record export (e2e-32): Jenkins built from `r32/Dockerfile` (the e2e image plus the PostgreSQL API plugin, tag `batch-control-e2e-jenkins:2.568.3-export`) with the stack's trust store as `javax.net.ssl.trustStore` (`JENKINS_JAVA_OPTS`) and a second, initially empty JCasC directory `/var/jenkins_export_casc`; `export-certs` (one-shot, `r32/certs.sh`: a CA made for the stack, the server certificates of `export-db` and `export-receiver`, the JDK's cacerts plus that CA); `export-db` (PostgreSQL 17 with `ssl=on`, `r32/pg_hba.conf`: TLS required for TCP, scram-sha-256 for every role but `bc_clear`, which is asked for its password in clear text, a second network alias `export-db-alias` that is not in the certificate, `log_connections`, no published port); `export-receiver` (`r32/ExportReceiver.java` on the e2e image's JDK: https 8443, control port 8001 published on a free 127.0.0.1 port). Containers `<BC_CONTAINER>-export-db` / `-export-receiver`; `down -v` removes the three volumes |
 | `compose.coverage.yml` | last overlay, after `ci/fetch-jacoco.sh`; normally through `ci/run.sh` (section below) | JaCoCo agent in the Jenkins JVM (`JAVA_TOOL_OPTIONS`), exec file `/var/jenkins_home/jacoco/jacoco-${BC_SHARD}.exec`, own container names `${BC_CONTAINER}-jenkins` / `-mail` so it can run next to the regular stack (use another `-p` project and other `BC_PORT`/`BC_MAIL_PORT`); `BC_JACOCO_AGENT=<absolute path>` when used with another checkout's compose files |
 
 The permission names in `casc/jenkins.yaml` are `BatchControl/<Name>`; if the
@@ -1089,6 +1098,56 @@ the driver and removes the stack and its volume (`BC_KEEP=1` keeps it):
 `PY=$PWD/venv/bin/python e2e/r29/faketime.sh`. libfaketime reads the offset from `r29/out/faketime/rc`, re-read at most
 once a second (`FAKETIME_CACHE_DURATION=1`); the driver writes `+3900` into it, so the controller's wall clock jumps 65
 minutes while the monotonic clock (Jenkins' timers) stays real. Nothing in JENKINS_HOME is edited.
+
+## e2e-32 driver (`r32/`): record export (D-89)
+
+Written on 2026-12-21 for D-89 (SPEC 14, the nine "(D-89)" criteria; `docs/DESIGN-RECORD-EXPORT.md` sections 4 to 12;
+report `docs/reports/e2e-24.md`), for what the JenkinsRule rows T-14-01..63 cannot show: a real PostgreSQL with TLS, a
+real https receiver, real container stops, a SIGKILL and a person in the browser. `r32/export.py` loads `r30/lib.py`
+through `r32/lib.py`, with screenshots in `screenshots/run-32/` and rows in `r32/out/export.jsonl`. It needs the stack
+of `compose.export.yml` (table "Other profiles" above); `ci/run.sh` starts it for the `record export` group by itself.
+
+Every verdict reads two sides. One is the database (`docker exec <container>-export-db psql -U postgres`, over the
+local socket, reading only, so no connection of the driver counts as Jenkins') or the receiver's log
+(`/_ctl/log`). The other is Jenkins' own files: every complete line of `runs/`, `changes/` and `export/outbox/` with
+the event id that design section 6 gives it (`<stream>/<month>/<offset>-<sha256 of the line>[:8]`), and every entity
+of the store, or the page as a person sees it. A target's rows are compared with the lines its start point puts in
+scope: each line's event id once in `bc_event`, no row without a line, no stream position twice, every run and change
+id in `bc_run` / `bc_change`, a `bc_run` row under each run line's event id (the table is keyed by event since e2e-24
+F-2), and each entity's current row with the store's status (`compare` in `r32/lib.py`).
+
+What is arranged through the script console or `psql` is said where it happens: the roles and schemas (as a DBA
+would), the credentials (scope System, as USER-GUIDE step 2 says; one of scope Global for the warning), the jobs, the records of two earlier months (the plugin clock fixed in that month, as
+`r30/retention.py` does), targets the browser does not add (`setExportTargets`, as a script or JCasC would), the
+retention period and the retention work started at once.
+
+| Section | What it checks |
+|---|---|
+| A | the "Record export" entry (Incidents and retention, after Retention period: the first D-89 check, red on `main`); no target: no export directory, no connection; Add target offers exactly Database (PostgreSQL) and Webhook; the new block's defaults and its retained months; the Credentials field warns about a credential of scope Global and not about one of scope System (security-42); Test connection (verify-full, "Tables: none yet", nothing written); Save: the 13 tables of the shipped DDL at version 1, one CONFIG_CHANGE naming the target and its start point, no password or JDBC URL in the record, the page or the log, and no host, database or credential id in the record (design 8: "field names only"); every record in `bc_main` once; `bc_source`; the connections used TLS |
+| B | requester, approver-1 in the browser: `bc_run_request`, `bc_request_transition` (PENDING by the requester, PENDING->APPROVED by approver-1, ->EXECUTED), `bc_run` joined by `run_request_id`, "who approved run X" in SQL; a rejection; a window approved and revoked (`bc_grant`); a job deleted and created again: both runs `#1` in `bc_event` and in `bc_run`, each under its own event id (`bc_run` keyed by `(instance_id, event_id)`) |
+| C | a CONFIGURE with a password parameter default: `has_diff` true, `diff` NULL without the option; the masked diff and the console tails in a second schema with it; the whole database dump holds no password value, no encrypted secret and no database password |
+| D | `docker stop` of PostgreSQL: a save and a run request as fast as with it up, a decision runs, "Not delivered" with a fixed failure kind after three batches and "Failing for <length>" (not stopped), the behind monitor's line; `docker start`, Retry now in the browser: caught up at once, every record exactly once |
+| F | three targets added in one save (Everything retained, From M, From now): exactly the records and entities each must have; the radios gone after Save, the sentence names the start point |
+| G | Test connection with the tables' owner (a warning naming DELETE and TRUNCATE on every table and UPDATE on `bc_event` and the history tables, security-42), a role without UPDATE (each of the seven current tables named) and one without CREATE on an empty schema; the latter saved: "Not delivered" (SQL state 42501), nothing lost, caught up after the DBA's GRANT; on tables made from the shipped DDL: `bc_writer` with exactly design section 11's rights (USAGE; SELECT on every table; INSERT on every table but `bc_schema_version`; UPDATE on the current tables): Test connection says it may write and it delivers exactly once (e2e-24 F-4, F-5); `bc_nover` (no SELECT on `bc_schema_version`): Test connection names it; `bc_nosel` (no SELECT on `bc_event`): Test connection names it, saved "Not delivered" (42501), after the DBA's GRANT Test connection says it may write and Retry now catches up exactly once |
+| H | verify-full to `export-db-alias` (not in the certificate): SQL state 08006; verify-ca and require connect and deliver over TLS; `bc_clear`, whom `r32/pg_hba.conf` asks for a clear-text password: SQL state 08004 and no authorised connection (security-42); `disable` to a non-loopback host refused on Save with the reason shown, nothing stored |
+| I | a target with its own role (`bc_i`, so the server log tells its connections apart), `bc_schema_version` 2: the target stops naming both versions and says it is stopped until Retry now, a save or a restart; the behind monitor lists it before three failures; nothing written; no connection of `bc_i` for 30 s (server log, `pg_stat_activity`); Retry now in the browser makes exactly one connection and the target is stopped again; back to 1: delivers exactly once |
+| J | the webhook's credential checks warn about scope Global and accept scope System; a webhook target: refusals (no signing secret, `http` to a non-loopback host; names with a space, a leading `.`, a Windows device name, another target's name in other case); 401 with a wrong secret at the receiver, sent again, "Not delivered"; the body of design section 6 signed (checked by the receiver and by the driver); 503 then 204 after the 2 s backoff; 429 with `Retry-After: 7` honoured; Send test batch: `HTTP 204`, `export-test`, `"events": []`; no URL or secret on the page or in the log |
+| L | the Resend dialog on a database target from M-1: one CONFIG_CHANGE "resend from M-1", no row rewritten or duplicated; `exportResend` over REST to the webhook: its M-1 events arrive; 400 and 404 refusals |
+| N | `manager` (BatchControl/Manage): the read-only table, no input, no credential id or secret in the HTML; `exportRetry`, `exportResend`, `testConnection`, `sendTestBatch` answer 403 and change nothing; GET 405 and no crumb 403 for the administrator |
+| M | a paused target that misses new M-2 records holds M-2 at retention 1: only M-2 is named held, and only once retention is 1 month (a month is named held only when it is older than the retention period, SG-D89-11); the block's "Holding retention for M-2.", and the line under Retention period and the monitor's item say the same sentence ("Retention is keeping M-2 for record export target m-held, which has not received it yet."); the retention work keeps M-2; removing it (the dialog names M-2 and says the tables stay) releases the hold at the next run, and the database keeps its M-2 rows |
+| K | (graceful restart) a target's cursor file deleted and its role unable to log in while Jenkins is down, and a JCasC file (`/var/jenkins_export_casc/export.yaml`) adding `casc-db` From M: the position-lost monitor names the target and the oldest retained month, no CONFIG_CHANGE; read with the plugin clock fixed in M+1 at 1 month's retention (no retention work runs), every stored month before M is held for that target only; `casc-db` delivers without a UI save; every other target kept its start point; the role back: caught up without a duplicate |
+| E | (SIGKILL) a burst of run requests while the targets deliver, `docker kill -s KILL`, `docker start`: every target caught up, every record exactly once, every accepted request in the database, `casc-db`'s start point not applied again |
+| U | U+0000 in a build parameter: the stored run record keeps it (stored as before D-89, SG-D89-04); every database target delivers the run with U+FFFD in its place in `bc_run` and `bc_event`, under the event id of the line as stored (last: before security-42 it stops every database target) |
+| Z | cleanup (always): retention 24, the plugin clock reset, pending r32 requests cancelled, open r32 windows revoked, the JCasC file, the targets and the r32 credentials removed |
+
+`export.py DL` runs the named sections (A first and the cleanup last are always added); the default order is
+A B C D F G H I J L N M K E U (the restart and the kill near the end; U last). With a build before D-89 (`main`), A's
+first check fails, A stops and every other section is skipped at once with one FAIL line each. `BC_R32_DOC_IMAGES=1` (local, with
+Pillow) also writes the `docs/images/record-export-*.png` images of the user guide. Alone, on a fresh stack:
+`BC_UNITS=r32-export PY=$PWD/venv/bin/python e2e/ci/run.sh 11/11`. Again on a stack that run kept (`BC_KEEP=1`):
+`BC_BASE=http://localhost:18080/jenkins BC_MAIL_PORT=18025 BC_CONTAINER=bc-cov-11 venv/bin/python e2e/r32/export.py`;
+a rerun first removes the targets of the earlier run, so its A says "no export directory" is false there (the
+directory stays from the first run).
 
 ## e2e-31 driver (`r31/`): chat and webhook channels (D-88)
 

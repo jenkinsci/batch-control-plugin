@@ -2,6 +2,7 @@ package io.jenkins.plugins.batchcontrol.config;
 
 import hudson.Extension;
 import hudson.ExtensionList;
+import hudson.BulkChange;
 import hudson.Util;
 import hudson.model.Descriptor;
 import hudson.model.listeners.SaveableListener;
@@ -12,6 +13,8 @@ import io.jenkins.plugins.batchcontrol.model.ChangeRecord;
 import io.jenkins.plugins.batchcontrol.model.ChangeType;
 import io.jenkins.plugins.batchcontrol.ops.ChannelNotifier;
 import io.jenkins.plugins.batchcontrol.ops.NotificationChannel;
+import io.jenkins.plugins.batchcontrol.ops.export.ExportTarget;
+import io.jenkins.plugins.batchcontrol.ops.export.RecordExporter;
 import io.jenkins.plugins.batchcontrol.ops.SlackChannel;
 import io.jenkins.plugins.batchcontrol.security.BatchControlPermissions;
 import io.jenkins.plugins.batchcontrol.store.Store;
@@ -20,6 +23,8 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -88,6 +93,17 @@ public class BatchControlGlobalConfiguration extends GlobalConfiguration {
      * a whole (never changed in place), so the dispatcher thread reads it without the monitor.
      */
     private volatile List<NotificationChannel> notificationChannels = new ArrayList<>();
+    /**
+     * D-89: the record export targets; empty by default, so an upgrade writes no outbox and opens
+     * no connection. Replaced as a whole (never changed in place).
+     */
+    private volatile List<ExportTarget> exportTargets = new ArrayList<>();
+
+    /**
+     * D-89: the target list the last save applied (the loaded one at startup). A name in the list
+     * that is not here is new: the next save applies its start point (design section 9).
+     */
+    private transient volatile List<ExportTarget> appliedExportTargets = new ArrayList<>();
 
     /**
      * Set only on the throw-away copy {@link #configure} binds the form into. On a candidate
@@ -119,12 +135,21 @@ public class BatchControlGlobalConfiguration extends GlobalConfiguration {
             JSONObject form = normalizeListFields(json);
             boolean channelsSubmitted = channelsSubmitted(form);
             Object channels = form.remove(CHANNELS_KEY);
+            boolean targetsSubmitted = exportTargetsSubmitted(form);
+            Object targets = form.remove(EXPORT_TARGETS_KEY);
             req.bindJSON(draft, form);
             if (mayConfigureChannels() && channelsSubmitted) {
                 try {
                     draft.notificationChannels = channelsOf(req, channels);
                 } catch (FormException | RuntimeException e) {
                     LOGGER.log(Level.FINE, "Could not bind the channels of the refused configuration form", e);
+                }
+            }
+            if (mayConfigureChannels() && targetsSubmitted) {
+                try {
+                    draft.exportTargets = exportTargetsOf(req, targets);
+                } catch (FormException | RuntimeException e) {
+                    LOGGER.log(Level.FINE, "Could not bind the record export targets of the refused configuration form", e);
                 }
             }
             return draft;
@@ -148,6 +173,11 @@ public class BatchControlGlobalConfiguration extends GlobalConfiguration {
             // D-88 A5, R2: a reload from disk replaces the channel list like a save does (never at
             // construction, when the list is still empty).
             ChannelNotifier.channelsReplaced(previousChannels, channels());
+        }
+        // D-89: the loaded targets exist already; none of them is new.
+        appliedExportTargets = new ArrayList<>(targets());
+        if (!candidate) {
+            RecordExporter.get().configurationLoaded(targets());
         }
         List<String> stored = incidentResults == null ? List.of() : incidentResults;
         List<String> kept = new ArrayList<>();
@@ -178,10 +208,20 @@ public class BatchControlGlobalConfiguration extends GlobalConfiguration {
     /** S-25-06: a detached draft or candidate is never written to {@code config.xml}. */
     @Override
     public synchronized void save() {
-        if (candidate) {
+        if (candidate || BulkChange.contains(this)) {
             return;
         }
+        // D-89 (design section 9, "Applied once"): the save that adds a target applies its start
+        // point, writing the first cursor before the configuration that names the target.
+        List<ExportTarget> before = new ArrayList<>(appliedExportTargets);
+        List<ExportTarget> after = targets();
+        RecordExporter.get().writeFirstCursors(addedTargets(before, after));
         super.save();
+        applyExportTargets(before, after);
+        String changes = describeTargetChanges(before, after);
+        if (!changes.isEmpty()) {
+            recordConfigChange(changes);
+        }
     }
 
     public static BatchControlGlobalConfiguration get() {
@@ -232,10 +272,23 @@ public class BatchControlGlobalConfiguration extends GlobalConfiguration {
                 throw new FormException(problem.message(), problem.field());
             }
         }
+        // D-89: the record export targets follow the same rules as the channels: only an
+        // Overall/Administer holder's submission that carries the list (or its marker) replaces it.
+        boolean targetsSubmitted = exportTargetsSubmitted(form);
+        Object submittedTargets = form.remove(EXPORT_TARGETS_KEY);
+        List<ExportTarget> targets = null;
+        if (mayConfigureChannels() && targetsSubmitted) {
+            targets = exportTargetsOf(req, submittedTargets);
+            keepStartPoints(targets, appliedExportTargets);
+            TargetProblem problem = exportTargetsProblem(targets);
+            if (problem != null) {
+                throw new FormException(problem.message(), problem.field());
+            }
+        }
         boolean recordingTurnedOn;
         synchronized (this) {
             boolean wasRecording = isRecording();
-            bindWriteApply(req, form, channels);
+            bindWriteApply(req, form, channels, targets);
             recordingTurnedOn = !wasRecording && isRecording();
         }
         if (recordingTurnedOn) {
@@ -268,12 +321,16 @@ public class BatchControlGlobalConfiguration extends GlobalConfiguration {
      *                 a user without Overall/Administer, D-88)
      */
     private boolean bindWriteApply(StaplerRequest2 req, JSONObject form,
-                                   @edu.umd.cs.findbugs.annotations.CheckForNull List<NotificationChannel> channels)
+                                   @edu.umd.cs.findbugs.annotations.CheckForNull List<NotificationChannel> channels,
+                                   @edu.umd.cs.findbugs.annotations.CheckForNull List<ExportTarget> targets)
             throws FormException {
         BatchControlGlobalConfiguration bound = new BatchControlGlobalConfiguration(this);
         req.bindJSON(bound, form);
         if (channels != null) {
             bound.notificationChannels = new ArrayList<>(channels);
+        }
+        if (targets != null) {
+            bound.exportTargets = new ArrayList<>(targets);
         }
         // S-26-02: the empty-list rule again on the bound state, under the monitor (no realm call),
         // so a switch turned on meanwhile cannot leave the instance without approvers.
@@ -281,9 +338,13 @@ public class BatchControlGlobalConfiguration extends GlobalConfiguration {
             throw new FormException(LABEL_APPROVERS + ": at least one approver is required while run control"
                     + " or change control is on.", "approversText");
         }
+        // D-89: a new target's first cursor is written before the configuration that names it.
+        List<ExportTarget> appliedBefore = new ArrayList<>(appliedExportTargets);
+        RecordExporter.get().writeFirstCursors(addedTargets(appliedBefore, bound.targets()));
         try {
             bound.writeConfigFile();
         } catch (IOException e) {
+            RecordExporter.get().saveFailed();
             LOGGER.log(Level.WARNING, "Failed to save the Batch Control configuration; nothing was applied", e);
             throw new FormException("The Batch Control configuration could not be saved, so no "
                     + "change was applied: " + e.getMessage(), e, "");
@@ -299,6 +360,7 @@ public class BatchControlGlobalConfiguration extends GlobalConfiguration {
             // D-88 A5, R2: a removed, renamed or changed channel's queued deliveries stop here.
             ChannelNotifier.channelsReplaced(previousChannels, channels());
         }
+        applyExportTargets(appliedBefore, targets());
         if (!changes.isEmpty()) {
             recordConfigChange(changes);
         }
@@ -453,6 +515,7 @@ public class BatchControlGlobalConfiguration extends GlobalConfiguration {
         this.emailNotifications = source.emailNotifications;
         this.notifyBeforeExpiryMinutes = source.notifyBeforeExpiryMinutes;
         this.notificationChannels = new ArrayList<>(source.channels());
+        this.exportTargets = new ArrayList<>(source.targets());
     }
 
     /** The {@code target} of a {@link ChangeType#CONFIG_CHANGE} record (D-52). */
@@ -478,6 +541,13 @@ public class BatchControlGlobalConfiguration extends GlobalConfiguration {
         // D-88: each channel by type, name, credential ids, folder, events, includeReason and
         // mentionGroupId; a channel holds credential ids only, so no URL or secret can appear here.
         diff(changes, "notificationChannels", describeChannels(before.channels()), describeChannels(after.channels()));
+        // D-89 (design section 8, security-42 S-42-04): each added, removed or changed target by kind
+        // and name, a new one with its start point, a changed one with the names of the changed
+        // fields only; no host, port, database, schema, TLS mode, credential id, URL or secret.
+        String targets = ExportTarget.describeChanges(before.targets(), after.targets());
+        if (!targets.isEmpty()) {
+            changes.add("exportTargets: " + targets);
+        }
         return String.join("; ", changes);
     }
 
@@ -843,6 +913,174 @@ public class BatchControlGlobalConfiguration extends GlobalConfiguration {
             }
         }
         return channels;
+    }
+
+    // ---------------------------------------------------------------- record export targets (D-89)
+
+    /** The form key (and JCasC attribute) of the target list. */
+    static final String EXPORT_TARGETS_KEY = "exportTargets";
+
+    /** The form key of the marker the page sends while it shows the editable target list; never bound or stored. */
+    static final String EXPORT_TARGETS_SHOWN_KEY = "exportTargetsShown";
+
+    /** The label of the target section in validation messages. */
+    static final String LABEL_EXPORT = "Record export";
+
+    /** The configured record export targets; never {@code null}, empty by default. */
+    public List<ExportTarget> getExportTargets() {
+        return new ArrayList<>(targets());
+    }
+
+    /**
+     * Replaces the target list (JCasC, scripts); the next save applies it (a new target's start
+     * point, a removed target's hold). {@code null} is an empty list and {@code null} entries are
+     * dropped. A target that keeps its name keeps the start point it was created with.
+     *
+     * @throws IllegalArgumentException when a target is refused (contract section 2: name, schema,
+     *                                  start month, TLS to a host that is not a loopback address,
+     *                                  a webhook without a signing secret or with a URL that is
+     *                                  neither https nor http to a loopback address); the stored list
+     *                                  is then unchanged, and a JCasC import fails with the message
+     */
+    @DataBoundSetter
+    public void setExportTargets(List<ExportTarget> exportTargets) {
+        List<ExportTarget> sanitized = new ArrayList<>();
+        if (exportTargets != null) {
+            for (ExportTarget target : exportTargets) {
+                if (target != null) {
+                    sanitized.add(target);
+                }
+            }
+        }
+        keepStartPoints(sanitized, appliedExportTargets);
+        TargetProblem problem = exportTargetsProblem(sanitized);
+        if (problem != null) {
+            throw new IllegalArgumentException(problem.message());
+        }
+        this.exportTargets = sanitized;
+    }
+
+    /** Whether the current user may add, change or remove targets: {@code Overall/Administer} only (D-89). */
+    public boolean isExportTargetsEditable() {
+        return mayConfigureChannels();
+    }
+
+    /** The kinds the "Add target" menu offers (the database kind only with the PostgreSQL API plugin). */
+    public List<hudson.model.Descriptor<ExportTarget>> getExportTargetDescriptors() {
+        return ExportTarget.availableDescriptors();
+    }
+
+    /** A refused target list: the message, and the form field it is shown next to. */
+    record TargetProblem(String message, String field) {
+    }
+
+    /** The one check of a target list, for the form save and for {@link #setExportTargets} alike. */
+    @edu.umd.cs.findbugs.annotations.CheckForNull
+    static TargetProblem exportTargetsProblem(List<ExportTarget> targets) {
+        Map<String, Integer> firstPosition = new HashMap<>();
+        int position = 0;
+        for (ExportTarget target : targets) {
+            position++;
+            String problem = target.problem();
+            if (problem != null) {
+                return new TargetProblem(LABEL_EXPORT + ": " + problem, target.problemField());
+            }
+            Integer first = firstPosition.putIfAbsent(target.getName().toLowerCase(Locale.ROOT), position);
+            if (first != null) {
+                return new TargetProblem(duplicateTargetNameMessage(first, targets.get(first - 1).getName(), position,
+                        target.getName()), "name");
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Two targets whose names differ only in case clash (D-89). Each is named as written
+     * (e2e-24 UX-10), so the clash shows when the spellings differ; {@code first} and
+     * {@code second} are 1-based positions on the page.
+     */
+    static String duplicateTargetNameMessage(int first, String firstName, int second, String secondName) {
+        if (firstName.equals(secondName)) {
+            return LABEL_EXPORT + ": targets " + first + " and " + second + " are both named '" + secondName
+                    + "'. Each target needs a name of its own.";
+        }
+        return LABEL_EXPORT + ": target " + first + " is named '" + firstName + "' and target " + second + " '"
+                + secondName + "', the same name, since names are compared without case. Each target needs a name"
+                + " of its own.";
+    }
+
+    /** A target that keeps its name keeps the start point it was created with (design section 9). */
+    private static void keepStartPoints(List<ExportTarget> targets, List<ExportTarget> applied) {
+        for (ExportTarget target : targets) {
+            for (ExportTarget existing : applied) {
+                if (existing.getName().equals(target.getName())) {
+                    target.keepStartPointOf(existing);
+                }
+            }
+        }
+    }
+
+    private List<ExportTarget> targets() {
+        List<ExportTarget> targets = exportTargets;
+        return targets == null ? Collections.emptyList() : targets;
+    }
+
+    private static Set<String> targetNames(List<ExportTarget> targets) {
+        Set<String> names = new HashSet<>();
+        for (ExportTarget t : targets) {
+            names.add(t.getName());
+        }
+        return names;
+    }
+
+    /** The targets of {@code after} that {@code before} does not name. */
+    private static List<ExportTarget> addedTargets(List<ExportTarget> before, List<ExportTarget> after) {
+        Set<String> old = targetNames(before);
+        List<ExportTarget> added = new ArrayList<>();
+        for (ExportTarget t : after) {
+            if (!old.contains(t.getName())) {
+                added.add(t);
+            }
+        }
+        return added;
+    }
+
+    /** After a save: removed targets lose their cursors, the writers follow the list. */
+    private void applyExportTargets(List<ExportTarget> before, List<ExportTarget> after) {
+        Set<String> removed = targetNames(before);
+        removed.removeAll(targetNames(after));
+        appliedExportTargets = new ArrayList<>(after);
+        try {
+            RecordExporter.get().apply(new ArrayList<>(after), removed);
+        } catch (RuntimeException e) {
+            LOGGER.log(Level.WARNING, "Could not apply the record export targets: {0}", e.getClass().getName());
+        }
+    }
+
+    /** The CONFIG_CHANGE text of a direct save that changed the targets (field names only, S-42-04), or {@code ""}. */
+    private static String describeTargetChanges(List<ExportTarget> before, List<ExportTarget> after) {
+        String targets = ExportTarget.describeChanges(before, after);
+        return targets.isEmpty() ? "" : "exportTargets: " + targets;
+    }
+
+    /** R1, as for the channels: the list itself, or the page's marker that it showed an editable list. */
+    private static boolean exportTargetsSubmitted(JSONObject form) {
+        boolean shown = form.remove(EXPORT_TARGETS_SHOWN_KEY) != null;
+        return form.has(EXPORT_TARGETS_KEY) || shown;
+    }
+
+    /** The targets of a submission: the hetero list under {@link #EXPORT_TARGETS_KEY}; no value is an empty list. */
+    private static List<ExportTarget> exportTargetsOf(StaplerRequest2 req, Object submitted) throws FormException {
+        if (submitted == null || submitted instanceof net.sf.json.JSONNull) {
+            return new ArrayList<>();
+        }
+        List<ExportTarget> targets = new ArrayList<>();
+        for (ExportTarget target : Descriptor.newInstancesFromHeteroList(req, submitted, ExportTarget.all())) {
+            if (target != null) {
+                targets.add(target);
+            }
+        }
+        return targets;
     }
 
     /** D-52: the channels as described in a CONFIG_CHANGE record (no URL or secret). */

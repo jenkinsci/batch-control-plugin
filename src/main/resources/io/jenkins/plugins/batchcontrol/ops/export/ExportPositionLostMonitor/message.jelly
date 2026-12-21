@@ -1,0 +1,42 @@
+<?jelly escape-by-default='true'?>
+<!-- D-89 (docs/DESIGN-RECORD-EXPORT.md section 9 "A lost cursor"): the record export targets that
+     lost their position (a cursor missing, unreadable or no longer matching its file) and are
+     sending again from the oldest retained month while they catch up
+     (ExportPositionLostMonitor#getTargets; ExportStatus#getPositionLostFrom is the month). No
+     change record is written for it: no one changed the configuration. Target names are
+     administrator-entered text: escaped by default, never raw. The button goes to the Batch Control
+     configuration. -->
+<j:jelly xmlns:j="jelly:core" xmlns:l="/lib/layout">
+  <j:set var="bcExport" value="${app.getExtensionList('io.jenkins.plugins.batchcontrol.action.BatchControlRootAction').get(0).exportScreens()}"/>
+  <j:set var="bcLost" value="${it.targets}"/>
+  <j:set var="controls">
+    <a class="jenkins-button" href="${rootURL}/manage/batch-control-configuration/">Review record export</a>
+  </j:set>
+  <l:adminMonitor severity="warning" controls="${controls}">
+    <j:choose>
+      <j:when test="${bcLost.size() == 1}">
+        <j:set var="s" value="${bcLost.get(0)}"/>
+        <div>
+          <strong>Batch Control:</strong> record export target <strong>${s.name}</strong> lost its
+          position, so it is sending again from <strong>${bcExport.status(s).positionLostFrom}</strong>,
+          the oldest retained month. Events it already has are ignored; nothing is skipped.
+        </div>
+      </j:when>
+      <j:otherwise>
+        <div>
+          <strong>Batch Control:</strong> these record export targets lost their position, so each is
+          sending again from the oldest retained month. Events a target already has are ignored;
+          nothing is skipped.
+        </div>
+        <ul>
+          <j:forEach var="s" items="${bcLost}">
+            <li>
+              Target <strong>${s.name}</strong>: sending again from
+              <strong>${bcExport.status(s).positionLostFrom}</strong>.
+            </li>
+          </j:forEach>
+        </ul>
+      </j:otherwise>
+    </j:choose>
+  </l:adminMonitor>
+</j:jelly>

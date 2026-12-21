@@ -13,6 +13,65 @@
 
 ---
 
+## 2026-12-21 — D-89 ready for review; MySQL / MariaDB (#220) started
+- test-author ← c6c6e52b: T-14-96 (note 415). One save that changes a database target's schema, TLS mode and credential keeps its cursors and sends nothing again. The run uses the embedded PostgreSQL with TLS. 96 `Export*Test` pass.
+- Fork PR YongGoose/batch-control-plugin#74 on c6c6e52b: 63 of 63 checks green.
+- Upstream PR jenkinsci/batch-control-plugin#221 is open (head YongGoose:feat/record-export).
+- Waiting on the owner before the merge: D-89a in DECISIONS and the storage text in ARCHITECTURE §2, §3 and §5. The proposed text is in the session scratchpad, `human-proposals-d89.md`.
+- #220: owner request "이거 진행하고 mysql등 다른 db에도 추출할 수 있게 하자". Branch `feat/export-mysql` is stacked on feat/record-export.
+  - release-manager researched the MySQL and MariaDB drivers. Chosen: one kind, "Database (MySQL / MariaDB)", using MariaDB Connector/J from the optional `mariadb-api`. `mysql-api` is not used (its Connector/J has open CVEs and only a deny-list).
+  - Design §11a (e3d4c1a3).
+  - release-manager ← 0343d39d: `mariadb-api` at the BOM version (3.5.10). The driver is loaded by name and must be 4.0.0 or later at run time. Tests use driver 4.0.0 and MariaDB4j 11.4.5.
+  - Proposed for the owner: D-89b, the SPEC line 248 wording, and ARCHITECTURE §3.
+  - Next: test-author red rows (T-14-97..), then core-dev, ui-dev, e2e with MySQL 8.4 and MariaDB 11.4, reviews and the guide. SQL Server comes later as another dialect. Oracle is out (no driver plugin).
+
+## 2026-12-21 — D-89 resumed: CI, e2e-24, security-42, spec-review-d89
+- Owner said "계속 진행해" (2026-12-20): resume after the screens.
+- core-dev ← abec8562: every export descriptor fill/check answers POST and Overall/Administer only (the open request above).
+- CI: fork PR YongGoose/batch-control-plugin#74 (feat/record-export).
+  - release-manager ← 3afa2af5: the `record export` shard group (`Export*Test`).
+  - T-14-28 failed on both JDKs (5.7 s against 4 s). test-author measured it: the web layer's cold start, the same with no target. The fix (c48a5fcd) warms the web layer with an untimed page view and keeps the bound.
+- e2e-tester ← 8705c215..cb53ce3d: unit `r32-export` (sections A to U, 141 checks; PostgreSQL 17 with TLS, six roles, a webhook receiver), report `docs/reports/e2e-24.md`, nine guide images.
+  - abec8562: 129 pass, 12 fail.
+  - 7a616185 (security-42): 138 pass, 3 fail.
+  - main: red at the first D-89 check.
+  - Defects F-2 (`bc_run` dropped a reused run id) and F-4/F-5 (the writer needs SELECT, which Test connection did not ask for). The design was amended (c2ac833c).
+- security-reviewer ← security-42: no blocker, 1 high (a NUL in a build parameter stopped every database target), 5 low, 3 info.
+  - Main session rulings: keep `verify-ca`; CONFIG_CHANGE names fields only; md5 stays accepted.
+  - test-author ← 1e97feaf (T-14-64..75). core-dev ← 6684a197..7a616185. ui-dev ← c7a34e04 (help).
+- spec-guardian ← spec-review-d89: BLOCKED on SG-D89-01 (the loopback proxy bypass also reached D-88 channels), 2 major, 11 minor.
+  - Rulings, so that SPEC need not change: the bypass is export only; run records are stored as before; export skips lines above 1 MiB as SPEC 4 says.
+  - Design amended in 2d09e8f7. test-author ← 6c683244 (T-13-133, T-14-76..95, note 412). core-dev fixing now.
+- This work is on `feat/record-export-sec` (worktree `rv`) and is merged into `feat/record-export` once it is green.
+- Waits for the human: D-89a in DECISIONS and ARCHITECTURE §2, §3, §5 (storage of `export/`), text proposed in scratchpad `human-proposals-d89.md` (from spec-review-d89 (e)).
+- Open requests:
+  - release-manager: USER-GUIDE "Record export" (with the e2e-24 images, GRANT SQL, scram-sha-256 roles), LIMITATIONS (crash window, cross-stream order, diff masking, disk growth while held, lost cursor resends, U+0000, driver 42.7.11, refused auth methods, lines above 1 MiB), README.
+  - UX notes from e2e-24 and ui-dev wait for the owner.
+
+## 2026-12-19 — D-89 implementation started (record export, both kinds)
+- Owner request (after the design): build it, test it with Docker in many scenarios, and write a guide that makes it easy to use.
+- Frozen names for every agent: scratchpad `export-contract.md` (packages `ops.export` and `store.ExportingStore`, form and JCasC fields, the four web methods, `RecordExporter`/`ExportStatus`, the DDL path `ops/sql/postgresql/V1__tables.sql`, timing properties). Matrix rows `T-14-01..`, notes from 408.
+- Order, one writing agent at a time: release-manager (pom: optional `postgresql-api`, embedded PostgreSQL for tests) → test-author (red) → core-dev → ui-dev → gate → e2e-tester (`compose.export.yml`, PostgreSQL with TLS and a webhook receiver) → security-reviewer and spec-guardian → release-manager (USER-GUIDE, LIMITATIONS).
+- Deferred request: ARCHITECTURE §5 (storage) should list `export/outbox/` and `export/targets/` (human-only file).
+- Delegated so far:
+  - release-manager ← ca4e169e: optional `postgresql-api` (42.7.11), embedded PostgreSQL 15.20 for tests (zonky 2.2.3, five platforms). The verify modes use the Java trust store (3cf68d72).
+  - test-author ← faee265e: T-14-01..63, note 408; then bb978ed4, note 409: four premises core-dev reported, all accepted (recording needs a switch on per D-13; model fields by reflection only; a diff's ` </project>` context line; the resend's own change record).
+  - core-dev ← 396d1ca8..d74a24e1: `ExportingStore`, the outbox and reconciliation, `ops.export` (targets, `RecordExporter`, database and webhook writers, `PostgresConnector`, `ExportFields`, three monitors), `V1__tables.sql`, the configuration and the retry/resend endpoints, the retention hold.
+  - ui-dev ← 0e608e1d, 7f662006: the "Record export" entry, the two target blocks, status lines, Retry now / Resend dialog / remove confirmation, the held-months line, the three monitor messages, the read-only table, help for every field.
+  - Main session: design refinements from note 408 (3067a9a4: a mismatched cursor restarts at the oldest retained month; no closed entity deleted during a snapshot pass), 17079080.
+- Results (local, JDK 25, ASCII worktree): `Export*Test` 63/63; 282 tests in the export, channel, configuration, form, monitor and retention classes, 0 failures; `-DskipTests clean verify` and SpotBugs clean. The full suite has not run.
+- Stopped after the screens on the owner's instruction (2026-12-20, "화면까지만 하고 멈춰"). Not done: the full gate, the Docker e2e (brief ready: unit `r32-export`, scenarios A–O), security-reviewer and spec-guardian, USER-GUIDE and LIMITATIONS, the PR.
+- Follow-up (owner, 2026-12-20): #220, a MySQL / MariaDB target writing the same `bc_*` tables (driver from `mysql-api` or `mariadb-api`, a dialect seam in the writer).
+- Open requests:
+  - core-dev: a permission check (or an empty answer without Overall/Administer) on `doFillTlsModeItems`, `doFillStartPointItems`, `doCheckHost`, `doCheckSchema`, `doCheckTlsMode`, `doCheckName`, `doCheckStartMonth` (ui-dev).
+  - ui.html differs from the screens in eight places (absolute times, no "added on" date, backfill without a range, the action row, the always-shown Enabled hint, no Database entry without the driver plugin, an extra lost-position line, Retry now only when not delivering); five UX notes wait for the owner.
+
+## 2026-12-19 — D-89: record export to an external store (design only)
+- Asked by the owner: keep a copy of the records in a database, "a kind of CDC". Designed with the owner over four AskUserQuestion rounds and two follow-ups: `docs/DESIGN-RECORD-EXPORT.md`.
+- Recorded: D-89 in DECISIONS, nine acceptance criteria under SPEC item 14. Path ownership: the DDL resources `ops/sql/` to core-dev.
+- Two kinds of target: a PostgreSQL database that Jenkins writes directly (as Pipeline Maven Integration does), into 13 fixed `bc_*` tables with a versioned DDL, as Spring Batch fixes its job repository tables; and a signed webhook. A first version with an official receiving server was dropped the same day.
+- The code waited for #210 (D-88), whose HTTP delivery the webhook kind reuses. #210 was merged on 2026-12-19, so D-88 precedes D-89 in DECISIONS.
+
 ## 2026-12-19 — CI flakes: T-13-84's unsettled form (note 407) and def07's core page error
 - Seen on fork PR #72 (head 0d0a05f8); a rerun of the same commit was green. Neither failure touches the payload change.
   - T-13-84, JDK 25 shard "chat and webhook channels": `fixture: manage/batch-control-configuration/ did not settle within 60 s: [a prototype container (.to-be-removed) is still in the form]`. This is its third CI failure (notes 402, 403).

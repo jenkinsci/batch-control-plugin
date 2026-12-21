@@ -1,0 +1,29 @@
+<div>
+  Sends a copy of the Batch Control records to systems outside Jenkins, for audits, reports and
+  long-term storage: a PostgreSQL database that Jenkins writes into, or a webhook receiver that
+  takes signed batches of events. Each target is a block in this list; <b>Add target</b> offers
+  the kinds. <b>Database (PostgreSQL)</b> is offered only while the PostgreSQL API plugin, which
+  carries the database driver, is installed.
+  <p>
+    Nothing is sent until you save. From then on every record Batch Control writes is sent to every
+    enabled target, in batches, and sent again until the target confirms it, so a target that is
+    down misses nothing. A target may receive an event twice; each event has a stable id, and the
+    copy ignores the duplicates. Each block starts with the target's status. <b>Manage Jenkins</b>
+    warns when a target is behind, holds retention, or lost its position.
+  </p>
+  <p>
+    Retention does not delete a month, or a closed request, grant or incident, that a target has not
+    received yet. The line under <b>Retention period</b> names such months and the targets holding
+    them, and each target the last retention run kept closed requests, grants or incidents for.
+    Removing a target releases its hold; pausing it does not.
+  </p>
+  <p>
+    Only a Jenkins administrator (Overall/Administer) can add, change, test, retry, resend or remove
+    targets. Other users who may open this page see the list without its settings. Every saved
+    change to the list is recorded in the change history: each target added, changed or removed, by
+    kind and name, with the start point of a new target and the names of the fields that changed in
+    a changed one, never their values. No host, database, credential id or other setting is
+    recorded. A resend is recorded too, with the target and the month. No password, URL or secret
+    is ever shown, logged or recorded: the settings hold credential ids.
+  </p>
+</div>

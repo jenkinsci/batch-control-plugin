@@ -1,0 +1,11 @@
+<div>
+  Off by default. When on, change records carry the configuration diff and incidents carry the
+  console tail, the same masked text the History screens show. When off, a change record only says
+  that it has a diff, and an incident carries no console tail.
+  <p>
+    The masking of diffs and console tails is best effort: a secret written into a job's
+    configuration or printed to its console in a form the masking does not recognise can end up in
+    the copy. Turn this on only when the target is protected as well as Jenkins itself is, because
+    the people who can read the target are not limited by Jenkins permissions.
+  </p>
+</div>

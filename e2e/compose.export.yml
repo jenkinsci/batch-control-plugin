@@ -1,0 +1,117 @@
+# Overlay (e2e-24, D-89 record export, unit r32-export): a real PostgreSQL with TLS and an https webhook receiver
+# next to Jenkins, both trusted through the controller's Java trust store. ci/run.sh adds it by itself for a shard whose
+# units name it (ci/shard.py UNITS, compose=...; `shard.py compose <k>/<N>`); by hand, on top of the others:
+#
+#   docker compose -f docker-compose.yml -f compose.prefix.yml -f compose.export.yml up -d --build
+#
+# * export-certs (one-shot, e2e image): r32/certs.sh makes a CA for this stack only, PostgreSQL's server certificate
+#   (CN and SAN export-db only), the receiver's (export-receiver) and the controller's trust store (the JDK's cacerts
+#   plus that CA) in the volume export_certs. Jenkins and PostgreSQL start after it has finished.
+# * jenkins: the image of r32/Dockerfile (the e2e image plus the PostgreSQL API plugin, in this stack only);
+#   javax.net.ssl.trustStore points at the stack's trust store, through JENKINS_JAVA_OPTS, which the image's jenkins.sh
+#   appends to JAVA_OPTS (so the JAVA_OPTS of the other overlays stay as they are; compose.permissions.yml uses the same
+#   variable and is not combined with this one). CASC_JENKINS_CONFIG adds /var/jenkins_export_casc, an empty directory
+#   at the first boot, where r32/export.py section O puts a JCasC file (boot-time JCasC of a database target).
+# * export-db: PostgreSQL 17 with ssl=on and r32/pg_hba.conf (TLS required for every TCP connection, plain TCP
+#   rejected; scram-sha-256, but a clear-text password request for the role bc_clear), log_connections on (the driver reads which connections used TLS), database "audit". A second network
+#   alias, export-db-alias, is not in the server certificate (the verify-full hostname failure). No port is published:
+#   the driver runs SQL with `docker exec ... psql` over the local socket. The superuser password is only the image's
+#   requirement; no connection uses it.
+# * export-receiver: r32/ExportReceiver.java on the e2e image's JDK: https on 8443 with the stack's certificate (a
+#   webhook target's URL must be https), its control port 8001 published on a free 127.0.0.1 port (`docker port`).
+#
+# Container names follow BC_CONTAINER as compose.coverage.yml's do (<BC_CONTAINER>-export-db, -export-receiver); without
+# it, batch-control-e2e-export-db and batch-control-e2e-export-receiver. `down -v` removes the three volumes.
+services:
+  jenkins:
+    build:
+      context: .
+      dockerfile: r32/Dockerfile
+    image: batch-control-e2e-jenkins:2.568.3-export
+    environment:
+      JENKINS_JAVA_OPTS: >-
+        -Djavax.net.ssl.trustStore=/var/export-certs/truststore.p12
+        -Djavax.net.ssl.trustStorePassword=changeit
+        -Djavax.net.ssl.trustStoreType=PKCS12
+      CASC_JENKINS_CONFIG: /var/jenkins_casc/jenkins.yaml,/var/jenkins_export_casc
+    volumes:
+      - export_certs:/var/export-certs:ro
+      - export_casc:/var/jenkins_export_casc
+    depends_on:
+      export-certs:
+        condition: service_completed_successfully
+      export-db:
+        condition: service_healthy
+      export-receiver:
+        condition: service_started
+
+  export-certs:
+    build:
+      context: .
+      dockerfile: r32/Dockerfile
+    image: batch-control-e2e-jenkins:2.568.3-export
+    user: root
+    entrypoint: ["sh", "/r32/certs.sh"]
+    restart: "no"
+    volumes:
+      - ./r32:/r32:ro
+      - export_certs:/certs
+      - export_casc:/casc
+
+  export-db:
+    image: postgres:17.11-alpine
+    container_name: ${BC_CONTAINER:-batch-control-e2e}-export-db
+    restart: "no"
+    mem_limit: 512m
+    environment:
+      POSTGRES_PASSWORD: e2e-export-superuser-not-used-by-jenkins
+      POSTGRES_DB: audit
+    command:
+      - postgres
+      - -c
+      - ssl=on
+      - -c
+      - ssl_cert_file=/var/export-certs/export-db.crt
+      - -c
+      - ssl_key_file=/var/export-certs/export-db.key
+      - -c
+      - hba_file=/etc/r32/pg_hba.conf
+      - -c
+      - log_connections=on
+    volumes:
+      - export_certs:/var/export-certs:ro
+      - ./r32/pg_hba.conf:/etc/r32/pg_hba.conf:ro
+      - export_pgdata:/var/lib/postgresql/data
+    networks:
+      default:
+        aliases:
+          - export-db-alias
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "audit"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+    depends_on:
+      export-certs:
+        condition: service_completed_successfully
+
+  export-receiver:
+    image: batch-control-e2e-jenkins:2.568.3-export
+    pull_policy: never
+    container_name: ${BC_CONTAINER:-batch-control-e2e}-export-receiver
+    restart: "no"
+    mem_limit: 384m
+    entrypoint: ["java", "-Xmx128m", "/r32/ExportReceiver.java"]
+    ports:
+      - "127.0.0.1::8001"
+    volumes:
+      - ./r32:/r32:ro
+      - export_certs:/var/export-certs:ro
+    depends_on:
+      export-certs:
+        condition: service_completed_successfully
+
+volumes:
+  export_certs:
+  export_casc:
+  export_pgdata:

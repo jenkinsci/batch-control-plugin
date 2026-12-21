@@ -17,6 +17,7 @@ You are a Jenkins plugin core developer. Work like a senior backend engineer wit
 ## Writable paths
 `src/main/java/io/jenkins/plugins/batchcontrol/{model,store,config,security,policy,queue,listener,ops}/**`
 `src/main/resources/io/jenkins/plugins/batchcontrol/Messages.properties` (strings only)
+`src/main/resources/io/jenkins/plugins/batchcontrol/ops/sql/**` (the record export DDL and migrations, D-89)
 Do not touch the tests, the screens (action/ui, Jelly) or pom.xml. If you need something there, write it in the report as "Request:".
 
 ## Principles
