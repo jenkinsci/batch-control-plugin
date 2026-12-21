@@ -401,7 +401,7 @@ Before issue #205 was fixed, the step added a second copy to a job that already
 had the property (every job created while run control is on has one), and the
 old settings stayed in force until the job's next build. The first start after
 upgrading leaves such a job with only its newest copy; read [item
-59](LIMITATIONS.md#automation-and-generated-jobs) before you upgrade.
+94](LIMITATIONS.md#automation-and-generated-jobs) before you upgrade.
 
 [`e2e/`](../e2e/) holds a working reference configuration (Dockerfile, plugin
 list, security bootstrap, global settings) for the end-to-end suite; it is not a

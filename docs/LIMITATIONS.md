@@ -545,9 +545,9 @@ from scripts.
     Their runs are still recorded. They are *not* exempt from activation: it is
     carried by their computed folder (item 39).
 
-<!-- Item 59 was added after 58 and sits here by topic. The comment ends the list so that it renders as 59, not 15. -->
+<!-- Item 94 was added after 93 and sits here by topic. The comment ends the list so that it renders as 94, not 15. -->
 
-59. **On the first start after upgrading, a job that holds more than one
+94. **On the first start after upgrading, a job that holds more than one
     Batch Control property keeps only the newest.** Before issue #205 was
     fixed, a Pipeline `properties([batchControl(...)])` step added a second
     copy to a job that already had the property (every job created while run
@@ -1788,9 +1788,9 @@ D-89). "Design section" refers to
     directly on **Manage Jenkins → Security** writes no Batch Control record,
     so that change is not in the Batch Control history.
 
-<!-- Item 51 was added after 44-50 and sits here by topic. The comment ends the list so that it renders as 51, not 44. -->
+<!-- Item 93 was added after 44-92 and sits here by topic. The comment ends the list so that it renders as 93, not 44. -->
 
-51. **A run request whose stored values do not match what the approver sees
+93. **A run request whose stored values do not match what the approver sees
     cannot be approved.** A run request keeps the submitted parameter values
     with their types (D-72, item 16), and the approved build must never
     receive values other than the ones the approver saw. Approval, and the
