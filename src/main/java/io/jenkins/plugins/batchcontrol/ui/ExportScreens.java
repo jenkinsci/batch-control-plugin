@@ -434,9 +434,9 @@ public final class ExportScreens {
         }
 
         /**
-         * The Manage Jenkins line of a target that is behind (after {@code "Target <name>: "}), for example
-         * "not delivered since ... (5 batches in a row). Last failure: HTTP 503. Failing for 3 hr
-         * 12 min." A stopped target ({@link ExportStatus#isStopped}, today a newer table version)
+         * The Manage Jenkins line of a target that is behind (after {@code "Target <name>: "}), for
+         * example "not delivered since ... (5 batches in a row). Last failure: HTTP 503. Failing for
+         * 3 hr 12 min." A stopped target ({@link ExportStatus#isStopped}, today a newer table version)
          * also says that it is stopped: it is listed at once, before three batches fail in a row.
          */
         public String getBehindText() {
