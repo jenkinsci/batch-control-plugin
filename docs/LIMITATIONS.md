@@ -1484,13 +1484,18 @@ D-89). "Design section" refers to
 76. **A target that is not receiving holds retention, and the disk grows.**
     Retention does not delete a month, a closed request or grant, or an
     incident that a target has not received yet, and writes no `RETENTION`
-    record for what it keeps; Manage Jenkins names the target. This applies to
-    a target that keeps failing, to a paused target, and to one that lost its
-    position (item 77), until it has caught up. Disk use grows for as long as
-    the target stays behind, without an upper bound. There is no "skip to now":
-    to accept the gap, remove the target, which releases its hold at the next
-    retention run, and add it again later as a new target. The copy is lossless
-    only if Jenkins keeps what has not been delivered (design section 10).
+    record for what it keeps; Manage Jenkins names the target. Incidents are
+    stored in their month and deleted with it, so a whole month is kept while
+    it holds an incident some target has not received, and every month that
+    holds an incident is kept while a target is still sending current states
+    after its start point or a resend. This applies to a target that keeps
+    failing, to a paused target, and to one that lost its position (item 77),
+    until it has caught up. Disk use grows for as long as the target stays
+    behind, without an upper bound. There is no "skip to now": to accept the
+    gap, remove the target, which releases its hold at the next retention run,
+    and add it again later as a new target. The copy is lossless only if
+    Jenkins keeps what has not been delivered (design section 10,
+    spec-review-d89 SG-D89-02).
 77. **A target that lost its position sends everything retained again.** A
     target's position is kept in a file on the controller. When that file is
     missing or unreadable, or no longer matches the record files, for example
@@ -1522,11 +1527,13 @@ D-89). "Design section" refers to
     contain. The database kind writes U+FFFD (the replacement character) in its
     place, in every column and in `bc_event.payload`, and keeps the event's id,
     so the copy differs from Jenkins' own record in that character and a
-    resend is still recognised as a duplicate. The webhook kind sends the
-    character unchanged (`\u0000` in the JSON), and a receiver that writes
-    PostgreSQL has to replace it the same way. Without the replacement, one
-    such character would stop every database target for good (security-42
-    S-42-01).
+    resend is still recognised as a duplicate. Jenkins' own records are not
+    changed: a run record stores its parameters as it did before record
+    export existed, and only the database writer replaces the character. The
+    webhook kind sends the character unchanged (`\u0000` in the JSON), and a
+    receiver that writes PostgreSQL has to replace it the same way. Without
+    the replacement, one such character would stop every database target for
+    good (security-42 S-42-01, spec-review-d89 SG-D89-04).
 80. **The PostgreSQL driver must be 42.7.11 or later.** Refusing clear-text,
     GSSAPI and SSPI logins (item 81) needs driver settings that pgjdbc offers
     from 42.7.11 on. With an older driver the plugin makes no connection at
@@ -1562,10 +1569,17 @@ D-89). "Design section" refers to
     record or journal line longer than 1 MiB is skipped, as every reader skips
     it, so the screens, the CSV exports and the copy never disagree about which
     records exist. The skip is logged at `WARNING` with the stream, the month
-    and the position, and the target's status counts the lines skipped. An event
-    that would exceed 1 MiB only because of its diff or console tail is not
-    skipped: the diff is cut first (`diffTruncated: true`), then, if it is still
-    too large, the console tail (`logTailTruncated: true`) (design section 6).
+    and the byte offset, and the target's status says "Since Jenkins started,
+    2 over-long records (larger than 1 MiB) were skipped and not sent."
+    (item 87). An incident is never skipped for its console tail: its journal
+    line is written within 1 MiB, with the tail cut and marked
+    `logTailTruncated: true`. An event that would exceed 1 MiB only because of
+    its diff or console tail is not skipped either: the diff is cut first
+    (`diffTruncated: true`), then, if it is still too large, the console tail
+    (`logTailTruncated: true`). In the tables, a cut diff shows in
+    `bc_change.diff_truncated`; a cut console tail shows only in the event in
+    `bc_event.payload`, since `bc_incident` has no column for it (design
+    section 6, spec-review-d89 SG-D89-09).
 84. **PostgreSQL is the only database for now.** The database kind writes
     PostgreSQL only; MySQL and MariaDB are planned
     ([issue #220](https://github.com/jenkinsci/batch-control-plugin/issues/220)).
@@ -1582,6 +1596,43 @@ D-89). "Design section" refers to
     when the plugin is removed, and its status says "the PostgreSQL API plugin
     is not installed"; its records wait, and are sent once the plugin is back
     (design section 8).
+86. **The count of closed requests, grants and incidents held for a target
+    reflects the last retention run.** The retention warning and the line under
+    **Retention period** name two kinds of hold. The months ("Retention is
+    keeping 2026-10 for record export target m-held, which has not received it
+    yet.") are worked out each time the page is shown. The closed requests,
+    grants and incidents ("At its last run, retention kept 3 closed requests,
+    grants or incidents for record export target m-held, which has not received
+    them yet.") are counted when retention runs, once a day, and the count is
+    kept in memory. It does not go down while the target catches up, a target
+    that has caught up completely is left out, and after a restart no such
+    line appears until retention next runs. Only the wording is late: what
+    retention keeps is decided afresh at each run (design section 10,
+    spec-review-d89 SG-D89-11).
+87. **A target's failure details and its count of skipped records start again
+    at a restart.** "Not delivered since", the number of batches in a row,
+    "Failing for", "Last delivered" and "Since Jenkins started, ... skipped"
+    are kept in memory. After a restart, a target that was failing shows, for
+    example, "Delivering. Nothing delivered yet. Sending the newest records."
+    until its next attempt fails, and "Failing for" counts from that attempt,
+    so the one-hour reason for the behind warning comes an hour after the
+    restart at the earliest. Three failed batches in a row still raise the
+    warning, and with the default backoff of 2 and 10 seconds they come within
+    about a minute. Skipped records counted before the restart are only in the
+    controller log. Nothing about delivery is lost: the target's position is
+    kept on disk (design sections 6 and 7, spec-review-d89 SG-D89-09 and
+    SG-D89-10).
+88. **Controllers that share tables must run Batch Control versions that know
+    the same table version.** Several controllers may write into the same
+    schema. When one of them runs a Batch Control whose tables are newer, and
+    migrates them, every target of an older controller that writes there stops
+    at its next connection: it makes no further attempt until Retry now, a
+    save of the configuration or a restart, and Manage Jenkins lists it at
+    once. Its records wait on its controller, and hold retention, until that
+    controller is upgraded. The plugin never writes into tables whose layout it
+    does not know, and a newer layout does not go away by waiting, so the
+    target waits for an administrator instead of retrying (design section 7,
+    spec-review-d89 SG-D89-06).
 
 ## Activation and other plugins' buttons
 

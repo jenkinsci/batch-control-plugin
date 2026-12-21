@@ -271,7 +271,7 @@ because it holds the chat and webhook channels.
 | Maximum grant duration (minutes) | 240 | Upper bound on a custom duration |
 | Notify before expiry (minutes) | 10 | How long before a pending request or an active grant window expires its requester or holder is notified |
 | Results that open an incident (comma-separated) | FAILURE, UNSTABLE | `ABORTED` can be added |
-| Retention period (months) | 24 | Month files older than this are deleted, and the deletion is recorded |
+| Retention period (months) | 24 | Month files older than this are deleted, and the deletion is recorded, except what a record export target has not received yet ([Operating a target](#operating-a-target)) |
 | Record export | empty | Targets that receive a copy of every record: a PostgreSQL database or a signed webhook; only `Overall/Administer` can change them ([Record export](#record-export)) |
 | Send e-mail notifications | off | Shown only while the Mailer plugin is installed; no mail is sent while it is off |
 | Chat and webhook notifications | empty | Channels that post request events to Slack, Microsoft Teams, Google Chat or a JSON webhook; only `Overall/Administer` can change them ([Chat and webhook notifications](#chat-and-webhook-notifications)) |
@@ -957,7 +957,8 @@ fails](#when-a-delivery-fails)).
   request id, the HTTP status and at most the URL's scheme and host; never the
   URL itself, the message or the response.
 - Deliveries go through the proxy configured in Jenkins, its no-proxy hosts
-  included.
+  included. A loopback address gets no exception here, unlike in [record
+  export](#webhook-targets).
 - Deliveries are not audit records: like e-mails, they do not appear in the
   history.
 - The timeouts and the retry delays are system properties:
@@ -1187,7 +1188,10 @@ migration script of its own. The writer cannot apply it, since it may not
 create or alter tables, so the owner applies it the same way; Test connection
 says when the tables are older than the plugin. Several Jenkins
 controllers may write into the same tables: every row carries the controller's
-instance id, and `bc_source` names each controller's URL.
+instance id, and `bc_source` names each controller's URL. Upgrade them
+together: once the tables are migrated, a controller whose Batch Control does
+not know the new version stops writing to them
+([Limitations](LIMITATIONS.md#record-export) item 88).
 
 ### 2. Store the role's password as a credential
 
@@ -1249,8 +1253,10 @@ accepts count as delivered without reaching the real database
 
 **Test connection** connects with the values in the block, saved or not, and
 writes nothing. It reports the TLS mode the connection used and the table
-version, and checks the role's rights on every `bc_*` table: it names each
-right of step 1 that the role lacks, and each right it should not have.
+version, and checks the role's rights: `USAGE` on the schema first, then the
+rights of step 1 on every `bc_*` table. It names each right the role lacks
+together with its table, for example `SELECT on bc_event`, and each right it
+should not have.
 
 ![A new Database target (PostgreSQL) block. Its status reads New target. Nothing is sent until you save. The fields hold Name audit-main, Host export-db, Port 5432, Database audit, Schema bc_main, TLS mode verify-full (default): encrypted, the certificate and host name are checked, and Credentials r32-pg-owner (e2e-32 PostgreSQL role bc_owner), with an Add button. Under Records to send, Run records, Change records, Request state changes and Grants, activation states and incidents are checked. Include configuration diffs and console tails is unchecked, with the note: Their masking is best effort. Leave this off unless the database is as protected as Jenkins. Enabled is checked. Start point offers Everything retained (2026-10 to now), selected, From a month and From now, with the note: Pending requests, active grants, activation states and open incidents are always sent. The start point cannot be changed after saving; Resend sends an earlier month later. A frame surrounds the Test connection button and its answer: Connected (TLS mode verify-full). Tables: none yet; this role may create them in schema bc_main.](images/record-export-new-database.png)
 
@@ -1262,12 +1268,14 @@ rows could be changed or removed through it.
 | Answer | Meaning |
 |---|---|
 | "Connected (TLS mode verify-full). Tables: version 1; this role may insert and update them, and may not delete or change past rows." | Ready: the role has every right it needs, and none that could change past rows. Save. |
-| "... This role lacks *right* on *tables*, which the plugin needs to write." | A grant of step 1 is missing; the answer names each one. A target saved like this stays "Not delivered" with SQL state 42501, and nothing is lost meanwhile. |
+| "... This role lacks SELECT on bc_event, bc_run; INSERT on bc_source, which the plugin needs to write." | A grant of step 1 is missing; the answer names each missing right with its tables. A target saved like this stays "Not delivered" with SQL state 42501, and nothing is lost meanwhile. Without `SELECT` on `bc_schema_version`, the table version reads "Tables: present, version not readable." |
 | "... This role may also *right* on *tables*, so past rows could be changed or removed through it. ..." | The role can write, but the copy is not protected: it has `DELETE`, `TRUNCATE`, or `UPDATE` on `bc_event` or a history table, for example because it owns the tables. Use the writer of step 1, or revoke those rights. |
+| "... Missing tables: *tables*." | Some of the 13 tables exist and others do not, for example because a script was run only in part. Run the script of step 1 as the owner again; it creates only what is missing. |
+| "Connected (...). This role lacks USAGE on schema *schema*, which the plugin needs to reach its tables. ..." | `GRANT USAGE ON SCHEMA` of step 1 is missing. Nothing else is checked until it is granted. |
 | "Connected (...). Tables: none yet, and this role may not create them in schema *schema*. ..." | The schema is empty. Create the tables as the owner (step 1). |
 | "Connected (...). Tables: none yet; this role may create them in schema *schema*." | The schema is empty and the role may create tables in it, so the plugin creates them at the first connection after the save. The role then owns them, with every right on them; that suits a trial, not an audit copy. |
 | "Connected (...), but the schema *schema* does not exist. ..." | Create the schema (step 1), or correct the **Schema** field. |
-| "Connected (...), but the check failed: SQL state *state*." | The check itself was refused; 42501 means the role may not even read the tables. Grant the rights of step 1. |
+| "Connected (...), but the check failed: SQL state *state*." | The check itself failed after connecting, for example because the connection dropped. The SQL state says why ([Troubleshooting record export](#troubleshooting-record-export)); choose **Test connection** again. |
 | "Connected (...), but the tables are version 2; this plugin knows 1." | See [Troubleshooting record export](#troubleshooting-record-export). |
 | "Could not connect (TLS mode *mode*): ..." | No connection was made; the SQL state or failure kind says why ([Troubleshooting record export](#troubleshooting-record-export)). |
 
@@ -1368,12 +1376,12 @@ The body, schema version `1`:
 | `category` | `RUN`, `CHANGE`, `REQUEST` (run, grant and activation requests) or `ENTITY` (grants, activation states, incidents) |
 | `entity`, `key` | What the event is about: `runRecord`, `changeRecord`, `runRequest`, `grantRequest`, `activationRequest`, `grant`, `activationState` or `incident`, and its key |
 | `op` | `APPEND` (a run or change record), `UPSERT` (an entity after a change), `DELETE` (an entity removed by a change, such as the activation state of a deleted job), `SNAPSHOT` (a current state) |
-| `transition` | `from` and `to` for an entity with a status, otherwise `null` |
+| `transition` | `from` and `to` for an entity with a status, otherwise `null`. `from` is left out on a creation, and only there: when the first target is added, or one is added after a time with none, the plugin notes the status every entity has at that moment |
 | `recovered` | Present, and `true`, only on an event rebuilt after a crash or a failed write ([Limitations](LIMITATIONS.md#record-export) item 73) |
 | `previousKey` | On a rename or move, the old key |
 | `position` | The stream, month and offset of a record; `null` for a snapshot |
 | `at` | When the change happened (for a snapshot, when the entity was read), ISO 8601 in UTC |
-| `data` | The record or entity after the change, under the plugin's field names in camelCase, masked. A change record with a diff carries `hasDiff: true`, and the diff itself only when the target includes diffs. When an event would exceed 1 MiB, its diff and then its console tail are cut, marked `diffTruncated: true` and `logTailTruncated: true` |
+| `data` | The record or entity after the change, under the plugin's field names in camelCase, masked. A change record with a diff carries `hasDiff: true`, and the diff itself only when the target includes diffs. When an event would exceed 1 MiB, its diff is cut and marked `diffTruncated: true`, then, if it is still too large, its console tail is cut and marked `logTailTruncated: true`. An incident's console tail can also arrive cut and marked so because the journal line of the change was kept within 1 MiB ([Limitations](LIMITATIONS.md#record-export) item 83) |
 
 The receiver checks the signature over the raw body, refuses an old timestamp,
 stores every event of the batch, and answers `2xx` only once all of them are
@@ -1427,7 +1435,10 @@ def handle(secret: str, headers, body: bytes, store) -> int:
 - **Proxy.** A URL whose host is a loopback address is posted directly, never
   through the Jenkins proxy, so a batch for a receiver on the controller never
   leaves it. Any other host is reached through the proxy configured in Jenkins,
-  if one is set, unless it is in the proxy's **No Proxy Host** list.
+  if one is set, unless it is in the proxy's **No Proxy Host** list. Only
+  record export posts to a loopback address directly: the chat and webhook
+  channels treat it like any other host ([When a delivery
+  fails](#when-a-delivery-fails)).
 - **A receiver that writes PostgreSQL** has to replace U+0000 (`\u0000` in the
   JSON), which PostgreSQL `text` and `jsonb` cannot hold, for example with
   U+FFFD as the database kind does, and keep the event's id
@@ -1478,7 +1489,14 @@ row came from.
   creation, the user who decided (`decided_by`) on a decision, and empty when
   the change records no user, as for an expiry. `from_status` is empty for a creation.
 - **Times** are `timestamptz`. **Parameters** are the masked text the plugin
-  shows, never typed values.
+  shows, never typed values. The character U+0000, which PostgreSQL cannot
+  store, is written as U+FFFD ([Limitations](LIMITATIONS.md#record-export)
+  item 79).
+- **Cut diffs and console tails** (on a target that includes them).
+  `bc_change.diff_truncated` is `true` when a diff was cut to keep its event
+  within 1 MiB. A cut console tail has no column of its own:
+  `bc_incident.log_tail` holds what was kept, and only the event in
+  `bc_event.payload` says `"logTailTruncated": true`.
 
 The examples below use the schema `batch_control`. With several controllers in
 one database, add `instance_id` to every join and filter; `bc_source` maps it to
@@ -1574,22 +1592,39 @@ Each saved target's block starts with its status:
 |---|---|
 | **Delivering** | "Last delivered" names the last batch confirmed; "Nothing unsent" or "Sending the newest records" follows. |
 | **Sending past records** | A start point or a resend is in progress, with the month reached and, while the current states are sent, a count and a progress bar. |
-| **Not delivered** | Since when, how many batches in a row failed, the last failure (an HTTP status, an SQL state, or a fixed failure kind such as "cannot connect"), an age ("Oldest unsent record: ..."), and the months the target holds from retention. |
-| **Paused** | "Nothing is sent. The target keeps its position.", with the months it holds, if any. |
+| **Not delivered** | Since when, how many batches in a row failed, the last failure (an HTTP status, an SQL state, or a fixed failure kind such as "cannot connect"), and how long the batch now being retried has been failing ("Failing for 3 hr 12 min."), counted from its first failed attempt. |
+| **Paused** | "Nothing is sent. The target keeps its position." |
 
-The status never shows a password, a URL or a secret. It also counts the
-records the target skipped because they are longer than 1 MiB
-([Limitations](LIMITATIONS.md#record-export) item 83).
+Below that first line, each only when it applies:
 
-![The audit-main block while its database is stopped. A frame surrounds the red status: Not delivered since 2026-12-21 10:57:02 KST (3 batches in a row). Last failure: SQL state 08001. Oldest unsent record: 33 sec. Another frame surrounds the Retry now button, next to Resend…, below Test connection.](images/record-export-not-delivered.png)
+- "The target is stopped: it makes no further attempt until Retry now, a
+  configuration save or a restart of Jenkins. Update Batch Control to a version
+  that knows these tables.", for a target stopped by tables of a newer version
+  ([Troubleshooting record export](#troubleshooting-record-export)).
+- "It lost its position, so it sends again from 2026-11, the oldest retained
+  month.", when the first line does not already say so (the third warning
+  below).
+- "Holding retention for 2026-10.", the months older than the retention period
+  that retention keeps for this target.
+- "Since Jenkins started, 2 over-long records (larger than 1 MiB) were skipped
+  and not sent. The controller log names the file and position of each."
+  ([Limitations](LIMITATIONS.md#record-export) item 83).
+
+The status never shows a password, a URL or a secret. Since when, the batches
+in a row, "Failing for", "Last delivered" and the count of skipped records are
+kept in memory: they start again when Jenkins restarts
+([Limitations](LIMITATIONS.md#record-export) item 87).
+
+![The audit-main block while its database is stopped. A frame surrounds the red status: Not delivered since 2026-12-21 10:57:02 KST (3 batches in a row). Last failure: SQL state 08001. Failing for 33 sec. Another frame surrounds the Retry now button, next to Resend…, below Test connection.](images/record-export-not-delivered.png)
 
 - **Retry now** is shown while the target is not delivering. It sends the
   pending batch at once instead of waiting for the next attempt, which after a
   few failures is up to 5 minutes away. It changes nothing else and is not
   recorded. Right after a database comes back, connections can still fail for
   some seconds, and a failed retry waits for the next attempt again: choose
-  **Test connection** first, and **Retry now** once it says "Connected". Retry
-  now also resumes a target stopped by tables of a newer version
+  **Test connection** first, and **Retry now** once it says "Connected". On a
+  target stopped by tables of a newer version, Retry now makes exactly one
+  attempt, and the target stops again if the tables are still newer
   ([Troubleshooting record export](#troubleshooting-record-export)).
 - **Resend…** asks for a month among those still retained and sends that
   month onwards again, with the current state of every request, grant,
@@ -1620,25 +1655,39 @@ records the target skipped because they are longer than 1 MiB
 **Manage Jenkins** shows administrators three warnings about targets, each with
 a **Review record export** button that opens the configuration:
 
-1. **A target is behind**: three batches in a row failed, or a batch has been
+1. **A target is behind**: three batches in a row failed, a batch has been
    failing for more than an hour, counted from its first failed attempt (a
-   restart counts again). Nothing is lost. Read the last failure in the
-   target's status, fix the cause ([Troubleshooting record
+   restart counts again), or tables of a newer version stopped the target. A
+   stopped target is listed at once, and its line ends "The target is stopped:
+   it makes no further attempt until Retry now, a configuration save or a
+   restart of Jenkins." Nothing is lost. Read the last failure in the target's
+   status, fix the cause ([Troubleshooting record
    export](#troubleshooting-record-export)), then use **Test connection** and
    **Retry now**. The warning goes once the target delivers again.
 
-   ![The warning on Manage Jenkins: Batch Control: these record export targets are behind, so the external copy is missing recent records. Nothing is lost: they are sent when the target accepts them again. A frame surrounds the first line: Target audit-main: not delivered since 2026-12-21 10:57:02 KST (3 batches in a row). Last failure: SQL state 08001. Oldest unsent record: 32 sec. A second line says the same of target audit-diffs. A Review record export button and a close button (×) are on the right.](images/record-export-monitor-behind.png)
+   ![The warning on Manage Jenkins: Batch Control: these record export targets are behind, so the external copy is missing recent records. Nothing is lost: they are sent when the target accepts them again. A frame surrounds the first line: Target audit-main: not delivered since 2026-12-21 10:57:02 KST (3 batches in a row). Last failure: SQL state 08001. Failing for 32 sec. A second line says the same of target audit-diffs. A Review record export button and a close button (×) are on the right.](images/record-export-monitor-behind.png)
 
-2. **Retention is held**: a target has not received records older than the
-   retention period, so retention keeps them, and writes no `RETENTION` record
-   for them, until it has. A line under **Retention period** says the same
-   ("Retention is keeping 2026-10 for record export target m-held, which has not
-   received it yet."). Closed requests, grants and incidents the target has not
-   received are kept too. Get the target delivering again, or enable it if it
-   is paused. To accept the gap instead, remove the target; there is no "skip
-   to now".
+2. **Retention is held**: a target has not received something older than the
+   retention period, so retention keeps it, and writes no `RETENTION` record
+   for it, until the target has. What is kept: each month older than the
+   period that holds records or an incident the target has not received (and,
+   while the target is still sending current states after its start point or
+   a resend, every month that holds an incident), and each closed request,
+   grant or incident it has not received. The warning, and a line under
+   **Retention period**, name each hold in the same words:
 
-   ![The warning on Manage Jenkins: Batch Control: retention is keeping records that a record export target has not received, so disk use grows until it does. A frame surrounds the line: 2026-10: held for target m-held. Below: To accept the gap, remove the target. It can be added again later with its own start point. A Review record export button and a close button (×) are on the right.](images/record-export-monitor-held.png)
+   - "Retention is keeping 2026-10 for record export target m-held, which has
+     not received it yet."
+   - "At its last run, retention kept 3 closed requests, grants or incidents
+     for record export target m-held, which has not received them yet."
+
+   The second line counts what the last retention run kept; retention runs
+   once a day, and a target that has caught up since is left out
+   ([Limitations](LIMITATIONS.md#record-export) item 86). Get the target
+   delivering again, or enable it if it is paused. To accept the gap instead,
+   remove the target; there is no "skip to now".
+
+   ![The warning on Manage Jenkins: Batch Control: retention is keeping records that a record export target has not received, so disk use grows until it does. A frame surrounds the line: Retention is keeping 2026-10 for record export target m-held, which has not received it yet. Below: To accept the gap, remove the target. It can be added again later with its own start point. A Review record export button and a close button (×) are on the right.](images/record-export-monitor-held.png)
 
 3. **A target lost its position**: the file on the controller that records how
    far the target has got is missing or unreadable, or no longer matches the
@@ -1657,7 +1706,8 @@ Keep the files under `$JENKINS_HOME/batch-control/export/` as they are: they
 hold the targets' positions and the journal of entity changes. Sending resumes
 by itself after a restart. Each failed batch is logged at `WARNING` (logger
 `io.jenkins.plugins.batchcontrol.ops.export`) with the target and the failure,
-never a password, URL or secret; the PostgreSQL driver logs under
+never a password, URL or secret, and so is each skipped record, with its
+stream, month and byte offset. The PostgreSQL driver logs under
 `org.postgresql`.
 
 ### Record export in Configuration as Code
@@ -1737,12 +1787,12 @@ SQL state (PostgreSQL's five-character error code), or a fixed failure kind.
 | What you see | Cause | Fix |
 |---|---|---|
 | SQL state `28P01` | The server refused the user name or password. | Check the credential's username and password against the role, and that the role has a password stored for `scram-sha-256`. |
-| SQL state `42501` | The role lacks a right: on the schema, on a table, or, with an empty schema, to create the tables. | **Test connection** names what is missing; grant the rights of [step 1](#1-prepare-the-database), or create the tables as the owner. Then **Retry now**. |
+| SQL state `42501` | The role lacks a right: on the schema, on a table, or, with an empty schema, to create the tables. | **Test connection** names each missing right with its table; grant the rights of [step 1](#1-prepare-the-database), or create the tables as the owner. Then **Retry now**. |
 | SQL state `08004`, "The server refused the connection: it may not offer TLS, or it asked for the password in clear text, ..." | The server has TLS off, or `pg_hba.conf` asks this role for `password`, GSSAPI or SSPI, which the plugin never answers. | Turn on `ssl` on the server, and use a `hostssl` line with `scram-sha-256` (or `md5`) for the role. |
 | SQL state `08001`, or "cannot connect" | No connection: the server is down, or the host, the port, a firewall or a name lookup is wrong. Seen while the database is stopped. | Check that the controller reaches the host and port. Once the server is back, **Test connection**, then **Retry now**. |
 | "Could not connect (TLS mode verify-full): SQL state 08006." with a `Server name validation failed` line from `org.postgresql` in the Jenkins log | The certificate does not name the host as entered. | Enter the host name the certificate names, or have the certificate reissued with this name. Do not fall back to `verify-ca` or `require` on a network you do not trust. |
 | A verify mode cannot connect, while `require` can | The certificate's issuer is not in the Java trust store of the controller. | Add the authority to that trust store and restart Jenkins ([Before you start](#before-you-start)). A file under `~/.postgresql/` is not read. |
-| "tables are version 2; this plugin knows 1" | The tables are newer than this plugin, for example because another controller writing to the same schema runs a newer Batch Control and migrated them. The target stops, and does not try again until **Retry now**, a save of the configuration or a restart. | Upgrade Batch Control on this controller. Or give this controller a schema of its own, as a new target: a changed schema keeps a target's position, so the new schema would get only what follows. |
+| "tables are version 2; this plugin knows 1", and "The target is stopped: it makes no further attempt until Retry now, a configuration save or a restart of Jenkins. Update Batch Control to a version that knows these tables." | The tables are newer than this plugin, for example because another controller writing to the same schema runs a newer Batch Control and migrated them. The target stops at once and is listed on the behind warning; its records wait on the controller ([Limitations](LIMITATIONS.md#record-export) item 88). | Upgrade Batch Control on this controller; the restart that completes the upgrade resumes the target. Or give this controller a schema of its own, as a new target: a changed schema keeps a target's position, so the new schema would get only what follows. |
 | "the schema ... does not exist" | No schema of that name in the database. | Create it ([step 1](#1-prepare-the-database)) or correct **Schema**. |
 | "the PostgreSQL API plugin is not installed" | The plugin that carries the driver was removed or never installed. The saved target stays in the list. | Install the PostgreSQL API plugin. |
 | "the PostgreSQL driver cannot refuse a clear-text password (it needs 42.7.11 or later)" | The driver found is older than 42.7.11. No connection is made. | Update the PostgreSQL API plugin. |
@@ -1750,6 +1800,7 @@ SQL state (PostgreSQL's five-character error code), or a fixed failure kind.
 | Webhook `HTTP 401` (or `403`) | The receiver refused the signature: another signing secret, a signature computed over parsed JSON instead of the raw body, or a timestamp it found too old. | Compare the secret at both ends and check the receiver against the example above; **Send test batch** shows the answer at once. |
 | Webhook `HTTP 429` | The receiver asks Jenkins to slow down. | Nothing: the batch is sent again after `Retry-After`, at most 5 minutes later. If it persists, give the receiver more capacity. |
 | Webhook `HTTP 3xx` | Redirects are not followed. | Store the final URL in the URL credential. |
+| "Since Jenkins started, 2 over-long records (larger than 1 MiB) were skipped and not sent." | A record line longer than 1 MiB, which the History screens and the CSV exports skip too. The target moves past it. | Nothing to fix in the target. The `WARNING` in the log names the stream, the month and the byte offset of each; read the line there if you need it ([Limitations](LIMITATIONS.md#record-export) item 83). |
 
 ## Limitations
 
