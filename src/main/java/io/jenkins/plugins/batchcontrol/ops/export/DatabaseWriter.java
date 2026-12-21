@@ -753,10 +753,36 @@ final class DatabaseWriter implements BatchWriter {
 
     // ------------------------------------------------------------------ Test connection
 
+    /** The history tables of design section 11: rows are only ever inserted. */
+    static final List<String> HISTORY_TABLES = List.of("bc_run", "bc_change", "bc_request_transition", "bc_incident_transition");
+
+    /** The tables whose rows are updated in place: the current tables of design section 11 and {@code bc_source}. */
+    static final List<String> UPDATED_TABLES = List.of("bc_run_request", "bc_grant_request", "bc_activation_request", "bc_grant",
+            "bc_activation_state", "bc_incident", "bc_source");
+
+    /** Every table of version {@value #KNOWN_VERSION}. */
+    static final List<String> ALL_TABLES = allTables();
+
+    private static List<String> allTables() {
+        List<String> all = new ArrayList<>();
+        all.add("bc_schema_version");
+        all.add("bc_event");
+        all.addAll(HISTORY_TABLES);
+        all.addAll(UPDATED_TABLES);
+        return List.copyOf(all);
+    }
+
+    /** What a role may do with one table. */
+    private record Rights(boolean select, boolean insert, boolean update, boolean delete, boolean truncate) {
+    }
+
     /**
      * Test connection (design section 8): connects with the given values and reports the TLS mode,
      * the table version (or "none yet") and whether the role may create the tables, or insert and
-     * update them. Writes nothing; never shows the password.
+     * update them. A role that may also delete or truncate rows of any table, or update
+     * {@code bc_event} or a history table, gets a warning naming those rights: past rows could be
+     * changed through it (design section 12, security-42 S-42-05). Writes nothing; never shows the
+     * password.
      */
     static FormValidation test(String host, int port, String database, String schema, TlsMode tls,
                                @CheckForNull String credentialsId) {
@@ -794,18 +820,42 @@ final class DatabaseWriter implements BatchWriter {
                 return FormValidation.ok("Connected (" + mode + "). Tables: none yet; this role may create them in schema "
                         + schema + ".");
             }
-            List<String> missing = new ArrayList<>();
-            if (!privilege(c, "SELECT has_table_privilege(?, 'INSERT')", schema + ".bc_event")) {
-                missing.add("INSERT on bc_event");
+            Map<String, Rights> rights = new LinkedHashMap<>();
+            for (String table : ALL_TABLES) {
+                rights.put(table, rights(c, schema + "." + table));
             }
-            if (!privilege(c, "SELECT has_table_privilege(?, 'INSERT, UPDATE')", schema + ".bc_run_request")) {
-                missing.add("INSERT and UPDATE on the current tables");
+            Map<String, List<String>> missing = new LinkedHashMap<>();
+            Map<String, List<String>> excess = new LinkedHashMap<>();
+            for (Map.Entry<String, Rights> r : rights.entrySet()) {
+                String table = r.getKey();
+                Rights has = r.getValue();
+                boolean inserted = table.equals("bc_event") || HISTORY_TABLES.contains(table) || UPDATED_TABLES.contains(table);
+                boolean updated = UPDATED_TABLES.contains(table);
+                boolean read = updated || table.equals("bc_schema_version");
+                note(missing, "SELECT", table, read && !has.select());
+                note(missing, "INSERT", table, inserted && !has.insert());
+                note(missing, "UPDATE", table, updated && !has.update());
+                note(excess, "UPDATE", table, !updated && !table.equals("bc_schema_version") && has.update());
+                note(excess, "DELETE", table, has.delete());
+                note(excess, "TRUNCATE", table, has.truncate());
             }
             String state = "Connected (" + mode + "). Tables: version " + version
                     + (version < KNOWN_VERSION ? " (this plugin migrates them to " + KNOWN_VERSION + ", which needs the right to"
                             + " create and alter them)" : "");
-            return missing.isEmpty() ? FormValidation.ok(state + "; this role may insert and update them.")
-                    : FormValidation.warning(state + "; this role lacks " + String.join(" and ", missing) + ".");
+            if (missing.isEmpty() && excess.isEmpty()) {
+                return FormValidation.ok(state + "; this role may insert and update them, and may not delete or change past"
+                        + " rows.");
+            }
+            StringBuilder text = new StringBuilder(state).append('.');
+            if (!missing.isEmpty()) {
+                text.append(" This role lacks ").append(rightsText(missing)).append(", which the plugin needs to write.");
+            }
+            if (!excess.isEmpty()) {
+                text.append(" This role may also ").append(rightsText(excess)).append(", so past rows could be changed or"
+                        + " removed through it. The writing role needs no DELETE or TRUNCATE, and no UPDATE on bc_event or"
+                        + " the history tables; ask a database administrator to revoke these rights.");
+            }
+            return FormValidation.warning(text.toString());
         } catch (SQLException e) {
             return FormValidation.error("Connected (" + mode + "), but the check failed: " + describe(e) + ".");
         } finally {
@@ -817,6 +867,38 @@ final class DatabaseWriter implements BatchWriter {
     private static String hint(SQLException e) {
         return "08004".equals(e.getSQLState()) ? " The server refused the connection: it may not offer TLS, or it asked for"
                 + " the password in clear text, which this plugin never sends (use scram-sha-256 on the server)." : "";
+    }
+
+    /** Adds {@code table} under {@code right} when {@code applies}. */
+    private static void note(Map<String, List<String>> rights, String right, String table, boolean applies) {
+        if (applies) {
+            rights.computeIfAbsent(right, k -> new ArrayList<>()).add(table);
+        }
+    }
+
+    /** {@code DELETE on bc_run, bc_grant; UPDATE on bc_event}. */
+    private static String rightsText(Map<String, List<String>> rights) {
+        List<String> parts = new ArrayList<>();
+        for (Map.Entry<String, List<String>> r : rights.entrySet()) {
+            parts.add(r.getKey() + " on " + String.join(", ", r.getValue()));
+        }
+        return String.join("; ", parts);
+    }
+
+    /** The rights of the connected role on {@code table} ({@code schema.table}, both identifiers of the plugin). */
+    private static Rights rights(Connection c, String table) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("SELECT has_table_privilege(?, 'SELECT'), has_table_privilege(?, 'INSERT'),"
+                + " has_table_privilege(?, 'UPDATE'), has_table_privilege(?, 'DELETE'), has_table_privilege(?, 'TRUNCATE')")) {
+            for (int i = 1; i <= 5; i++) {
+                ps.setString(i, table);
+            }
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    return new Rights(false, false, false, false, false);
+                }
+                return new Rights(rs.getBoolean(1), rs.getBoolean(2), rs.getBoolean(3), rs.getBoolean(4), rs.getBoolean(5));
+            }
+        }
     }
 
     private static boolean privilege(Connection c, String sql, String object) throws SQLException {

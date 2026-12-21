@@ -1,6 +1,7 @@
 package io.jenkins.plugins.batchcontrol.ops.export;
 
 import com.cloudbees.plugins.credentials.CredentialsProvider;
+import com.cloudbees.plugins.credentials.CredentialsScope;
 import com.cloudbees.plugins.credentials.common.StandardCredentials;
 import com.cloudbees.plugins.credentials.common.StandardListBoxModel;
 import com.cloudbees.plugins.credentials.common.StandardUsernamePasswordCredentials;
@@ -196,6 +197,10 @@ public class DatabaseExportTarget extends ExportTarget {
     @Symbol("database")
     public static class DescriptorImpl extends ExportTargetDescriptor {
 
+        /** The warning of {@link #doCheckCredentialsId} for a Global credential (security-42 S-42-05, as D-88 A4). */
+        static final String GLOBAL_WARNING = "This credential has scope Global, so any job can read the database password"
+                + " and write to the copy as this role. Use a credential with scope System.";
+
         @NonNull
         @Override
         public String getDisplayName() {
@@ -312,8 +317,9 @@ public class DatabaseExportTarget extends ExportTarget {
         }
 
         /**
-         * The credential: a Username with password credential of the system store. Read-only (only
-         * its type is read); OK without {@code Overall/Administer}.
+         * The credential: a Username with password credential of the system store, not of scope
+         * Global (security-42 S-42-05: any job could read it through {@code withCredentials}).
+         * Read-only (only its type and scope are read); OK without {@code Overall/Administer}.
          */
         @Restricted(NoExternalUse.class)
         @POST
@@ -329,8 +335,10 @@ public class DatabaseExportTarget extends ExportTarget {
             if (found == null) {
                 return FormValidation.warning("This credential was not found.");
             }
-            return found instanceof StandardUsernamePasswordCredentials ? FormValidation.ok()
-                    : FormValidation.warning("This credential is not a Username with password credential.");
+            if (!(found instanceof StandardUsernamePasswordCredentials)) {
+                return FormValidation.warning("This credential is not a Username with password credential.");
+            }
+            return found.getScope() == CredentialsScope.GLOBAL ? FormValidation.warning(GLOBAL_WARNING) : FormValidation.ok();
         }
 
         /**
