@@ -1160,6 +1160,19 @@ Pillow) also writes the `docs/images/record-export-*.png` images of the user gui
 a rerun first removes the targets of the earlier run, so its A says "no export directory" is false there (the
 directory stays from the first run).
 
+`r32/guide.py` (#220, e2e-24 "USER-GUIDE MySQL steps, run as written") runs the setup of `docs/USER-GUIDE.md` "MySQL
+and MariaDB targets" as an administrator copies it: it reads the section's code blocks and quoted answers at run time
+(so the guide as it is now is what runs), substitutes only the guide's placeholders (host, `root` -> an administrator
+`dba@'%'`, `203.0.113.10` -> the controller's address, `change-me`), and runs them with MySQL 8.4's `mysql` client in a
+container on the stack's network against `export-mysql` and `export-mariadb`: CREATE DATABASE, the bash block (unzip
+on the controller, the guide's `sed` with GNU and the host's sed), the script and its rerun, CREATE USER (MariaDB:
+ed25519 with INSTALL SONAME, also on a stock MariaDB 11.4 container), the 13 GRANTs and SHOW GRANTS; then in the browser
+the targets with the guide's field values, Test connection against the answer table, the owner route, one approved
+run into `bc_run`, and a handler on logger `org.mariadb.jdbc`. It needs a stack without a database `audit` (fresh, or
+after `down -v`), about 40 s: `BC_BASE=http://localhost:<port>/jenkins venv/bin/python e2e/r32/guide.py`. Rows in
+`r32/out/guide.jsonl`, shots `screenshots/run-32/R32G-*.png`; it removes its client and stock containers, the targets
+and the `r32g-` credentials, not the databases.
+
 ## e2e-31 driver (`r31/`): chat and webhook channels (D-88)
 
 Written on 2026-12-18 for D-88 (issue #207, SPEC 13 criteria "(D-88)"), from what the JenkinsRule rows T-13-24..100
