@@ -561,7 +561,8 @@ def page_status(name, user="admin"):
 
 def frame_and_write(page, name, regions, area, pad=(24, 24)):
     """A documentation image (local only, BC_R32_DOC_IMAGES=1), as r31/channels.py makes them: the sticky header and
-    button bar made static, one accent frame per region, the full-width clip around `area`, 256 colours (Pillow)."""
+    button bar made static, one accent frame per region, the full-width clip around `area` (a locator, or a list of
+    locators: the clip spans them all), 256 colours (Pillow)."""
     if not DOC_IMAGES:
         return None
     style = page.add_style_tag(content="#page-header, header.page-header, #bottom-sticker, .bottom-sticker-inner,"
@@ -580,8 +581,9 @@ def frame_and_write(page, name, regions, area, pad=(24, 24)):
             boxes.append({"x": round(b["x"] - 9), "y": round(b["y"] - 9), "w": round(b["width"] + 18),
                           "h": round(b["height"] + 18)})
     page.evaluate(js, [boxes, ACCENT])
-    a = area.bounding_box()
-    clip = {"x": 0, "y": max(0, round(a["y"] - pad[0])), "width": 1280, "height": round(a["height"] + pad[0] + pad[1])}
+    got = [b for b in (x.bounding_box() for x in (area if isinstance(area, (list, tuple)) else [area])) if b]
+    top, bottom = min(b["y"] for b in got), max(b["y"] + b["height"] for b in got)
+    clip = {"x": 0, "y": max(0, round(top - pad[0])), "width": 1280, "height": round(bottom - top + pad[0] + pad[1])}
     path = ROOT / "docs" / "images" / f"{name}.png"
     page.screenshot(path=str(path), clip=clip, full_page=True)
     page.evaluate("() => document.querySelectorAll('.r32-doc-frame').forEach(e => e.remove())")

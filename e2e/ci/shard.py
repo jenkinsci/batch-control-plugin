@@ -624,8 +624,9 @@ UNITS = [
     # for this unit's shard only (compose=, `shard.py compose`), so no other stack changes. It restarts and kills
     # Jenkins in its last two sections (K, E), so it is `last`; its own group, the eleventh, since no group's label
     # fits and each group with room already has its `last` unit. Weight: a fresh local stack through ci/run.sh
-    # (see the unit's report for the measured time), counted for the runner's slower boots.
-    Unit("r32-export", 9.0, [("r32-export", py("r32/export.py"))], last=True, group="record export",
+    # (2026-12-21, MacBook, Docker Desktop): 170 s with two restarts of Jenkins, counted as 5.0 for the runner (r31-channels
+    # was counted 160 s -> 3.0; the restarts and the image build of compose.export.yml take longer there).
+    Unit("r32-export", 5.0, [("r32-export", py("r32/export.py"))], last=True, group="record export",
          compose=["compose.export.yml"],
          doc="e2e-32 D-89: an administrator adds a PostgreSQL target in the browser (Test connection: TLS verify-full, "
              "no tables yet; Save creates the 13 tables at version 1; CONFIG_CHANGE names it and its start point, no "

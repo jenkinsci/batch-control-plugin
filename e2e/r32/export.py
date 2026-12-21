@@ -21,11 +21,13 @@ A  arrangement: roles bc_owner (owns every schema), bc_writer (exactly the privi
    after Retention period), Add target lists exactly Database (PostgreSQL) and Webhook, the new block, Test connection
    says TLS mode verify-full and "Tables: none yet" and writes nothing, Save: the 13 tables with bc_schema_version 1,
    the CONFIG_CHANGE names the target and its start point, no password or JDBC URL in the record, the page or the
-   log; every record in bc_main exactly once; the connections used TLS.
+   log, and no host, database or credential id in the record (design 8: field names only); every record in bc_main
+   exactly once; the connections used TLS.
 B  requester asks, approver-1 approves in the browser, the build runs: bc_run_request (decided_by, status EXECUTED),
    bc_request_transition (PENDING by requester, PENDING->APPROVED by approver-1, ...->EXECUTED), bc_run joined by
    run_request_id, "who approved run X" in SQL; a rejection; a window requested, approved and revoked (bc_grant). An
-   open request and an active window stay for F.
+   open request and an active window stay for F. A job deleted and created again: both runs "#1" in bc_event and
+   bc_run.
 C  an administrator's CONFIGURE of r32-cfg with a password parameter: bc_main has has_diff true, diff NULL, no logTail;
    the second target audit-diffs (includeDiffs) has the masked diff and the incidents' log tails; the database dump
    holds no password parameter value, no encrypted secret, no database password.
@@ -55,7 +57,7 @@ M  m-held paused in the browser, new records in M-2 that it has not received, re
    names M-2 and says the tables stay) releases the hold at the next run; the database keeps its rows.
 K  (restart) Jenkins stopped, export/targets/k-lost.xml deleted, its role unable to log in, a JCasC file adding casc-db
    (From M) in the boot-time JCasC directory; started: the position-lost monitor names k-lost and the oldest retained
-   month, no CONFIG_CHANGE for it; casc-db delivers without any UI save and every other target kept its start point;
+   month, k-lost holds every stored month, no CONFIG_CHANGE for it; casc-db delivers without any UI save and every other target kept its start point;
    the role may log in again: k-lost catches up without a duplicate.
 E  (SIGKILL) a burst of run requests while the targets deliver, docker kill -s KILL, docker start: every target
    caught up, every record exactly once, every entity in its current state, every request Jenkins accepted is in the
@@ -295,7 +297,7 @@ def sec_A():
     lib.shoot(s, ".jenkins-dropdown", "R32-A-add-menu")
     if lib.DOC_IMAGES:
         menu = p.locator(".jenkins-dropdown:visible").first
-        lib.frame_and_write(p, "record-export-add-menu", [menu], entry.first, pad=(16, 140))
+        lib.frame_and_write(p, "record-export-add-menu", [menu], [menu, entry.first], pad=(16, 24))
     check("A", "[design 8] 'Add target' offers exactly the two kinds: Database (PostgreSQL) and Webhook",
           items == ["Database (PostgreSQL)", "Webhook"] and blocks0 == 0, items=items, blocks_before=blocks0)
     p.keyboard.press("Escape")
@@ -867,6 +869,10 @@ def sec_H():
     p.wait_for_timeout(1500)
     body = s.text()
     lib.shoot(s, "#main-panel", "R32-H-disable-refused")
+    note("H", "UX: the page shown after the refusal (does it keep the block the administrator typed?)",
+         typed_block_shown=p.locator("input[name='_.name'][value='h-plain']").count(),
+         blocks_shown=lib.chunks(p).count(), stored_targets=len(lib.targets()),
+         banner=re.findall(r"Nothing was saved[^\n]*", body)[:1])
     after = lib.targets()
     cur = lib.cursor_xml("h-plain")
     recs = cfg_changes_since(since, "h-plain")
@@ -1371,8 +1377,7 @@ def sec_K():
     mtext = mon.first.inner_text() if mon.count() else ""
     lib.shoot(s, mon.first if mon.count() else "#main-panel", "R32-K-monitor-lost")
     if lib.DOC_IMAGES and mon.count():
-        lib.frame_and_write(s.page, "record-export-monitor-lost", [mon.first.get_by_text("k-lost").first], mon.first,
-                            pad=(16, 16))
+        lib.frame_and_write(s.page, "record-export-monitor-lost", [mon.first], mon.first, pad=(16, 16))
     s.go(lib.CONFIG)
     kind, text = lib.status_box(s.page, "k-lost")
     s.done()
