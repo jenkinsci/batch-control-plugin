@@ -179,6 +179,15 @@ public class HistorySection implements ModelObject, StaplerProxy {
         if (HttpVerbs.refuseNonGet(req, rsp)) {
             return;
         }
+        // #167: the screen lists nothing for dates it refuses, so the export of the same query
+        // is refused with the screen's message instead of exporting the fallback period.
+        FilterParser.Filter f = getFilter();
+        if (!f.isValid()) {
+            String message = f.getFromError() == null ? f.getToError()
+                    : f.getToError() == null ? f.getFromError() : f.getFromError() + " " + f.getToError();
+            rsp.sendError(HttpServletResponse.SC_BAD_REQUEST, message);
+            return;
+        }
         // S-05: an export has no span cap (it must be complete), so bound how many run at once
         // instance-wide; a further one is refused rather than queued.
         if (!CSV_EXPORTS.tryAcquire()) {
