@@ -20,7 +20,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.logging.Level;
 import java.util.logging.Logger;
-import java.util.regex.Pattern;
 import org.kohsuke.accmod.Restricted;
 import org.kohsuke.accmod.restrictions.NoExternalUse;
 
@@ -45,16 +44,9 @@ public final class ExportScreens {
     /** The status line of a block that is not saved yet. */
     static final String NEW_TEXT = "New target. Nothing is sent until you save.";
 
-    /** A target a newer table version stopped (design section 7, SG-D89-06). */
+    /** A stopped target ({@link ExportStatus#isStopped}; design section 7, SG-D89-06). */
     static final String STOPPED_TEXT = "The target is stopped: it makes no further attempt until Retry now, a configuration save"
             + " or a restart of Jenkins.";
-
-    /**
-     * A newer table version's last failure ({@code DatabaseWriter#newerVersion}: "tables are version
-     * 2; this plugin knows 1"). Such a failure stops the target (design section 7, SG-D89-06), and
-     * {@link ExportStatus} carries no flag for it, so the screens recognise the fixed text.
-     */
-    private static final Pattern NEWER_TABLES = Pattern.compile("tables are version \\d+; this plugin knows \\d+");
 
     private final Map<YearMonth, List<String>> heldBeyondRetention;
     private final Map<String, Integer> heldEntities;
@@ -422,7 +414,7 @@ public final class ExportScreens {
         /**
          * "(5 batches in a row). Last failure: HTTP 503. Failing for 3 hr 12 min." The length is how
          * long the batch now being retried has been failing, from its first failed attempt (design
-         * sections 7 and 8, SG-D89-10; {@link ExportStatus#getOldestUnsentAge}). It is kept in
+         * sections 7 and 8, SG-D89-10; {@link ExportStatus#getFailingFor}). It is kept in
          * memory, so a restart of Jenkins counts again: it is not the age of a record.
          */
         private static String failureDetail(ExportStatus s) {
@@ -433,7 +425,7 @@ public final class ExportScreens {
             if (failure != null) {
                 text.append(" Last failure: ").append(failure).append('.');
             }
-            Duration failing = s.getOldestUnsentAge();
+            Duration failing = s.getFailingFor();
             if (failing != null && !Dates.span(failing.toMillis()).isEmpty()) {
                 text.append(" Failing for ").append(Dates.span(failing.toMillis())).append('.');
             }
@@ -443,8 +435,8 @@ public final class ExportScreens {
         /**
          * The Manage Jenkins line of a target that is behind (after "Target <name>: "), for example
          * "not delivered since ... (5 batches in a row). Last failure: HTTP 503. Failing for 3 hr
-         * 12 min." A target a newer table version stopped also says that it is stopped: it is
-         * listed at once, before three batches fail in a row.
+         * 12 min." A stopped target ({@link ExportStatus#isStopped}, today a newer table version)
+         * also says that it is stopped: it is listed at once, before three batches fail in a row.
          */
         public String getBehindText() {
             StringBuilder text = new StringBuilder("not delivered");
@@ -456,31 +448,25 @@ public final class ExportScreens {
                 text.append(" since ").append(Dates.format(s.getFailingSince()));
             }
             text.append(' ').append(failureDetail(s));
-            if (isStopped(s)) {
+            if (s.isStopped()) {
                 text.append(' ').append(STOPPED_TEXT);
             }
             return text.toString();
         }
 
         /**
-         * Whether a newer table version stopped the target: it is not delivered and its last
-         * failure names both versions (design section 7, SG-D89-06).
-         */
-        private static boolean isStopped(@CheckForNull ExportStatus s) {
-            if (s == null || s.getKind() != ExportStatus.Kind.NOT_DELIVERED) {
-                return false;
-            }
-            String failure = s.getLastFailure();
-            return failure != null && NEWER_TABLES.matcher(failure).matches();
-        }
-
-        /**
-         * The status line's sentence for a target a newer table version stopped (design section 7,
-         * SG-D89-06; the last failure before it names both versions), or {@code null}.
+         * The status line's sentence for a stopped target ({@link ExportStatus#isStopped}; design
+         * section 7, SG-D89-06), or {@code null}. A newer table version (the last failure before it
+         * names both versions) also says how to resolve it.
          */
         @CheckForNull
         public String getStoppedText() {
-            return isStopped(saved()) ? STOPPED_TEXT + " Update Batch Control to a version that knows these tables." : null;
+            ExportStatus s = saved();
+            if (s == null || !s.isStopped()) {
+                return null;
+            }
+            return s.getStopReason() == ExportStatus.StopReason.NEWER_TABLES
+                    ? STOPPED_TEXT + " Update Batch Control to a version that knows these tables." : STOPPED_TEXT;
         }
 
         /**
