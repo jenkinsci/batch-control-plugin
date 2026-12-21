@@ -1417,10 +1417,13 @@ MariaDB**.
 Take the script out of the plugin, then run **only the two lines for your
 server**: the `sed` line fills in its collation, and the client line runs the
 result. The MySQL client is `mysql`; the MariaDB 11 client is `mariadb` (the
-`mariadb:11.4` image, for example, has no `mysql` command). Both client lines
-check the server's certificate and host name before the password is sent;
-without these options the clients fall back to an unchecked connection (the
-MySQL client's default is `--ssl-mode=PREFERRED`). `audit-db-ca.crt` stands for
+`mariadb:11.4` image, for example, has no `mysql` command). With `--ssl-ca`, both
+client lines check the server's certificate and host name before the password
+is sent. Without these options, the MySQL client connects with
+`--ssl-mode=PREFERRED` and does not check the server at all; the MariaDB 11.4
+client checks the server by default, but without `--ssl-ca` only through a
+fingerprint derived from the password, which works only for
+`mysql_native_password` and `ed25519` accounts. `audit-db-ca.crt` stands for
 the file of the authority that issued the server's certificate.
 
 ```bash
