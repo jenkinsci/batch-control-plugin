@@ -20,6 +20,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.logging.Level;
 import java.util.logging.Logger;
+import java.util.regex.Pattern;
 import org.kohsuke.accmod.Restricted;
 import org.kohsuke.accmod.restrictions.NoExternalUse;
 
@@ -44,15 +45,42 @@ public final class ExportScreens {
     /** The status line of a block that is not saved yet. */
     static final String NEW_TEXT = "New target. Nothing is sent until you save.";
 
-    private final Map<YearMonth, List<String>> heldBeyondRetention;
+    /** A target a newer table version stopped (design section 7, SG-D89-06). */
+    static final String STOPPED_TEXT = "The target is stopped: it makes no further attempt until Retry now, a configuration save"
+            + " or a restart of Jenkins.";
 
-    private ExportScreens(Map<YearMonth, List<String>> heldBeyondRetention) {
+    /**
+     * A newer table version's last failure ({@code DatabaseWriter#newerVersion}: "tables are version
+     * 2; this plugin knows 1"). Such a failure stops the target (design section 7, SG-D89-06), and
+     * {@link ExportStatus} carries no flag for it, so the screens recognise the fixed text.
+     */
+    private static final Pattern NEWER_TABLES = Pattern.compile("tables are version \\d+; this plugin knows \\d+");
+
+    private final Map<YearMonth, List<String>> heldBeyondRetention;
+    private final Map<String, Integer> heldEntities;
+
+    private ExportScreens(Map<YearMonth, List<String>> heldBeyondRetention, Map<String, Integer> heldEntities) {
         this.heldBeyondRetention = heldBeyondRetention;
+        this.heldEntities = heldEntities;
     }
 
-    /** The screens' view of the current state: the months retention keeps for some target, read once. */
+    /**
+     * The screens' view of the current state: the months retention keeps for some target and the
+     * closed entities it kept for one at its last run, read once.
+     */
     public static ExportScreens current() {
-        return new ExportScreens(heldBeyondRetention());
+        ExportRetentionHeldMonitor monitor = heldMonitor();
+        return new ExportScreens(heldBeyondRetention(monitor), heldEntities(monitor));
+    }
+
+    @CheckForNull
+    private static ExportRetentionHeldMonitor heldMonitor() {
+        try {
+            return ExtensionList.lookupSingleton(ExportRetentionHeldMonitor.class);
+        } catch (RuntimeException e) {
+            LOGGER.log(Level.FINE, "Could not find the retention-held warning of record export", e);
+            return null;
+        }
     }
 
     /**
@@ -60,12 +88,31 @@ public final class ExportScreens {
      * holding each (the retention-held warning's own list, so the configuration page and Manage
      * Jenkins never disagree). Empty when it cannot be read.
      */
-    private static Map<YearMonth, List<String>> heldBeyondRetention() {
+    private static Map<YearMonth, List<String>> heldBeyondRetention(@CheckForNull ExportRetentionHeldMonitor monitor) {
+        if (monitor == null) {
+            return Collections.emptyMap();
+        }
         try {
-            ExportRetentionHeldMonitor monitor = ExtensionList.lookupSingleton(ExportRetentionHeldMonitor.class);
             return monitor.getHeld();
         } catch (RuntimeException e) {
             LOGGER.log(Level.FINE, "Could not read the months held for record export targets", e);
+            return Collections.emptyMap();
+        }
+    }
+
+    /**
+     * Target name to the closed entities, incidents included, that the last retention run kept for
+     * it (the retention-held warning's own list, design section 10, SG-D89-11). Empty when it cannot
+     * be read.
+     */
+    private static Map<String, Integer> heldEntities(@CheckForNull ExportRetentionHeldMonitor monitor) {
+        if (monitor == null) {
+            return Collections.emptyMap();
+        }
+        try {
+            return monitor.getHeldEntities();
+        } catch (RuntimeException e) {
+            LOGGER.log(Level.FINE, "Could not read the entities held for record export targets", e);
             return Collections.emptyMap();
         }
     }
@@ -110,6 +157,26 @@ public final class ExportScreens {
             out.add(new HeldMonth(e.getKey(), e.getValue()));
         }
         return out;
+    }
+
+    /**
+     * The targets the last retention run kept closed entities for, in name order, each with the
+     * number kept: the line under "Retention period" and the retention-held warning name a target
+     * this way also while it holds no month (design section 10, SG-D89-11).
+     */
+    public List<HeldEntities> getHeldEntities() {
+        List<HeldEntities> out = new ArrayList<>();
+        for (Map.Entry<String, Integer> e : heldEntities.entrySet()) {
+            if (e.getValue() != null && e.getValue() > 0) {
+                out.add(new HeldEntities(e.getKey(), e.getValue()));
+            }
+        }
+        return out;
+    }
+
+    /** Whether retention keeps anything for a target: a month or a closed entity. */
+    public boolean isRetentionHeld() {
+        return !heldBeyondRetention.isEmpty() || !getHeldEntities().isEmpty();
     }
 
     /** The months a resend or a new target may start from, newest first ({@code YYYY-MM}). */
@@ -166,6 +233,37 @@ public final class ExportScreens {
         /** The names of the targets holding the month. */
         public List<String> getNames() {
             return names;
+        }
+    }
+
+    /** The closed entities the last retention run kept for one target. */
+    public static final class HeldEntities {
+        private final String name;
+        private final int count;
+
+        HeldEntities(String name, int count) {
+            this.name = name;
+            this.count = count;
+        }
+
+        /** The target's name. */
+        public String getName() {
+            return name;
+        }
+
+        public int getCount() {
+            return count;
+        }
+
+        /** "1 closed request, grant or incident", "3 closed requests, grants or incidents". */
+        public String getWhat() {
+            return count == 1 ? "1 closed request, grant or incident"
+                    : number(count) + " closed requests, grants or incidents";
+        }
+
+        /** "it" or "them", for the sentence's end. */
+        public String getPronoun() {
+            return count == 1 ? "it" : "them";
         }
     }
 
@@ -321,7 +419,12 @@ public final class ExportScreens {
             return text.toString();
         }
 
-        /** "(5 batches in a row). Last failure: HTTP 503. Oldest unsent record: 3 hr 12 min." */
+        /**
+         * "(5 batches in a row). Last failure: HTTP 503. Failing for 3 hr 12 min." The length is how
+         * long the batch now being retried has been failing, from its first failed attempt (design
+         * sections 7 and 8, SG-D89-10; {@link ExportStatus#getOldestUnsentAge}). It is kept in
+         * memory, so a restart of Jenkins counts again: it is not the age of a record.
+         */
         private static String failureDetail(ExportStatus s) {
             StringBuilder text = new StringBuilder();
             int failures = s.getFailuresInARow();
@@ -330,17 +433,18 @@ public final class ExportScreens {
             if (failure != null) {
                 text.append(" Last failure: ").append(failure).append('.');
             }
-            Duration age = s.getOldestUnsentAge();
-            if (age != null && !Dates.span(age.toMillis()).isEmpty()) {
-                text.append(" Oldest unsent record: ").append(Dates.span(age.toMillis())).append('.');
+            Duration failing = s.getOldestUnsentAge();
+            if (failing != null && !Dates.span(failing.toMillis()).isEmpty()) {
+                text.append(" Failing for ").append(Dates.span(failing.toMillis())).append('.');
             }
             return text.toString();
         }
 
         /**
          * The Manage Jenkins line of a target that is behind (after "Target <name>: "), for example
-         * "not delivered since ... (5 batches in a row). Last failure: HTTP 503. Oldest unsent record:
-         * 3 hr 12 min."
+         * "not delivered since ... (5 batches in a row). Last failure: HTTP 503. Failing for 3 hr
+         * 12 min." A target a newer table version stopped also says that it is stopped: it is
+         * listed at once, before three batches fail in a row.
          */
         public String getBehindText() {
             StringBuilder text = new StringBuilder("not delivered");
@@ -351,7 +455,50 @@ public final class ExportScreens {
             if (s.getFailingSince() != null) {
                 text.append(" since ").append(Dates.format(s.getFailingSince()));
             }
-            return text.append(' ').append(failureDetail(s)).toString();
+            text.append(' ').append(failureDetail(s));
+            if (isStopped(s)) {
+                text.append(' ').append(STOPPED_TEXT);
+            }
+            return text.toString();
+        }
+
+        /**
+         * Whether a newer table version stopped the target: it is not delivered and its last
+         * failure names both versions (design section 7, SG-D89-06).
+         */
+        private static boolean isStopped(@CheckForNull ExportStatus s) {
+            if (s == null || s.getKind() != ExportStatus.Kind.NOT_DELIVERED) {
+                return false;
+            }
+            String failure = s.getLastFailure();
+            return failure != null && NEWER_TABLES.matcher(failure).matches();
+        }
+
+        /**
+         * The status line's sentence for a target a newer table version stopped (design section 7,
+         * SG-D89-06; the last failure before it names both versions), or {@code null}.
+         */
+        @CheckForNull
+        public String getStoppedText() {
+            return isStopped(saved()) ? STOPPED_TEXT + " Update Batch Control to a version that knows these tables." : null;
+        }
+
+        /**
+         * The status line's sentence about the lines above 1 MiB the target moved past since
+         * Jenkins started (design section 6 "Size", SG-D89-09; SPEC 4: every reader skips such a
+         * line, and the log names the stream, the month and the offset of each), or {@code null}.
+         */
+        @CheckForNull
+        public String getSkippedText() {
+            ExportStatus s = saved();
+            long n = s == null ? 0 : s.getSkippedLines();
+            if (n <= 0) {
+                return null;
+            }
+            String what = n == 1 ? "1 over-long record (larger than 1 MiB) was"
+                    : number(n) + " over-long records (larger than 1 MiB) were";
+            return "Since Jenkins started, " + what + " skipped and not sent. The controller log names the file and"
+                    + " position of each.";
         }
 
         /** The snapshot pass's progress, for a progress bar: events sent ... */
@@ -530,7 +677,7 @@ public final class ExportScreens {
         };
     }
 
-    private static String number(int n) {
+    private static String number(long n) {
         return String.format(Locale.ENGLISH, "%,d", n);
     }
 }
