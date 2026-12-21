@@ -1,8 +1,11 @@
 package io.jenkins.plugins.batchcontrol;
 
 import io.jenkins.plugins.batchcontrol.ops.export.ExportStatus;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import org.htmlunit.WebResponse;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -31,6 +34,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -41,7 +45,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * connection checks them with {@code EXPLAIN} probes, which honour roles and write nothing, and warns
  * about the rights the role should not have"; contract section 12 "Test connection texts: like
  * PostgreSQL (missing rights named with table, excess-rights warning)"). Matrix rows T-14-116 and
- * T-14-117 (note 416), the MySQL twins of T-14-70, T-14-94 and T-14-95.
+ * T-14-117 (note 416), the MySQL twins of T-14-70, T-14-94 and T-14-95, and T-14-129 (note 418, the
+ * security-43 S-43-01 regression: a crafted database pattern in the account's grants).
  *
  * <p>Each row creates a database whose 13 tables the fixture's administrator made from the shipped
  * script (as the USER-GUIDE recommends), and users of the row's own with chosen rights. The current
@@ -250,6 +255,83 @@ public class ExportMysqlPrivilegesTest {
         awaitKind("role-inactive", ExportStatus.Kind.NOT_DELIVERED);
         assertEquals(0, mdb.count(guardDb, "SELECT count(*) FROM bc_run WHERE run_id = ?", runId), "guard: nothing is written without an active role");
         assertNotNull(status("role-inactive").getLastFailure(), "guard: the status names a failure: " + describe(status("role-inactive")));
+    }
+
+    // ================================================================== a crafted grant pattern (security-43 S-43-01)
+
+    /** How long Test connection may take to answer in T-14-129 (generous for CI; a normal answer takes well under 1 s). */
+    private static final Duration ANSWER_BOUND = Duration.ofSeconds(10);
+
+    /**
+     * T-14-129 (security-43 S-43-01; design 12 "Test connection" is a read-only check; HOSTING-CHECKLIST B,
+     * input from another system is validated before use): the account also holds a grant on the database
+     * pattern {@code `%%%%%%%%%%%%%%%%x`.*} (16 {@code %}, a valid MySQL pattern), which matches no name
+     * without an {@code x}; the real database has a name of 57 or more characters without one.
+     * <ol>
+     *   <li>The tables are missing; the account has {@code SELECT, INSERT} on the database. Without the
+     *   crafted grant, Test connection is not {@code ok} and mentions "create" (as T-14-113). With it,
+     *   Test connection answers within {@link #ANSWER_BOUND} with the same kind and the same text.</li>
+     *   <li>The fixture's administrator runs the shipped script and grants UPDATE on the current tables
+     *   (design 11's rights, granted on the database). With the crafted grant, Test connection answers
+     *   within the bound; after the crafted grant is revoked it is {@code ok} (guard), and the two
+     *   answers have the same kind and the same text.</li>
+     * </ol>
+     * Premises: {@code SHOW GRANTS} lists the crafted pattern while it is granted and not after the
+     * revoke. The crafted grant names the rights Test connection asks about (SELECT, INSERT, UPDATE,
+     * DELETE, CREATE, DROP), so the pattern is looked at whichever right is checked.
+     */
+    @Test
+    public void t_14_129_aCraftedGrantPatternDoesNotHoldTestConnection() throws Exception {
+        String db = mdb.newDatabase("a".repeat(52));
+        assertTrue(db.length() >= 57 && !db.contains("x"), "premise: a long database name the crafted pattern does not match: " + db);
+        String pattern = "%".repeat(16) + "x";
+        String writer = "bc_pattern_writer";
+        String pw = ExportMysqlFixtures.password("pattern");
+        mdb.createUser(writer, pw);
+        ExportDatabaseFixtures.databaseCredential("pattern", writer, pw);
+        mdb.exec("mysql", "GRANT SELECT, INSERT ON `" + db + "`.* TO " + account(writer));
+        String crafted = "GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP ON `" + pattern + "`.* TO " + account(writer);
+
+        WebResponse missingPlain = test(db, "pattern");
+        assertNotEquals("ok", validationKind(missingPlain), "guard: the account may not create the tables: " + text(missingPlain));
+        assertTrue(text(missingPlain).toLowerCase(Locale.ROOT).contains("create"), "guard: the answer names the missing right: " + text(missingPlain));
+        mdb.exec("mysql", crafted);
+        assertTrue(grantsOf(writer).stream().anyMatch(g -> g.contains("`" + pattern + "`")), "premise: SHOW GRANTS lists the crafted pattern: " + grantsOf(writer));
+        WebResponse missingCrafted = answeredInTime(db, "pattern", "tables missing");
+        assertEquals(validationKind(missingPlain), validationKind(missingCrafted), "the crafted grant does not change the answer: " + text(missingCrafted));
+        assertEquals(text(missingPlain), text(missingCrafted), "the crafted grant does not change the answer");
+
+        mdb.runScript(db, ExportMysqlFixtures.ddl(MARIADB_COLLATION));
+        List<String> update = new ArrayList<>();
+        for (String table : currentTables()) {
+            update.add("GRANT UPDATE ON `" + db + "`.`" + table + "` TO " + account(writer));
+        }
+        mdb.exec("mysql", update.toArray(new String[0]));
+        WebResponse tablesCrafted = answeredInTime(db, "pattern", "tables exist");
+        mdb.exec("mysql", crafted.replace("GRANT ", "REVOKE ").replace(" TO ", " FROM "));
+        assertFalse(grantsOf(writer).stream().anyMatch(g -> g.contains(pattern)), "premise: the crafted grant is revoked: " + grantsOf(writer));
+        WebResponse tablesPlain = test(db, "pattern");
+        assertEquals("ok", validationKind(tablesPlain), "guard: design 11's rights on the database are ok: " + text(tablesPlain));
+        assertEquals(validationKind(tablesPlain), validationKind(tablesCrafted), "the crafted grant does not change the answer: " + text(tablesCrafted));
+        assertEquals(text(tablesPlain), text(tablesCrafted), "the crafted grant does not change the answer");
+    }
+
+    /** Test connection, which must answer within {@link #ANSWER_BOUND}; the time taken goes to stderr. */
+    private WebResponse answeredInTime(String db, String credentialsId, String phase) {
+        long start = System.nanoTime();
+        WebResponse r = assertTimeoutPreemptively(ANSWER_BOUND, () -> test(db, credentialsId),
+                "Test connection with a crafted grant pattern answers within " + ANSWER_BOUND.toSeconds() + " s (" + phase + ")");
+        System.err.println("[T-14-129] " + phase + ": Test connection answered in " + (System.nanoTime() - start) / 1_000_000 + " ms");
+        return r;
+    }
+
+    /** The lines of {@code SHOW GRANTS} for {@code user}@%, read as the fixture's administrator. */
+    private static List<String> grantsOf(String user) throws Exception {
+        List<String> out = new ArrayList<>();
+        for (Map<String, String> row : mdb.query("mysql", "SHOW GRANTS FOR " + account(user))) {
+            out.addAll(row.values());
+        }
+        return out;
     }
 
     private static long count(String db, String sql, Object... args) {
