@@ -294,10 +294,77 @@ platform does not parse, and escapes where it must.
 
 | Channel | Payload | Where user text goes | What stops injection |
 |---|---|---|---|
-| Slack | Block Kit (`header`, `section` with `fields`, a context line) plus a top-level `text` fallback for notifications | `plain_text` objects only | `plain_text` is never parsed for mentions or links; the fallback `text` escapes `&`, `<`, `>`; `link_names` and `parse` are never sent; the link is a `mrkdwn` `<url\|Open request>` built from the configured Jenkins URL and a fixed label |
+| Slack | One attachment with a status colour that holds Block Kit blocks (layout below), an optional top-level `blocks` with the group mention, and a top-level `text` fallback for notifications | `plain_text` objects and the `text` elements of `rich_text` blocks | Neither is parsed for mentions or links (a `rich_text` mention or link is its own element type, which the plugin never sends); the fallback `text` escapes `&`, `<`, `>`; `link_names` and `parse` are never sent; the link is a button whose `url` is built from the configured Jenkins URL, with a fixed label |
 | Microsoft Teams | Adaptive Card 1.4 in a `message` attachment (`contentUrl` sent as `null`, which Microsoft's webhook schema lists as required), for the Workflows template "Send webhook alerts to a channel" (formerly "Post to a channel when a webhook request is received") | `RichTextBlock` → `TextRun` | `TextRun` is not parsed as Markdown; no mention entities are sent, and every `<` in user text is followed by U+2060 WORD JOINER, because Workflows turns a plain `<at>…</at>` into a mention; the link is `Action.OpenUrl` |
 | Google Chat | `cardsV2` with a header and `decoratedText` widgets | widget `text` | Card text accepts an HTML subset, so `&`, `<`, `>`, `"` are HTML-escaped; header title, subtitle and labels are fixed plugin strings (their formatting is undocumented); no top-level `text` (where `<users/all>` would ping); `fallbackText`, which Google uses for mobile notifications, is `Batch Control: <channel title>`, plugin strings only; line breaks in card text are sent as `<br>`, after escaping; the link is an `openLink` button |
 | Generic webhook | Fixed JSON document, schema version `1` | JSON string values | The receiver gets data, not markup; JSON encoding by the library, never by string concatenation |
+
+### Slack message layout (owner decision, 2026-12-21)
+
+The first Slack layout (a header, a two-column `fields` section, the reason as a
+plain section and a small `Open request` link) was hard to scan in a real
+channel: every line had the same weight, the job sat in the second column, the
+36-character request id wrapped, nothing told a pending request from a decided
+one, and the test message's link (to the Batch Control page) had the same
+label as a real request's. The owner compared three drafts on the demo's real
+messages and chose the status-colour card. Teams, Google Chat and the generic
+webhook are unchanged.
+
+```json
+{
+  "text": "<fallback>",
+  "blocks": [ { "type": "section", "text": { "type": "mrkdwn", "text": "<!subteam^S…>" } } ],
+  "attachments": [ { "color": "<status colour>", "blocks": [ "…in the order below…" ] } ],
+  "unfurl_links": false,
+  "unfurl_media": false
+}
+```
+
+- **Top-level `blocks`** is sent only when a user group is configured, and holds
+  only the mention, outside the attachment so that the mention notifies.
+- **`text`** (the notification line): `<channel title>: <job or scope>`, then
+  ` (by <decider or canceller>)` when there is one, otherwise
+  ` (requested by <requester>)`; escaped as before. The test message's is
+  `Test message from Batch Control`.
+- **Status colour and symbol** (a Unicode character in plugin text; `emoji`
+  stays `false`, which only stops `:shortcode:` conversion):
+
+  | Event | Colour | Symbol | Button | Button style |
+  |---|---|---|---|---|
+  | `REQUEST_CREATED`, `APPROVERS_CHANGED`, `EXPIRING` | `#ECB22E` | ⏳ U+23F3 | `Review request` | `primary` |
+  | `APPROVED` | `#2EB67D` | ✅ U+2705 | `View request` | none |
+  | `REJECTED` | `#E01E5A` | ⛔ U+26D4 | `View request` | none |
+  | `GRANT_EXPIRING` | `#ECB22E` | ⏳ U+23F3 | `View request` | none |
+  | `CANCELLED` | `#868686` | ⚪ U+26AA | `View request` | none |
+  | `EXPIRED` | `#868686` | ⌛ U+231B | `View request` | none |
+  | `INVALIDATED` | `#868686` | ⚠ U+26A0 | `View request` | none |
+  | test message | `#868686` | 🧪 U+1F9EA | `Open Batch Control` | none |
+
+- **Attachment blocks, in order:**
+  1. `header`, `plain_text`: `<symbol> <channel title>: <job or scope>` (the
+     test message: `🧪 Test message from Batch Control`), capped at 150.
+  2. `rich_text` with one `rich_text_section`, the people line. With a decider
+     or canceller: `<actor label> ` (bold), `<actor>`, `  ·  `,
+     `Requested by ` (bold), `<requester>`. Otherwise: `Requested by ` (bold),
+     `<requester>`, `  ·  `, `Approvers ` (bold), `<approvers, comma-separated>`.
+     A part whose value is missing is left out with its separator. Each label
+     and each value is its own `text` element; the actor labels are the ones
+     the other formats use (`Approved by`, `Rejected by`, `Cancelled by`, `By`).
+  3. `context` with the D-38a notices as `plain_text` elements, when there are any.
+  4. With `includeReason` and a reason: `rich_text` with one
+     `rich_text_quote`: `Reason: ` (bold), `<reason>`.
+  5. With `includeReason` and detail lines: a `section` with the lines as
+     `plain_text`, as before.
+  6. When a Jenkins URL is configured: `actions` with one `button`
+     (`text` `plain_text`, `url` the request page, `action_id`
+     `batch-control-open`, `style` per the table).
+  7. `context`, `plain_text`: `<request kind> <first 8 characters of the id>`
+     (`Run request 47d93170`; the test message: `Run request TEST`). The full
+     id stays in the button's link.
+
+User text in `rich_text` gets the same treatment as in `plain_text`:
+neutralised (links and bidirectional controls, below), `<` followed by U+2060,
+and capped with a visible `…` (2,000 characters per value, 3,000 for the reason).
 
 Fields that are not parsed for markup can still be auto-linked by a client: a
 bare `https://…`, `www.…`, `name.example` or `a@b.example` in a display name
