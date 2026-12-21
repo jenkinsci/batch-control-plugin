@@ -6,7 +6,7 @@ The screenshots follow the README's three steps, each taken as the account that 
   3. change a job safely  permission-window (requester) -> permission-window-approval (approver-1)
 The request of step 2 and the window of step 3 are the same ones from form to decision: the form that is
 photographed is submitted, its approver's page is photographed, and the run request is then approved so that
-History shows it as EXECUTED. Every image is 1280 px wide and carries at most two highlight frames, drawn by
+History shows it as Executed. Every image is 1280 px wide and carries at most two highlight frames, drawn by
 highlight() right before the capture (one style, see ACCENT); nothing is edited by hand afterwards.
 
 Runs against a running e2e stack (scripts/up.sh, Jenkins at the root context), preferably a fresh one: the seed
@@ -352,10 +352,15 @@ def shot_global_config():
         return entry(section, f'[name="_.{field}"]').locator(".setting-main")
     highlight(p, [switch("runControlEnabled"), switch("changeControlEnabled")],
               entry(section, '[name="_.approversText"]'))
-    # The picture ends below the last setting. What follows it in the section is not a setting: the "Batch Control
-    # strategy" entry with the red "Revert to the plain strategy" button, which drew the eye away from the switches
-    # (issue #85).
-    last = section.locator(":scope > .jenkins-form-item", has=p.locator('[name^="_."]')).last.bounding_box()
+    # The picture ends below the last setting, the "Chat and webhook notifications" entry of the last group. What
+    # follows it in the section is not a setting: the Advanced button, which holds the "Batch Control strategy" entry
+    # with the red "Revert to the plain strategy" button that drew the eye away from the switches (issue #85). The
+    # settings sit in five groups (nested sections), each entry with a label of its own or a checkbox.
+    last = section.locator(".jenkins-form-item:visible", has=p.locator(
+        ':scope > .jenkins-form-label, :scope > .setting-main [name^="_."]')).last
+    if "Chat and webhook notifications" not in last.inner_text():
+        raise RuntimeError(f"the last setting of the section is not the chat entry: {last.inner_text()[:80]!r}")
+    last = last.bounding_box()
     write(p, "global-config", last["y"] + last["height"] + 13)  # 13: half of the space between two entries
     s.done()
 
@@ -383,24 +388,25 @@ def shot_request_run():
 
 
 def shot_approval(req):
-    """Step 2, approver: Approve and Reject on the pending run request."""
+    """Step 2, approver: Approve and Reject on the pending run request. They sit side by side under the one comment
+    box of the Decision area, so one frame holds both (two frames would touch)."""
     s = lib.Session("approver-1")
     s.go(req)
-    save(s.page, "approval", "#main-panel", *decision_buttons(s.page, req))
+    save(s.page, "approval", "#main-panel", list(decision_buttons(s.page, req)))
     s.done()
 
 
 def shot_history(req):
-    """Step 2, anyone with ViewHistory: the row of the request of the two pictures before, now EXECUTED."""
+    """Step 2, anyone with ViewHistory: the row of the request of the two pictures before, now Executed."""
     s = lib.Session("approver-1")
     p = s.page
     row = p.locator("#main-panel tbody tr", has=p.locator(f'a[href$="{req}"]'))
 
     def executed():
         s.go("/batch-control/history/?kind=requests")
-        return "EXECUTED" in row.inner_text()
-    if not lib.poll(executed, timeout=30, what=f"{req} is EXECUTED in History"):
-        raise RuntimeError(f"History does not show {req} as EXECUTED")
+        return re.search(r"\bexecuted\b", row.inner_text(), re.I) is not None
+    if not lib.poll(executed, timeout=30, what=f"{req} is Executed in History"):
+        raise RuntimeError(f"History does not show {req} as Executed")
     # gap=1: a table row has no room for the default; with it the line would run through the text of the rows above
     # and below, and highlight() refuses that.
     save(p, "history", p.get_by_text(re.compile(r"matching records")).first, row, gap=1)

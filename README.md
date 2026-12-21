@@ -32,27 +32,33 @@ demo in [`demo/`](demo/README.md).
 
 - **Run approval.** A person's manual run of a protected job (Build Now, REST,
   CLI, Replay) is refused at queue entry and becomes a run request. Only the
-  designated approvers may decide it, and the approved build gets exactly the
-  parameters they saw, once.
+  designated approvers may decide it; the first decision closes it, and nobody
+  approves their own request (administrators may, unless the settings say
+  otherwise). The approved build gets exactly the parameters the approver saw,
+  once.
 - **Activation.** A job created while run control is on starts with
   **Require approval to run**, **Block cron (timer) triggers** and
   **Block upstream triggers** checked. It does not run on a timer, upstream
   trigger, SCM trigger or webhook until an approver activates it, and timer and
-  upstream triggers also need those switches cleared. Existing jobs keep their
+  upstream triggers also need those switches cleared. An approved hold request
+  takes an activated job out of service again. Existing jobs keep their
   schedules.
 - **Permission windows.** A user without standing rights requests `CREATE`,
   `CONFIGURE` or `DELETE` on one job or folder for a limited time; the window
-  closes by itself.
+  closes by itself. While change control is on, deleting a job needs an
+  approved `DELETE` window even from a user whose standing permissions allow it
+  (administrators excepted).
 - **Audit history independent of builds.** Runs, requests, decisions,
-  configuration changes with diffs, and failures are kept under
+  configuration changes from every path (UI, REST, CLI, Job DSL) with diffs, and
+  failures are kept under
   `$JENKINS_HOME/batch-control/`, with history screens and CSV export but no
   edit or delete before retention expiry.
 - **Incidents.** Failed and unstable runs open an incident (the default;
   aborted runs can be added in the settings) with the last 100 console lines,
   to acknowledge, resolve and rerun through a request.
 - **Chat and webhook notifications.** Approvers hear about requests in Slack,
-  Microsoft Teams (Workflows), Google Chat or any receiver of a signed JSON
-  webhook. The message links to the request, and the decision is still made in
+  Microsoft Teams (Workflows), Google Chat or any receiver of a JSON webhook,
+  optionally signed with HMAC-SHA256. The message links to the request, and the decision is still made in
   Jenkins. Off until a Jenkins administrator adds a channel
   ([setup](docs/USER-GUIDE.md#chat-and-webhook-notifications)).
 - **Fits your security setup.** Works through Batch Control variants of Matrix
@@ -68,7 +74,7 @@ The frames drawn on each screenshot mark where to look.
 **Administrator:** turns on run control, change control or both, and lists the
 approvers.
 
-![Batch Control section of Manage Jenkins → System. One frame surrounds the Enable run control and Enable change control checkboxes, both checked; another surrounds the Approvers list, which holds approver-1, approver-2 and admin. The other settings follow, down to Send e-mail notifications.](docs/images/global-config.png)
+![Batch Control section of Manage Jenkins → System, its settings in five groups: Switches, Approval, Permission windows, Incidents and retention, and Notifications and strategy. Under Switches, one frame surrounds the Enable run control and Enable change control checkboxes, both checked; under Approval, another surrounds the Approvers list, which holds approver-1, approver-2 and admin. The other settings follow, down to Send e-mail notifications and Chat and webhook notifications with its Add channel button.](docs/images/global-config.png)
 
 ### 2. Run a protected job (run control)
 
@@ -80,12 +86,12 @@ reason and picks the approvers.
 **Approver:** reads the reason and the parameters, then chooses **Approve** or
 **Reject**.
 
-![Pending run request for batch/daily-settlement as its approver sees it: status PENDING, the requester, the approver, the reason, the three parameter values and the job's two recent runs. Under Decision, one frame surrounds the Approve button and another the Reject button.](docs/images/approval.png)
+![Pending run request titled Run request: batch/daily-settlement, as its approver sees it: status Pending, the requester, the approver, the request ID, the reason and the three parameter values. Under Decision, one comment box and, framed together, the Approve and Reject buttons side by side. The job's two recent runs follow below.](docs/images/approval.png)
 
 **Anyone with the `BatchControl/ViewHistory` permission:** finds that request in
 **History** and sees who asked, who decided and that it ran.
 
-![Batch Control History page in its Requests view, listing eight run requests with their job, requester, approvers, who decided, status, and created and decided times. A frame surrounds the first row: batch/daily-settlement, requested by requester, decided by approver-1, EXECUTED. Of the other seven, four are EXECUTED, one is PENDING, one CANCELLED and one REJECTED.](docs/images/history.png)
+![Batch Control History page in its Requests view, listing eight run requests with their job, requester, approvers, who decided, status, and created and decided times. A frame surrounds the first row: batch/daily-settlement, requested by requester, decided by approver-1, Executed. Of the other seven, four are Executed, one is Pending, one Cancelled and one Rejected.](docs/images/history.png)
 
 ### 3. Change a job safely (change control)
 
@@ -97,7 +103,7 @@ minutes, and gives a reason.
 **Approver:** reads the request, then chooses **Approve** or **Reject**. An
 approved window closes by itself when the time is up.
 
-![Pending permission window request, titled Grant Request, as its approver sees it: Freestyle project batch/nightly-load, action CONFIGURE, 60 minutes, status PENDING, the requester, the approvers and the reason, with a note that the window does not allow renaming and a warning about the account builds run as. Under Decision, one frame surrounds the Approve button and another the Reject button.](docs/images/permission-window-approval.png)
+![Pending permission window request titled Grant request: batch/nightly-load, as its approver sees it: Freestyle project batch/nightly-load, action CONFIGURE, 60 minutes, status Pending, the requester, the approvers and the reason, with a note that the window does not allow renaming and a warning about the account builds run as. Under Decision, one frame surrounds the Approve button and another the Reject button.](docs/images/permission-window-approval.png)
 
 ## Requirements
 
@@ -144,7 +150,9 @@ logins and a walkthrough are in [`demo/README.md`](demo/README.md).
 
 1. In **Manage Jenkins → System → Batch Control**, check **Enable run control**
    (and **Enable change control** for permission windows), list the approvers'
-   user IDs under **Approvers**, and save.
+   user IDs under **Approvers**, and save. A `BatchControl/Manage` holder
+   without `Overall/Administer` uses **Batch Control → Configuration** instead,
+   which has the same fields.
 2. For change control only, select the Batch Control strategy: the monitor on
    **Manage Jenkins** offers **Install the Batch Control variant**
    ([details](docs/USER-GUIDE.md#2-select-a-batch-control-authorization-strategy)).
@@ -160,6 +168,20 @@ Jobs created while run control is on need an approved activation before they run
 unattended ([Activation](docs/USER-GUIDE.md#activation-putting-a-job-into-service)).
 The full setup is in the [user guide](docs/USER-GUIDE.md#configuration).
 
+## Read before you turn it on
+
+- [Administrators are recorded, not stopped](docs/USER-GUIDE.md#administrators-are-recorded-not-stopped):
+  `Overall/Administer` implies every Batch Control permission.
+- [Upstream jobs are entry points](docs/USER-GUIDE.md#upstream-jobs-are-entry-points):
+  a job allowed to trigger a protected job runs it for whoever can start that
+  job.
+- [Plan for the new-job lock and activation](docs/USER-GUIDE.md#plan-for-the-new-job-lock-and-activation-before-enabling-run-control),
+  especially if jobs are generated by scripts or Job DSL.
+- [A Pipeline `properties` step is a configure-page save](docs/USER-GUIDE.md#4-configure-jobs):
+  it replaces the job's Batch Control settings without a permission window.
+- [Turning change control off cuts off work in progress](docs/USER-GUIDE.md#turning-change-control-off-cuts-off-work-in-progress):
+  every open window is revoked at once.
+
 ## Permissions
 
 | Permission | What it allows |
@@ -167,7 +189,7 @@ The full setup is in the [user guide](docs/USER-GUIDE.md#configuration).
 | `BatchControl/Request` | Create run, activation and hold requests (with `Item/Read` on the job; `Item/Build` is not required) |
 | `BatchControl/Approve` | Approve or reject run, activation, hold and window requests |
 | `BatchControl/RequestGrant` | Request temporary change permissions |
-| `BatchControl/ViewHistory` | View the history screens, dashboards and CSV exports, for every job |
+| `BatchControl/ViewHistory` | View the history screens, dashboards and CSV exports, for every job, and acknowledge or resolve incidents |
 | `BatchControl/Manage` | Manage the global configuration and revoke windows (implied by `Overall/Administer`) |
 
 [The full rules](docs/USER-GUIDE.md#3-assign-the-permissions).
