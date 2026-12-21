@@ -15,7 +15,8 @@ are written largely in Korean, with the newer sections in English.
 control stops](#what-run-control-stops-and-what-it-does-not) ·
 [Activation](#activation-putting-a-job-into-service) ·
 [Configuration](#configuration) · [The screens](#the-screens) · [Notifications
-and approver sets](#notifications-and-approver-sets) ·
+and approver sets](#notifications-and-approver-sets) · [Chat and webhook
+notifications](#chat-and-webhook-notifications) ·
 [Limitations](#limitations) · [Compared with other
 approaches](#compared-with-other-approaches) · [Roadmap](#roadmap)
 
@@ -161,6 +162,48 @@ outside the job configuration.
   unattended only if its nearest computed-folder ancestor is activated. The
   child's page names that folder to viewers who may read it.
 
+### Upstream jobs are entry points
+
+A Pipeline `build` step submits the job it calls with one cause, an upstream
+cause naming the calling build, and the gate judges that cause alone. On the
+called job the run is therefore unattended whoever started the chain: a person's
+Build Now on a job above is not told apart from that job's timer. The called job
+must be activated, and `Block upstream triggers` and `Allowed upstream jobs` are
+matched against the job directly above; what started the chain, and any job in
+between, is not read.
+
+So every job that may call a protected job is an entry point to it, and so is
+every job that may call one of those. Listing B in `Allowed upstream jobs`
+trusts whatever can start B: if A calls B and B calls the protected job, the
+protected job runs whoever starts A, while A calling it directly is refused,
+which fails A
+([Limitations](#a-protected-job-refused-at-queue-entry-fails-its-caller)).
+A person who may build an entry point runs the protected job through it without
+a request, even with no permission on the protected job, and so do the entry
+point's timer and other triggers. What reaches the protected job, with which
+parameter values, is decided by whoever can change an entry point's script. An
+edit to a job's configuration is recorded with its diff, and while change
+control is on a user without standing `Item/Configure` makes one only through
+an approved window; a Pipeline script kept in Git changes outside Batch Control
+([out of scope](#out-of-scope-by-design)).
+
+- On the protected job, check `Block upstream triggers` and list in `Allowed
+  upstream jobs` only jobs that, with everything that can start them, you trust
+  as much as the protected job.
+- On each entry point whose manual run should need approval, check `Require
+  approval to run`: a person's run of the chain then takes one approved
+  request, for the entry point. Its timer keeps running it, and the protected
+  job through it, unless `Block cron (timer) triggers` is checked there too.
+
+The protected job's run record has cause `UPSTREAM` and no user; the person
+appears only on the record of the job they started. Jenkins' build page of the
+protected job shows the chain ("Started by upstream project … originally caused
+by …"). This was measured with builds running as SYSTEM, Jenkins' default.
+Under Authorize Project, where a build runs as the triggering user or another
+account, the `build` step's own `Item/Build` check on the called job could
+refuse the call before the gate is asked; that is not tested ([item
+58](LIMITATIONS.md#scope-of-control)).
+
 ### Where refusals are shown and recorded
 
 **Blocking happens only at queue entry.** Nothing interrupts a running build:
@@ -213,8 +256,8 @@ no Batch Control record. A save that changes nothing writes nothing.
 
 The section groups its fields under five headings, in the order of the table
 below: **Switches**, **Approval**, **Permission windows**, **Incidents and
-retention**, and **Notifications and strategy**. The last appears only while
-it holds something: the e-mail switch or the strategy entry.
+retention**, and **Notifications and strategy**. The last is always shown,
+because it holds the chat and webhook channels.
 
 | Field | Default | Meaning |
 |---|---|---|
@@ -230,6 +273,7 @@ it holds something: the e-mail switch or the strategy entry.
 | Results that open an incident (comma-separated) | FAILURE, UNSTABLE | `ABORTED` can be added |
 | Retention period (months) | 24 | Month files older than this are deleted, and the deletion is recorded |
 | Send e-mail notifications | off | Shown only while the Mailer plugin is installed; no mail is sent while it is off |
+| Chat and webhook notifications | empty | Channels that post request events to Slack, Microsoft Teams, Google Chat or a JSON webhook; only `Overall/Administer` can change them ([Chat and webhook notifications](#chat-and-webhook-notifications)) |
 | Batch Control strategy | shown only while installed | Not a saved field: while a Batch Control authorization strategy variant is installed (step 2), a Jenkins administrator (`Overall/Administer`) finds **Revert to the plain strategy**, with what reverting does, under the **Advanced** button of **Notifications and strategy**, as its last entry; anyone else gets no Advanced button, no word of the revert, and reads "Only a Jenkins administrator can change the authorization strategy." instead |
 
 A request cannot be created unless every designated approver is on the Approvers
@@ -317,7 +361,8 @@ is no REST API for requests ([Roadmap](#roadmap)).
 The job configuration's **Batch Control** section, with inline help, holds
 `Require approval to run`, the two trigger overrides with their `Allowed
 upstream jobs` list, and an optional job-level approver list that narrows the
-global one.
+global one. Before allowing an upstream job, read [Upstream jobs are entry
+points](#upstream-jobs-are-entry-points).
 
 While run control is on, **every newly created job starts locked**: all three
 switches on and the allowed-upstream list empty, whoever created it and however.
@@ -332,6 +377,30 @@ Values in the creation payload are overwritten: an `approvalRequired=false`, a
 is carried over, since it can only narrow who may approve. If your instance
 generates jobs from scripts, read [the automation
 note](LIMITATIONS.md#automation-and-generated-jobs) first.
+
+**A Pipeline `properties` step is a configure-page save.** A
+`properties([batchControl(...)])` step in a job's Pipeline script replaces the
+job's Batch Control property, including the lock a new job starts with, exactly
+as saving the same values on the job's configure page does:
+
+- The job holds one Batch Control property, the step's, and its settings are in
+  force from the job's next start.
+- The save is recorded as one `CONFIGURE` change by the account the build runs
+  as: SYSTEM, unless Authorize Project or another queue item authenticator sets
+  one.
+- The step needs no permission window, because Jenkins checks no permission
+  when the step saves the job. That is how Jenkins works, and Batch Control
+  does not change it.
+- Activation is not affected: a job that is not activated stays not activated,
+  whatever the step sets ([Activation](#activation-putting-a-job-into-service)).
+- A later run of the step without `batchControl` removes the property; the
+  lock does not come back.
+
+Before issue #205 was fixed, the step added a second copy to a job that already
+had the property (every job created while run control is on has one), and the
+old settings stayed in force until the job's next build. The first start after
+upgrading leaves such a job with only its newest copy; read [item
+59](LIMITATIONS.md#automation-and-generated-jobs) before you upgrade.
 
 [`e2e/`](../e2e/) holds a working reference configuration (Dockerfile, plugin
 list, security bootstrap, global settings) for the end-to-end suite; it is not a
@@ -425,8 +494,10 @@ Control sends no mail by itself. With it on, a message goes out when:
 A message carries the reason and, only when the Jenkins URL is configured under
 **Manage Jenkins → System**, a link to the request, never one guessed from the
 request ([Limitations](LIMITATIONS.md#notifications-and-computed-folders)).
-Other channels (Slack and the like) can be added by another plugin against the
-same extension point.
+Slack, Microsoft Teams, Google Chat and JSON webhooks are configured as
+channels, independently of this switch ([Chat and webhook
+notifications](#chat-and-webhook-notifications)). Other channels can be added by
+another plugin against the same extension point (`BatchControlNotifier`).
 
 ### More than one approver
 
@@ -445,6 +516,468 @@ validated at submission and shown to the approver. It does not reach a child
 that a computed folder (a multibranch project or an organization folder) creates
 while indexing, since the system creates it
 ([Limitations](LIMITATIONS.md#notifications-and-computed-folders)).
+
+## Chat and webhook notifications
+
+Batch Control can post request events into a chat channel, so approvers hear
+about a request where they already work: Slack, Microsoft Teams (through a
+Workflows webhook), Google Chat, or a JSON webhook for any other receiver, such
+as a relay to another chat tool or a ticket system. Each channel is an
+*incoming webhook*, a secret URL that posts into one channel; no bot token,
+sign-in or mapping of Jenkins users to chat users is involved.
+
+- **Off until an administrator adds a channel.** The list is empty by default,
+  and an empty list sends nothing and opens no connection, so installing or
+  upgrading the plugin changes nothing. There is no separate switch: removing
+  the last channel turns the feature off. It does not depend on **Send e-mail
+  notifications**; use either or both.
+- **One message per event per channel.** A channel subscribes to events, not to
+  recipients: it receives each subscribed event once, whoever the event is
+  addressed to. The message names the designated approvers but does not mention
+  them, because a webhook cannot map a Jenkins user to a chat user; a Slack
+  channel can mention one user group instead ([step
+  3](#3-add-the-channel)). "Request approved" in a shared channel also tells
+  the other approvers that the request is already decided, since the first
+  decision wins ([More than one approver](#more-than-one-approver)).
+- **The decision stays in Jenkins.** A message has no Approve or Reject button.
+  It links to the request's page, where the approver decides under their own
+  account with every check in place. The link is included only when the Jenkins
+  URL is set under **Manage Jenkins → System** (Jenkins Location); it is never
+  guessed from the request.
+
+### Who can set it up
+
+Only a Jenkins administrator (`Overall/Administer`) can add, change or remove a
+channel, or send a test message. The channels are the entry **Chat and webhook
+notifications** in the **Notifications and strategy** group, on both
+configuration pages ([step 1](#1-turn-on-what-you-need)). A
+`BatchControl/Manage` holder without `Overall/Administer` sees them as a
+read-only table (name, type, the credential id, folder, events, whether the
+reason is included) under the note "Only a Jenkins administrator
+(Overall/Administer) can add, change or remove channels.", and saving the page
+leaves the channels as they are. The stricter permission is deliberate: a
+channel picks a system credential and sends to the address it holds, so a
+non-administrator who could configure one could use any Secret text credential
+on the instance as a delivery target.
+
+The frames drawn on the screenshots in this section mark where to look.
+
+![The Chat and webhook notifications entry as a BatchControl/Manage holder without Overall/Administer sees it: a table with the columns Name, Type, Webhook URL credential, Folder, Events and Reason in messages. It lists six channels: a Slack channel marked Mentions user group S0614TZR7, a Microsoft Teams (Workflows) channel, a Google Chat channel, and three Generic JSON webhook channels, one marked Signed with credential r31-generic-sig and two marked Unsigned. Each row gives the credential id, the folder, the subscribed event titles, and Included or Not included. A frame surrounds the note below the table: Only a Jenkins administrator (Overall/Administer) can add, change or remove channels.](images/chat-channels-read-only.png)
+
+Every change to the list is recorded as a `CONFIG_CHANGE` naming each channel's
+type, name, credential ids, folder, events and reason setting, never a URL.
+
+### 1. Get the webhook URL
+
+The chat platforms change their menus from time to time; if a step below does
+not match what you see, the platform's own documentation is the authority.
+
+- **Slack.** In Slack's app settings (<https://api.slack.com/apps>), create an
+  app for your workspace with **Create New App**, or open an existing one.
+  Under **Incoming Webhooks**, switch on **Activate Incoming Webhooks**, choose
+  **Add New Webhook to Workspace**, pick the channel and choose **Authorize**.
+  For a private channel you must be a member of it. The URL, which starts with
+  `https://hooks.slack.com/services/`, is then listed under **Webhook URLs for
+  Your Workspace**.
+- **Microsoft Teams.** Open **More options (…)** next to the channel, choose
+  **Workflows**, and pick the template that posts webhook requests to a
+  channel. Microsoft's documentation currently calls it **Send webhook alerts
+  to a channel**; older Teams versions offered it as **Post to a channel when a
+  webhook request is received**. Microsoft says each of the webhook templates
+  uses a different kind of authentication, and Batch Control sends no sign-in
+  token, so take the one that does not restrict who may post, not the variants
+  "from specific people" or "from people in an org". Choose the team and
+  channel, **Save**, and copy the webhook URL the workflow shows. The old Office
+  365 connector webhooks are not supported. A workflow belongs to the person who
+  created it; consider adding a co-owner, so that the channel keeps receiving
+  messages after that person leaves.
+- **Google Chat.** In a web browser (not the mobile app), open the space, click
+  the arrow next to the space's name and choose **Apps & integrations**, then
+  **Add webhooks**. Enter a name, for example *Batch Control*, and **Save**;
+  then copy the URL with **More** → **Copy link**. It starts with
+  `https://chat.googleapis.com/`. Incoming webhooks need a Business or
+  Enterprise Google Workspace account, and an organisation can turn them off:
+  if **Add webhooks** cannot be clicked, yours has. Google Chat turns an
+  `http://` button link into `https://`, so the message's **Open request**
+  button works only when the Jenkins URL (**Manage Jenkins → System**, Jenkins
+  Location) also answers with `https://` in place of `http://`. Otherwise the
+  button opens a page that does not load, and approvers find the request under
+  **Batch Control** instead.
+- **Generic JSON webhook.** The URL of an endpoint you run that accepts a
+  `POST` of the document described under [Receiving the generic
+  webhook](#receiving-the-generic-webhook).
+
+Every URL must start with `https://` or `http://`. Redirects are not followed:
+a `3xx` answer is a failed delivery.
+
+### 2. Store the URL as a credential
+
+The URL is the secret: anyone who has it can post into the channel as Jenkins.
+Batch Control therefore stores only a credential id and reads the URL from the
+credential store at each delivery. The URL is never shown, logged, or written
+to the Batch Control configuration or its change records.
+
+You can add the credential from the channel form while you add the channel
+([step 3](#3-add-the-channel)):
+
+1. Choose **Add** next to the **Webhook URL credential** list. The menu lists
+   the credential stores you may add to; under the heading **System**, choose
+   **Global**. This "Global" is the system store's domain, described as
+   "Credentials that should be available everywhere", not the credential's
+   scope, which the dialog asks for after the kind.
+2. In the dialog, pick the kind **Secret text** and choose **Next**.
+3. Set **Scope** to **System (Jenkins and nodes only)**. The dialog starts at
+   Global.
+4. Paste the URL as the **Secret**, give the credential an id (and a
+   description if you like) and choose **Create**.
+5. The dialog closes and the list now offers the new credential, but does not
+   select it: pick it in the list.
+
+You can also add it beforehand: on **Manage Jenkins → Credentials**, choose
+**Add Credentials** (or open **System → Global credentials (unrestricted)** and
+choose **Add Credentials** there; the **System** page itself offers only **Add
+domain**), and fill in the dialog in the same way: **Secret text**,
+**Next**, scope **System**, the URL, **Create**.
+
+Use scope **System** for a generic webhook's signing secret too; its field has
+the same **Add** button. Any job can bind and read a credential with scope
+Global, so anyone who may configure a job could post a fake "New request
+awaiting a decision" message into the approvers' channel or, with the signing
+secret, sign forged deliveries.
+
+The form checks a credential as soon as you choose it, one just created with
+**Add** included, and shows a warning under the field when:
+
+- it has scope Global;
+- no credential with that id exists in the system store, for example because it
+  was deleted;
+- it is not a Secret text credential.
+
+Only the Secret text credentials of the system store are offered; credentials
+kept in folders are not. The list names each credential by its id, followed by
+its description in parentheses when it has one, so the form leads with the id
+that the read-only table and the change record show. A saved id that the list
+cannot offer, because its credential was deleted or is not Secret text, is
+shown first as `<id> (not found)`, and the warning says which of the two it
+is.
+
+To rotate a URL, change the credential's secret. The next delivery uses the new
+value; the channel itself needs no change.
+
+### 3. Add the channel
+
+Under **Chat and webhook notifications**, choose **Add channel** and the type:
+**Slack**, **Microsoft Teams (Workflows)**, **Google Chat** or **Generic JSON
+webhook**. Each field has inline help.
+
+| Field | Default | Meaning |
+|---|---|---|
+| Name | required | A label, for example `ops-approvals`, shown in the Jenkins log, the test result and the failure warning. A save or JCasC import with a channel without a name, or with two channels of the same name, is refused. Names are compared after trimming spaces, and case-sensitively, so `Ops` and `ops` are two different channels. |
+| Webhook URL credential | required | The Secret text credential from step 2. A save or JCasC import with a channel without one is refused. |
+| User group to mention (Slack only) | empty | A Slack user group id: `S` followed by 1 to 19 uppercase letters and digits, for example `S0614TZR7`. Every message mentions the group, so its members are notified. The group's handle (`@ops-approvers`) does not work here, and a save or JCasC import with a value that is not a user group id is refused. User groups need a paid Slack plan. |
+| Signing secret credential (generic webhook only) | empty: unsigned | A Secret text whose value signs every delivery ([Receiving the generic webhook](#receiving-the-generic-webhook)). If it cannot be found, the delivery fails rather than going out unsigned. |
+| Folder | empty: every request | Only requests under this folder, by full name (`payments`, `payments/nightly`): a run request matches when its job is the folder or below it, a change request when its scope is. The folder is matched by name, so update the field when the folder is renamed or moved. |
+| Events | every event except **Change window ends soon** | The events posted to the channel, below. With no box checked the channel receives nothing. A channel left at the default keeps following it: when a later version of Batch Control adds an event to the default, the channel receives it too. Any other choice is kept exactly as checked, and a new event is not added to it. |
+| Include the request's reason and details | off | Adds the reason the requester typed and the detail lines (a change request's actions and duration, why a request ended). Everyone in the chat channel reads them, so turn it on only for a private channel whose members may read them. |
+
+A refused save shows the page again with what you entered and says why at the
+top. For a duplicate name it names both channels by their position in the list,
+counted from 1, for example "Chat and webhook notifications: channels 2 and 7
+are both named 'ops-approvals'. Each channel needs a name of its own." While you
+edit the list, each channel whose name another channel in it also has shows
+"Another channel in this list has the same name." under its Name field, both of
+them included, so you need not compare the names by hand. The mark follows the
+comparison above: `Ops` and `ops` are not marked.
+
+To find a Slack user group's id, open the group in Slack and copy its id from
+the group's menu (the wording differs between Slack versions), or list the ids
+with Slack's `usergroups.list` API method. Mentioning the whole channel or a
+single person is not offered.
+
+The table below names the events by the titles a channel shows, on its check
+boxes and in its messages. A channel is read by several people, so two of these
+titles differ from those of the e-mail to an approver, "New request awaiting
+your decision" and "Request routed to you".
+
+| Event (checkbox) | JCasC name | Posted when |
+|---|---|---|
+| New request awaiting a decision | `REQUEST_CREATED` | A run, change, activation or hold request is created |
+| Request routed to new approvers | `APPROVERS_CHANGED` | The requester changes the approvers of a pending request |
+| Request approved | `APPROVED` | An approver approves the request |
+| Request rejected | `REJECTED` | An approver rejects the request |
+| Pending request expires soon | `EXPIRING` | A pending request reaches its timeout within **Notify before expiry (minutes)** |
+| Change window ends soon | `GRANT_EXPIRING` | An active permission window ends soon; a personal reminder to its holder, so not subscribed by default |
+| Request cancelled | `CANCELLED` | The request is withdrawn |
+| Request expired | `EXPIRED` | The request times out, pending or approved but not run |
+| Request invalidated | `INVALIDATED` | The request can no longer be used, for example because its job was renamed or deleted |
+
+### 4. Send a test message
+
+**Send test message**, under each channel, posts a fixed sample through the
+credential chosen on the form, saved or not: the title "Test message from Batch
+Control", the request id `TEST`, the job `example/sample-job`, the requester
+`sample-requester`, the approver `sample-approver`, no real request data, and a
+link to the Batch Control page when a Jenkins URL is set. It makes one attempt
+without retries, does not count toward the failure warning, and shows only the
+HTTP status the platform answered (for example "HTTP 200: the test message was
+delivered.") or why nothing was sent: `credential not found`, `not a Secret
+text credential`, `empty credential`, `unsupported URL`, `connection failed` or
+`timed out`. It never shows the platform's response.
+
+![A Slack channel in the Chat and webhook notifications list as an administrator sees it: Name r31-slack; Webhook URL credential, a list showing the credential by its id and description, r31-slack-url (e2e-31 r31-slack-url), with an Add button beside it; User group to mention S0614TZR7; Folder r31-pay; the nine Events checkboxes, all checked except Change window ends soon; and Include the request's reason and details, unchecked. One frame surrounds the chosen credential; another surrounds the result shown next to the Send test message button: HTTP 200: the test message was delivered.](images/chat-channel.png)
+
+For Teams, success reads "accepted by Teams": Workflows answers `202` before it
+posts the card, so if nothing appears in the channel, look at the flow's run
+history in Workflows
+([Limitations](LIMITATIONS.md#chat-and-webhook-notifications)). A generic
+webhook receives the event `TEST`, which is none of the nine events
+above; a receiver should answer it with a `2xx` and otherwise ignore it.
+
+### What a message says
+
+| Always | Only with "Include the request's reason and details" |
+|---|---|
+| The event's title, and the request's kind and id | The reason text |
+| The job, or the change request's scope | The detail lines |
+| The requester, the designated approvers, and who approved, rejected or cancelled | |
+| The plugin's notices, for example that the requester does not hold `Item/Build` on the job | |
+| A link to the request's page, when the Jenkins URL is set | |
+
+Chat messages show users by their display names; the generic webhook sends
+user ids. Text that users control (the reason, display names, job names) is
+posted so that it cannot mention anyone, add formatting or form a link. In
+Slack, Teams and Google Chat an invisible character is put into web addresses,
+domain names and e-mail addresses for this, so such text does not paste back
+exactly ([Limitations](LIMITATIONS.md#chat-and-webhook-notifications)). Long
+values are shortened with a visible `…`. Slack messages show no link previews.
+In Google Chat, a reason written over several lines keeps its line breaks, and
+the **Open request** button needs a Jenkins URL that answers over HTTPS
+([step 1](#1-get-the-webhook-url)).
+
+### Configuration as Code
+
+The channels round-trip through JCasC under `unclassified: batchControl:
+notificationChannels:`, one entry per channel with the symbol `slack`, `teams`,
+`googleChat` or `genericWebhook`. The fields are `name`, `credentialsId`,
+`folder`, `events` (the JCasC names above; leave it out for the default),
+`includeReason`, `mentionGroupId` (Slack) and `signingCredentialsId` (generic
+webhook). An `events` list that holds exactly the default events, in any order,
+is stored as the default, and an export leaves `events` out for such a channel,
+so it receives an event a later version adds to the default ([step
+3](#3-add-the-channel)). The form's checks apply to an import too: an import
+fails and leaves the list unchanged when a channel has no name, two channels
+have the same name, a channel has no `credentialsId`, or a Slack channel's
+`mentionGroupId` is not a user group id. The error names the channel.
+
+The example below is a fragment to add to your existing JCasC file, not a file
+to apply on its own. JCasC applies the whole configuration every time, on an
+apply or a reload, together with the instance's own JCasC file, so every
+setting the configuration declares returns to its declared value, undoing any
+change made to it in the UI since.
+
+The credentials can come from the same configuration, with scope `SYSTEM`, but
+`credentials: system: domainCredentials:` replaces all the credentials of the
+system store when JCasC applies it: any system credential it does not list is
+deleted. Merge these entries into the credentials list your JCasC file already
+has, or create the credentials in the UI (step 2) and leave the `credentials:`
+part out.
+
+```yaml
+credentials:
+  system:
+    domainCredentials:
+      - credentials:
+          - string:
+              scope: SYSTEM
+              id: "slack-ops-approvals-webhook"
+              secret: "${SLACK_OPS_APPROVALS_WEBHOOK}"
+          - string:
+              scope: SYSTEM
+              id: "teams-payments-webhook"
+              secret: "${TEAMS_PAYMENTS_WEBHOOK}"
+          - string:
+              scope: SYSTEM
+              id: "gchat-data-webhook"
+              secret: "${GCHAT_DATA_WEBHOOK}"
+          - string:
+              scope: SYSTEM
+              id: "approval-system-url"
+              secret: "${APPROVAL_SYSTEM_URL}"
+          - string:
+              scope: SYSTEM
+              id: "approval-system-hmac"
+              secret: "${APPROVAL_SYSTEM_HMAC}"
+unclassified:
+  batchControl:
+    notificationChannels:
+      - slack:
+          name: "ops-approvals"
+          credentialsId: "slack-ops-approvals-webhook"
+          mentionGroupId: "S0614TZR7"
+      - teams:
+          name: "payments-approvals"
+          credentialsId: "teams-payments-webhook"
+          folder: "payments"
+          events: [REQUEST_CREATED, APPROVERS_CHANGED, APPROVED, REJECTED, EXPIRING]
+      - googleChat:
+          name: "data-approvals"
+          credentialsId: "gchat-data-webhook"
+          folder: "data/nightly"
+      - genericWebhook:
+          name: "approval-system"
+          credentialsId: "approval-system-url"
+          signingCredentialsId: "approval-system-hmac"
+          includeReason: true
+```
+
+JCasC reads the `${…}` values from environment variables or another secret
+source, so the URLs and the signing secret stay out of the file. If your file
+already has a `credentials:` or `unclassified:` key, add these entries under it
+rather than repeating the key.
+
+### Receiving the generic webhook
+
+Each delivery is a `POST` with `Content-Type: application/json; charset=utf-8`,
+the Jenkins `User-Agent`, and these headers:
+
+| Header | Value |
+|---|---|
+| `X-Batch-Control-Event` | The event, for example `REQUEST_CREATED`; `TEST` from the test button |
+| `X-Batch-Control-Delivery` | The body's `deliveryId`. It is the same on every retry of a delivery, so the receiver can drop duplicates |
+| `X-Batch-Control-Timestamp` | Only with a signing credential: the Unix time, in seconds, at which the delivery was signed |
+| `X-Batch-Control-Signature` | Only with a signing credential: `sha256=` followed by the lowercase hex HMAC-SHA256, keyed with the signing secret, of the timestamp, a `.` and the body |
+
+The body has a fixed layout, schema version `1`; there are no templates. An
+`APPROVED` event of a channel that includes the reason:
+
+```json
+{
+  "schema": 1,
+  "deliveryId": "0b8e1f4e-6d0c-4c55-9a43-2f1d0e7c9a11",
+  "event": "APPROVED",
+  "title": "Request approved",
+  "kind": "RUN",
+  "action": null,
+  "requestId": "4b58b0bc-6d14-48ef-a402-664300e11d7d",
+  "subject": "payments/nightly-settlement",
+  "requester": "alice",
+  "approvers": ["bob", "carol"],
+  "actor": "bob",
+  "notices": [],
+  "url": "https://jenkins.example.com/batch-control/requests/4b58b0bc-6d14-48ef-a402-664300e11d7d/",
+  "sentAt": "2026-12-17T01:42:07Z",
+  "reason": "Vendor file came late; rerun for 2026-12-16.",
+  "details": []
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `schema` | `1`, the layout version |
+| `deliveryId` | A UUID, also sent as `X-Batch-Control-Delivery` |
+| `event`, `title` | The event ([step 3](#3-add-the-channel)) and its title |
+| `kind`, `action` | `RUN`, `GRANT` (a change request or permission window) or `ACTIVATION`; for `ACTIVATION`, `action` is `ACTIVATE` or `HOLD`, otherwise `null` |
+| `requestId` | The request's id (`TEST` from the test button) |
+| `subject` | The job's full name, or the change request's scope |
+| `requester`, `approvers`, `actor` | User ids: the requester, the designated approvers, and who approved, rejected or cancelled (`null` when nobody did, as for an expiry) |
+| `notices` | The plugin's notices, as sentences |
+| `url` | The request's page, or `null` when no Jenkins URL is set |
+| `sentAt` | When the event was handed to the channel, ISO 8601 in UTC |
+| `reason`, `details` | Present only when the channel includes the reason |
+
+The values are sent as they are, without the treatment chat messages get, so a
+receiver that shows them as HTML, Markdown or chat text must escape them
+itself.
+
+Check the signature over the raw body, exactly as received and before parsing
+the JSON, compare it in constant time, and refuse an old timestamp, so that a
+recorded delivery cannot be replayed. A retry repeats the first attempt's
+timestamp and signature, and with the default timeouts the last retry starts
+within about two minutes of the first attempt, so allow a few minutes. In
+Python:
+
+```python
+import hashlib
+import hmac
+import time
+
+MAX_AGE_SECONDS = 300  # five minutes; a retry repeats the first attempt's timestamp
+
+
+def is_authentic(secret: str, headers, body: bytes) -> bool:
+    """headers: the request headers (a case-insensitive mapping in most frameworks);
+    body: the raw request body, exactly as received, before any JSON parsing."""
+    timestamp = headers.get("X-Batch-Control-Timestamp", "")
+    signature = headers.get("X-Batch-Control-Signature", "")
+    if not (timestamp.isascii() and timestamp.isdigit()):
+        return False
+    if abs(time.time() - int(timestamp)) > MAX_AGE_SECONDS:
+        return False
+    mac = hmac.new(secret.encode("utf-8"), timestamp.encode("ascii") + b"." + body, hashlib.sha256)
+    return hmac.compare_digest("sha256=" + mac.hexdigest(), signature)
+```
+
+`secret` is the signing credential's value exactly as stored. Answer with a
+`2xx` once the delivery is accepted, a duplicate `deliveryId` included;
+anything else counts as a failure, and a `429` or `5xx` makes Batch Control
+send it again. Answer within 10 seconds, and do slow work after answering: a
+delivery that gets no answer in time counts as failed and is not sent again,
+because the receiver may already have taken it ([When a delivery
+fails](#when-a-delivery-fails)).
+
+### When a delivery fails
+
+- Each channel sends on its own background thread, in order, so a slow or
+  failing endpoint never delays a request, the e-mail or another channel.
+- Any `2xx` answer counts as delivered. A delivery is retried at most twice,
+  after 2 and 10 seconds, and only when the message cannot have been posted
+  yet or the receiver asks for it again: a refused connection, a connection not
+  made within 5 seconds, a host name that cannot be resolved, a `429` (its
+  `Retry-After` is honoured up to 30 seconds) or a `5xx`.
+- No answer within 10 seconds after the request was sent, or another
+  connection error once the request may have reached the receiver (a dropped
+  connection, for example), is not retried: the platform may already have
+  posted the message, and sending it again would post it twice. That message
+  is lost and counts as a failed delivery
+  ([Limitations](LIMITATIONS.md#chat-and-webhook-notifications) item 71). Any
+  other answer, a `3xx` or another `4xx`, is not retried either.
+- After three failed deliveries in a row to a channel (a delivery is one
+  message with its retries), **Manage Jenkins** shows administrators a warning
+  that names the channel, when the failures began, how many deliveries failed
+  and the last HTTP status or failure kind, with a **Review channels** button.
+  The time is given in the Jenkins server's time zone, which it names, like the
+  times on the other Batch Control pages. While the channel is listed, each
+  message gets one attempt without retries.
+  The channel's next successful delivery clears the warning. A missing
+  credential, a credential that is not Secret text or is empty, and a URL that
+  is not `http` or `https` count as failed deliveries.
+- Each failure is logged at `WARNING` (logger
+  `io.jenkins.plugins.batchcontrol.ops`) with the channel, the event, the
+  request id, the HTTP status and at most the URL's scheme and host; never the
+  URL itself, the message or the response.
+- Deliveries go through the proxy configured in Jenkins, its no-proxy hosts
+  included.
+- Deliveries are not audit records: like e-mails, they do not appear in the
+  history.
+- The timeouts and the retry delays are system properties:
+  `io.jenkins.plugins.batchcontrol.ops.WebhookPoster.connectTimeoutSeconds`
+  (default 5), `.requestTimeoutSeconds` (10), `.retryDelaysMillis`
+  (`2000,10000`) and `.retryAfterCapSeconds` (30). They apply to every channel.
+  `.retryDelaysMillis` sets the delays of the two retries; a delivery is never
+  retried more than twice, so entries after the second are ignored, with one
+  `WARNING` in the log naming the property.
+
+![The warning on Manage Jenkins: Batch Control: these chat and webhook channels failed their last deliveries, so approvers may not hear about requests through them. Each stays listed until a message to it is delivered again. A frame surrounds the channel's line: Channel r31-fail: not delivered since 2026-12-18 11:31:01 KST (3 deliveries in a row). Last failure: HTTP 500. Below it: Check that the channel's credential still exists, is Secret text and holds the current webhook URL, then use Send test message on the channel. A Review channels button and a close button (×) are on the right.](images/chat-channel-warning.png)
+
+The failure warning and the messages still waiting in a channel's queue (at
+most 1,000) are kept in memory and do not survive a restart
+([Limitations](LIMITATIONS.md#chat-and-webhook-notifications)).
+
+Saving a change to a channel takes effect with the next event. Removing or
+renaming a channel, or saving a change to any of its settings under the same
+name, drops the messages still queued for it and clears its warning; a message
+already being sent finishes. Saving the page without changing a channel leaves
+its queue and its warning alone.
 
 ## Limitations
 
@@ -651,6 +1184,14 @@ run, with job names, parameter values, reasons and decision comments, to any
 holder, with no `Item/Read` check. It also authorizes acknowledging and
 resolving incidents, so a read-only auditor account can close them.
 
+### Everyone in a chat channel reads its messages
+
+A chat channel's membership is not governed by Jenkins permissions. Every
+message names the job or scope, the requester and the approvers, and the reason
+too when the channel includes it. Post to a private channel, and use the folder
+filter so that a team's channel receives only that team's jobs
+([Limitations](LIMITATIONS.md#chat-and-webhook-notifications) item 59).
+
 ### Out of scope by design
 
 Bypass by `Overall/Administer`, detecting edits made directly on disk,
@@ -676,5 +1217,7 @@ changes to Pipeline scripts kept in Git.
 
 Deliberately not in this release: a REST API, and approval events exported to
 the Audit Log plugin; sequential multi-stage approval chains (today's designated
-set is decided by whichever member acts first). The global configuration and the
-authorization strategy variants already round-trip through JCasC.
+set is decided by whichever member acts first); chat messages addressed to each
+approver personally (a Slack direct message, or a mention of the person) rather
+than to a shared channel. The global configuration and the authorization
+strategy variants already round-trip through JCasC.

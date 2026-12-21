@@ -19,6 +19,7 @@ import io.jenkins.plugins.batchcontrol.queue.ApprovedCause;
 import io.jenkins.plugins.batchcontrol.security.BatchControlPermissions;
 import io.jenkins.plugins.batchcontrol.store.BatchClock;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -219,7 +220,8 @@ public class UnsavedExecutionRecoveryTest {
      * write) -> after the restart the request is EXECUTED in memory and on disk (startup recovery
      * recorded it), no second build, next build number still 2, nothing queued; past the approved-run
      * timeout (judged from the recovery) the periodic work does not expire it: no EXPIRED status, no
-     * "not start" text, no EXPIRED notice, still one build.
+     * "not start" text, no EXPIRED notice, still one build. The restarted session first waits until the
+     * recovery, which runs from a timer after startup, has acted on the request (note 395).
      */
     @Test
     public void t_04_24_startupRecoveryRecordsExecutedForARequestWhoseBuildExists() throws Throwable {
@@ -257,6 +259,11 @@ public class UnsavedExecutionRecoveryTest {
 
         session.then(r -> {
             secure(r);
+            // the recovery runs from a timer after startup: wait until it has acted on the request, in
+            // memory and in the stored file, before judging what it did (note 395)
+            RecoveryWaitFixtures.awaitLeftApproved("the APPROVED request whose build #1 exists", id.get());
+            RecoveryWaitFixtures.await("the restart recovery must also store a state other than APPROVED for " + id.get(),
+                    () -> !storedSays(file.get(), "APPROVED"), () -> "the stored file still says APPROVED");
             r.waitUntilNoActivity();
             r.jenkins.getQueue().scheduleMaintenance();
             r.waitUntilNoActivity();
@@ -381,6 +388,15 @@ public class UnsavedExecutionRecoveryTest {
                 .resolve(id + ".xml");
         assertTrue(Files.isRegularFile(file), "fixture: the request is stored at the documented location " + file);
         return file;
+    }
+
+    /** Whether the stored file says {@code status} now (the shape {@link #assertStoredStatus} reads). */
+    private static boolean storedSays(Path file, String status) {
+        try {
+            return Files.readString(file, StandardCharsets.UTF_8).contains("<status>" + status + "</status>");
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
     private static void assertStoredStatus(Path file, String status, String message) throws IOException {

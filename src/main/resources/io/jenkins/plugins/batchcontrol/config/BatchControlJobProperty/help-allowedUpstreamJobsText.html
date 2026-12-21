@@ -1,3 +1,3 @@
 <div>
-  Full names of upstream jobs allowed to trigger this job, one per line. Only effective when upstream blocking is enabled; if empty, all upstream triggers are blocked while blocking is on.
+  Full names of upstream jobs allowed to trigger this job, one per line. Only effective when upstream blocking is enabled; if empty, all upstream triggers are blocked while blocking is on. Listing a job trusts whatever can start it, transitively: a person who may build it, its timer and any job that calls it can all start this job through it without a run request.
 </div>

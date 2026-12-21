@@ -26,6 +26,7 @@
 # Surefire run of the ten earlier groups.
 #   run requests               33 classes  ~2,360 s  11.4 / 12.8 min
 #   run approval and mail      28 classes  ~2,310 s  11.5 / 12.9 min
+#   chat and webhook channels  13 classes  ~1,040 s   ~5 min (not measured, see below)
 #   activation and new jobs    28 classes  ~2,580 s  12.0 / 13.3 min
 #   incidents refusals reruns  21 classes  ~2,300 s  11.6 / 11.8 min
 #   permission windows         33 classes  ~2,650 s  12.3 / 13.2 min
@@ -40,6 +41,12 @@
 # classes of its group, so it starts at once. The last two groups were one, "parameters and
 # ui", until D2: with D2's classes it came out at 16.7 / 17.9 min in the same model, against
 # 14.2 min (mean of the four jobs) measured without them.
+# "chat and webhook channels" (D-88) is its own group rather than part of "run approval and
+# mail": its 13 classes (~109 tests) post over real HTTP to a local receiver, one creates
+# ~1,600 requests, one waits 10-15 s and one restarts Jenkins, and that group is already
+# among the slowest. Its classes had no CI or timed local run yet: the estimate is the mean
+# class time of the runs above (~80 s: ~25,500 s over the 317 classes in the table) times 13.
+# Replace it with measured times after the first Build run.
 #
 # .github/scripts/test-shards.py check fails the workflow when a test class matches no
 # group or more than one group, when a group matches no class and when a pattern matches
@@ -62,12 +69,17 @@ DiscoverOnlyRequestScreenTest ExpiryAndCancelTest MissedInvalidationGapTest
 QueuedApprovedRunExpiryTest
 DecidedRequest*Test
 MultiApproverTest PendingCountTest QueueBlockTest RunControlUsabilityTest
-DeprecatedUserCauseTest
+DeprecatedUserCauseTest UpstreamEntryPointTest
 DecisionAreaTest
 RejectConfirmationTest
 OwnerScenario*Test
 # notifications
 EmailNotification*Test ExpiryNoticeIsolationTest Notification*Test
+
+[chat and webhook channels]
+# D-88: Slack, Teams, Google Chat and generic webhook channels (ChannelFixtures and
+# ChannelPayloads are helpers, not tests)
+Channel*Test
 
 [activation and new jobs]
 Activation*Test

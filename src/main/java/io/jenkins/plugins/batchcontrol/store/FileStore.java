@@ -70,6 +70,7 @@ import java.util.function.ToLongFunction;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import jenkins.model.Jenkins;
+import jenkins.security.ExtendedReadRedaction;
 import net.sf.json.JSONNull;
 import net.sf.json.JSONObject;
 import org.kohsuke.accmod.Restricted;
@@ -1033,8 +1034,24 @@ public final class FileStore implements Store {
         return months;
     }
 
+    /**
+     * Attaches the stored diff of {@code record} with every registered {@link ExtendedReadRedaction}
+     * applied (SPEC item 9, section 6): a patch written before they were applied on write may hold
+     * values they redact, and records are append-only, so the patch is redacted when read. If a
+     * redaction fails, the record is read without a diff.
+     */
     private void attachDiff(ChangeRecord record) {
-        record.setDiff(readTextOrNull(PathCodec.resolveUnder(diffDir(), record.getId() + ".patch")));
+        String diff = readTextOrNull(PathCodec.resolveUnder(diffDir(), record.getId() + ".patch"));
+        if (diff != null) {
+            try {
+                diff = ExtendedReadRedaction.applyAll(diff);
+            } catch (RuntimeException e) {
+                LOGGER.log(Level.WARNING, "Cannot redact the diff of change record " + record.getId()
+                        + "; it is read without a diff", e);
+                diff = null;
+            }
+        }
+        record.setDiff(diff);
     }
 
     // ---------------------------------------------------------------- incidents

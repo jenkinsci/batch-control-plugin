@@ -47,7 +47,9 @@ newer sections in English.
    control is off, are activated. A job **created** while run control is on is
    the exception: it starts not activated (item 39) and with cron and upstream
    blocked (item 13), so this applies to it only once an approver has activated
-   it and, for cron and upstream, somebody has cleared the switches.
+   it and, for cron and upstream, somebody has cleared the switches. Whether
+   an upstream trigger passes does not depend on what started the chain that
+   reached it, a person's Build Now included (item 58).
 4. **A blocked job called from a Pipeline `build` step fails its caller.** When
    a protected job is refused at queue entry, the upstream job ends as `FAILURE`.
    This happens even with `wait: false`; it is Jenkins' behaviour, not a choice
@@ -64,9 +66,92 @@ newer sections in English.
    folder itself can still create or delete them, through the indexing that
    its save starts (item 11).
 7. **Blocking happens only at queue entry.** Nothing the plugin does interrupts
-   a build that is already running: not flipping a global switch, not toggling a
-   job property, not changing the job's configuration, and not a permission
-   window expiring mid-build.
+   a build that has started (for an approved run, once its request is
+   `EXECUTED`): not flipping a global switch, not toggling a job property, not
+   changing the job's configuration, not renaming, moving or deleting the job,
+   and not a permission window expiring mid-build. Core's own interrupt of the
+   builds of a deleted job still applies.
+
+   The exception is a build that is starting (issue #206). A rename or move
+   (item 30, D-21) or a delete (D-87, issue #38) ends the job's open run
+   requests `INVALIDATED`, and that can happen in the short window after an
+   executor has taken an approved run off the queue and before its build has
+   started. On a Freestyle job, or any other `AbstractBuild` job, the build is
+   then stopped before its workspace, SCM checkout, build wrappers and build
+   steps. It ends `ABORTED`, and its log and build page show `Aborted by Batch
+   Control: approved run request <id> was invalidated before its build
+   started (<reason>)`. The request stays `INVALIDATED` and links no build.
+   Post-build publishers still run, with result `ABORTED`, as for any aborted
+   build. So a delete in the window ends the request `INVALIDATED`, not
+   `EXECUTED`, and none of the build's steps run; until #206 the first step
+   could run while the delete waited.
+
+   A Pipeline run is not stopped in that window. It goes on as before, and
+   after a rename or move its request stays `INVALIDATED` with no build
+   linked, so the record and the run disagree. Nothing is stopped with run
+   control off or on a job that does not require approval. The window is very
+   short: core's own rename page refuses a rename while a build is starting
+   ("Unable to rename a job while it is building"), so a rename in the window
+   comes from a script, Job DSL or another plugin. The folders plugin's Move
+   action has no such check.
+
+<!-- Item 58 was added after 57 and sits here by topic. The comment ends the list so that it renders as 58, not 8. -->
+
+58. **The upstream gate reads only the job directly above, not what started
+    the chain.** A Pipeline `build` step submits the job it calls with one
+    upstream cause naming the calling build; the cause that started the chain
+    (a person's Build Now, a timer) is nested inside it. The gate judges a
+    submission by its own cause (D-47), so on the called job the run is
+    unattended whoever started the chain: it needs the job's activation
+    (D-46), and `blockUpstream` and `allowedUpstreamJobs` are matched against
+    the job directly above (D-16). Neither the root of the chain nor any job
+    between the root and the job directly above is read. Measured with
+    `build job: ..., wait: false` over one and two hops, with builds running
+    as SYSTEM, Jenkins' default (T-06-115..118):
+
+    - A person who may build an unprotected job that calls a protected one
+      gets the protected job run without a request, with the values the
+      calling script passes, while their own submission of the protected job
+      is refused. The person in these tests held no permission on the
+      protected job; the `build` step's own `Item/Build` check on it did not
+      involve them, since the calling build ran as SYSTEM.
+    - Listing a job in `allowedUpstreamJobs` trusts whatever can start it,
+      transitively. With only B listed on P, and A calling B, which calls P,
+      P runs whoever starts A; once A calls P directly, its call is refused
+      whoever starts A, and A ends as `FAILURE` (item 4).
+    - `approvalRequired` on the calling job stops a person's Build Now of it,
+      not its timer, and its timer run still runs the protected job.
+
+    A protected job is therefore exposed to every job allowed to call it and
+    to every job that can start one of those: to whoever may build them, to
+    their timers and other triggers, and to whoever can change their scripts,
+    which decide what is called and with which values. An edit to a job's
+    configuration is recorded with its diff (SPEC item 9), and while change
+    control is on a user without standing `Item/Configure` makes one only
+    through an approved window; a Pipeline script kept in Git is out of scope
+    by design. What narrows the exposure is `blockUpstream` on the protected
+    job, with a list naming only trusted calling jobs, and `approvalRequired`
+    (with `blockTimer` where the timer must not call it either) on each
+    calling job whose manual run should need approval.
+
+    The gate does not walk the chain. A submission made by a `build` step in
+    the middle of a build cannot be tied to a run request, so refusing a
+    chain that a person started would only fail the calling build (item 4),
+    not send it to approval. Nor is the root a reliable signal: core keeps
+    nested upstream causes only to a depth of 10 and 25 entries (a
+    `DeeplyNestedUpstreamCause` after that), drops the causes of an upstream
+    build already seen in the chain, and a queue item that merged a timer
+    submission with a person's carries both causes.
+
+    The audit history has a gap here: the protected job's run record has
+    cause `UPSTREAM` and an empty user, and the person appears only on the
+    record of the job they started. Jenkins' build page of the protected job
+    shows the chain ("Started by upstream project … originally caused by …").
+    Not tested: builds running under Authorize Project as the triggering user
+    or another account, where the `build` step's own `Item/Build` check on the
+    called job could refuse the call before the gate is asked; and other ways
+    of calling a job (a Freestyle "Build other projects" trigger,
+    Parameterized Trigger, a `build` step with `wait: true`).
 
 ## The authorization strategy
 
@@ -460,6 +545,32 @@ from scripts.
     Their runs are still recorded. They are *not* exempt from activation: it is
     carried by their computed folder (item 39).
 
+<!-- Item 59 was added after 58 and sits here by topic. The comment ends the list so that it renders as 59, not 15. -->
+
+59. **On the first start after upgrading, a job that holds more than one
+    Batch Control property keeps only the newest.** Before issue #205 was
+    fixed, a Pipeline `properties([batchControl(...)])` step added a second
+    copy to a job that already had the property (every job created while run
+    control is on has one). The configure page showed the step's copy, while
+    the older copy stayed in force until the job's next build. The step now
+    replaces the property as a configure-page save does
+    ([user guide](USER-GUIDE.md#4-configure-jobs)), and on the first start
+    after upgrading each job that still holds more than one copy keeps only
+    the newest: the one its configure page showed, and the one its next build
+    would have applied anyway. Each such job gets one INFO line in the
+    controller log from
+    `io.jenkins.plugins.batchcontrol.listener.NewestJobPropertyListener`
+    naming the job and, while either control is on, one `CONFIGURE` record by
+    SYSTEM whose diff shows the settings that were dropped. A job with one
+    copy is not touched.
+
+    This can relax a job whose older, enforced copy was stricter than the
+    shown one: for example, a job still locked as created (item 13) whose
+    step had cleared `approvalRequired` no longer needs a run request for a
+    person's Build. If you used the `properties` step to set Batch Control,
+    look at those `CONFIGURE` records by SYSTEM on **Change Records** after
+    upgrading.
+
 ## Secrets
 
 15. **Console-log masking has a detection limit.** When an incident's log tail is
@@ -739,7 +850,10 @@ from scripts.
     executing against a job under a different name. This is deliberate, but it
     means a rename during a busy approval queue silently costs the requesters
     their pending requests, and they have to file them again. A request whose
-    file cannot be read at that moment is handled as item 32 describes.
+    file cannot be read at that moment is handled as item 32 describes. An
+    approved run that an executor is already starting at that moment is
+    stopped before its build steps and ends `ABORTED`, except in a Pipeline
+    (item 7).
 31. **No rate limiting, and the instance-wide upload limit is Jenkins' own.**
     There is a size cap on a reason (4,000 characters) and on every textual
     value a run request stores (10,000 characters per parameter), the plaintext
@@ -1174,6 +1288,158 @@ code does on purpose.
     or `GRANT_EXPIRING` message still carries its
     subject and reason text but no link, rather than guessing one from the
     request that triggered it (security-08 S-04, D-36).
+
+## Chat and webhook notifications
+
+These concern the Slack, Microsoft Teams, Google Chat and generic webhook
+channels ([user guide](USER-GUIDE.md#chat-and-webhook-notifications), D-88).
+"Design section" refers to
+[`DESIGN-CHAT-NOTIFICATIONS.md`](DESIGN-CHAT-NOTIFICATIONS.md).
+
+59. **Everyone in a chat channel reads its messages, whatever their Jenkins
+    permissions.** A Jenkins page or a Batch Control e-mail reaches only the
+    people the plugin chose; a chat channel's membership is managed in the
+    chat tool, and Jenkins knows nothing of it. Every message names the job
+    (or the change request's scope), the requester and the designated
+    approvers, because a message without the job cannot be triaged. The
+    reason and the detail lines are left out unless the channel's **Include
+    the request's reason and details** is on, for this reason: the reason is
+    free text written for the approvers and may hold ticket numbers, customer
+    names or other data not meant for a wider audience. The same applies to a
+    generic webhook's receiver and to whatever it passes the document on to.
+    Post to a private channel whose members may read these names, and use the
+    folder filter so that a team's channel receives only that team's jobs
+    (D-88, design section 6).
+60. **Microsoft Teams accepts a message before it renders it.** A Workflows
+    webhook answers HTTP 202 once it has taken the request, before the flow
+    posts the card. If the flow fails afterwards, the error appears only in
+    the flow's run history in Workflows: Batch Control has counted the
+    delivery as successful, so nothing shows in Jenkins and the failure
+    warning on Manage Jenkins is not raised. The test button therefore says
+    "accepted by Teams" rather than "delivered". When a test answers 202 and
+    nothing appears in the channel, look at the flow's run history (design
+    section 8).
+61. **A chat message links to the request only when the Jenkins URL is
+    configured.** As with e-mail (item 38), the link is built from the URL
+    set under Manage Jenkins → System (Jenkins Location) and never guessed
+    from the request. Without it, a message still names the request id and
+    the job, and approvers find the request under **Batch Control**; the
+    generic webhook sends `"url": null`.
+62. **Rendering on the real Slack, Teams and Google Chat services is not
+    tested in CI.** The build checks the JSON each channel type sends (its
+    structure, which field each value goes into, the escaping and the
+    neutralisation of item 63) against a local receiver, but it holds no
+    webhook of a real workspace. How each platform displays the message, and
+    whether its client still turns some text into a link, a mention or
+    formatting, is checked only by hand against real workspaces, not on every
+    build. A change on the platform's side can break a message's appearance
+    without any Batch Control test failing (security-41 S-41-10). A check on
+    2026-12-19 compared the Slack, Teams and Google Chat bodies captured from a
+    running Jenkins with the Adaptive Card schema, the Google Chat API
+    discovery document and Slack's Block Kit rules and found nothing a
+    platform would reject, but how the real services render them is still
+    unverified.
+63. **Web addresses, domain names and e-mail addresses in user text do not
+    paste back exactly.** So that a chat client cannot turn user-written text
+    into a working link, the Slack, Teams and Google Chat messages put an
+    invisible U+2060 WORD JOINER inside every `://`, after a `.` that has a
+    letter or digit before it and a letter after it, and after an `@` between
+    letters or digits, in every value a user controls: the reason, the detail
+    lines, display names and the job or scope. Bidirectional control
+    characters are removed from the same values, so that a name cannot
+    reorder itself to read as another. The text looks unchanged, but a link,
+    domain, e-mail address or file name (`report.csv`) copied from a message
+    carries the invisible character: a pasted link does not open, and a chat
+    search may not find the word. Copy such text from the request's page in
+    Jenkins instead. The plugin's own link to the request is not altered, and
+    the generic webhook sends every value unchanged (security-41 S-41-01,
+    S-41-02).
+64. **The failure warning is held in memory.** The count of failed deliveries
+    behind the "chat and webhook channels failed their last deliveries"
+    warning on Manage Jenkins is not stored, so a restart clears both the
+    warning and the count. A channel that was failing before the restart is
+    shown again only after three more failed deliveries, and until then each
+    of its messages is retried as usual. Deliveries are not audit records
+    either: like e-mails, they do not appear in the Batch Control history.
+65. **Messages waiting to be sent are lost on a restart.** Each channel's
+    queue is in memory. When Jenkins shuts down, the messages still waiting
+    are dropped (their number is logged), a delivery in progress is
+    interrupted, and nothing is sent again after the restart. The messages
+    queued for a channel are also dropped when an administrator removes or
+    renames the channel, or saves a change to any of its settings under the
+    same name; one already being sent then finishes. The requests
+    themselves are not affected, and approvers still find them under
+    **Batch Control**.
+66. **Each channel's queue holds at most 1,000 messages.** When an endpoint
+    is slow or failing and 1,000 messages are already waiting for it, every
+    further message for that channel is dropped and logged at `WARNING`
+    ("The delivery queue of channel '…' is full or shutting down; dropping
+    the … message of request …"), until the queue drains. Other channels and
+    the e-mail are not affected (design section 8, D-36).
+67. **A requester can flood a channel.** Every request event is posted, so a
+    user who files and withdraws requests in a loop produces two messages per
+    round in every channel that subscribes to those events, and a Slack
+    channel with a user group mentions the whole group each time. Enough of
+    them fill the channel's queue (item 66), and legitimate messages are then
+    dropped. E-mail has the same exposure, there is no rate limit (item 31),
+    and every request is attributable in the history. Taking
+    `BatchControl/Request` from the user stops it; unchecking **Request
+    cancelled** on a channel halves it there (security-41 S-41-08).
+68. **A proxy that needs Basic authentication for HTTPS may block
+    deliveries.** Deliveries use Java's built-in HTTP client with the proxy
+    configured in Jenkins, its no-proxy hosts included. The JDK disables
+    Basic authentication for tunnelling HTTPS through a proxy by default
+    (the system property `jdk.http.auth.tunneling.disabledSchemes`, whose
+    default is `Basic`), so such a proxy may refuse the connection and every
+    delivery fail. Starting Jenkins with
+    `-Djdk.http.auth.tunneling.disabledSchemes=` (an empty value) may be
+    needed. This is a JDK setting rather than a Batch Control one, and it has
+    not been verified against such a proxy.
+69. **Channel names are compared case-sensitively.** Every channel needs a
+    name of its own, and a save or a JCasC import with a duplicate is
+    refused, but the comparison respects case after trimming spaces, so
+    `Ops` and `ops` are two different channels. They are delivered and
+    tracked separately; only the log and the failure warning, which name
+    channels, then tell them apart by case alone. The configuration page's
+    mark for a name another channel also has follows the same comparison, so
+    it does not mark them either. Choose names that differ by more than case.
+70. **A channel's folder filter is matched by name.** The filter compares
+    the request's job full name or change scope with the folder's full name
+    as typed. When the folder is renamed or moved, its requests no longer
+    match and the channel stops receiving them, and a new folder created
+    under the old name takes its place in the filter. Update the channel's
+    **Folder** field when you rename or move the folder.
+71. **A message whose request may have reached the receiver is not sent
+    again.** A delivery is retried, at most twice, only when the message
+    cannot have been posted yet or the receiver asks for it again: a refused
+    connection, a connection not made within the connect timeout (5 seconds),
+    a host name that cannot be resolved, an HTTP 429 or a 5xx. When no answer
+    arrives within the request timeout (10 seconds) after the request was
+    sent, or the connection fails in another way once the request may have
+    reached the receiver (a dropped connection, for example), Batch Control
+    cannot tell whether the message was posted, and sending it again could
+    post it twice. It therefore makes no further attempt: the message is
+    lost, logged at `WARNING` as `timed out` or `connection failed`, and
+    counted as a failed delivery toward the failure warning (item 64). The
+    choice favours each subscribed event reaching a channel once over every
+    event reaching it. A receiver that answers slowly, such as a relay that
+    does its work before answering, therefore loses messages: a generic
+    webhook receiver should answer first and work afterwards. The request
+    timeout is the system property
+    `io.jenkins.plugins.batchcontrol.ops.WebhookPoster.requestTimeoutSeconds`,
+    which applies to every channel. The retry delays,
+    `io.jenkins.plugins.batchcontrol.ops.WebhookPoster.retryDelaysMillis`
+    (`2000,10000`), use at most their first two entries: a delivery is never
+    retried more than twice, and further entries are ignored with one
+    `WARNING` naming the property (SPEC 13, D-88).
+72. **Google Chat's Open request button needs an HTTPS Jenkins URL.** Google
+    Chat converts an `http://` link on a card's button into `https://`, so
+    with a Jenkins URL (Manage Jenkins → System, Jenkins Location) that
+    starts with `http://`, the button opens the same address over HTTPS. It
+    works only if Jenkins answers there; otherwise the page does not load,
+    and approvers find the request under **Batch Control**. Batch Control
+    sends the configured link unchanged; the conversion is Google's (design
+    section 8).
 
 ## Activation and other plugins' buttons
 

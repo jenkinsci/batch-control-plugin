@@ -115,7 +115,8 @@ public final class NotificationDispatcher {
                     ? List.of(RunRequestService.REQUESTER_LACKS_BUILD_NOTICE) : null;
             dispatch(event, new Notification(Notification.KIND_RUN, request.getId(),
                     request.getJobFullName(), request.getRequester(), request.getReason(), recipients,
-                    url("batch-control/requests/" + request.getId() + "/"), null, null, notices));
+                    url("batch-control/requests/" + request.getId() + "/"), null, null, notices,
+                    request.getApprovers(), actor(event, request.getDecidedBy())));
         } catch (RuntimeException e) {
             LOGGER.log(Level.WARNING, "Could not build the " + event + " notification of run request "
                     + request.getId(), e);
@@ -158,7 +159,8 @@ public final class NotificationDispatcher {
             }
             dispatch(event, new Notification(Notification.KIND_GRANT, request.getId(),
                     request.getScope().getFullName(), request.getRequester(), request.getReason(),
-                    recipients, url("batch-control/grants/" + request.getId() + "/"), null, details));
+                    recipients, url("batch-control/grants/" + request.getId() + "/"), null, details, null,
+                    request.getApprovers(), actor(event, request.getDecidedBy())));
         } catch (RuntimeException e) {
             LOGGER.log(Level.WARNING, "Could not build the " + event + " notification of grant request "
                     + request.getId(), e);
@@ -174,7 +176,8 @@ public final class NotificationDispatcher {
             List<String> recipients = recipientsFor(event, request.getApprovers(), request.getRequester());
             dispatch(event, new Notification(Notification.KIND_ACTIVATION, request.getId(),
                     request.getJobFullName(), request.getRequester(), request.getReason(), recipients,
-                    url("batch-control/activations/" + request.getId() + "/"), request.getAction().name()));
+                    url("batch-control/activations/" + request.getId() + "/"), request.getAction().name(), null,
+                    null, request.getApprovers(), actor(event, request.getDecidedBy())));
         } catch (RuntimeException e) {
             LOGGER.log(Level.WARNING, "Could not build the " + event + " notification of activation request "
                     + request.getId(), e);
@@ -194,7 +197,8 @@ public final class NotificationDispatcher {
             dispatch(event, new Notification(Notification.KIND_RUN, request.getId(), request.getJobFullName(),
                     request.getRequester(), request.getReason(),
                     endRecipients(event, request.getApprovers(), request.getRequester(), wasPending),
-                    url("batch-control/requests/" + request.getId() + "/"), null, endDetails(reason)));
+                    url("batch-control/requests/" + request.getId() + "/"), null, endDetails(reason), null,
+                    request.getApprovers(), actor(event, request.getDecidedBy())));
         } catch (RuntimeException e) {
             LOGGER.log(Level.WARNING, "Could not build the " + event + " notification of run request "
                     + request.getId(), e);
@@ -211,7 +215,8 @@ public final class NotificationDispatcher {
             dispatch(event, new Notification(Notification.KIND_GRANT, request.getId(),
                     request.getScope().getFullName(), request.getRequester(), request.getReason(),
                     endRecipients(event, request.getApprovers(), request.getRequester(), wasPending),
-                    url("batch-control/grants/" + request.getId() + "/"), null, details));
+                    url("batch-control/grants/" + request.getId() + "/"), null, details, null,
+                    request.getApprovers(), actor(event, request.getDecidedBy())));
         } catch (RuntimeException e) {
             LOGGER.log(Level.WARNING, "Could not build the " + event + " notification of grant request "
                     + request.getId(), e);
@@ -226,7 +231,7 @@ public final class NotificationDispatcher {
                     request.getJobFullName(), request.getRequester(), request.getReason(),
                     endRecipients(event, request.getApprovers(), request.getRequester(), wasPending),
                     url("batch-control/activations/" + request.getId() + "/"), request.getAction().name(),
-                    endDetails(reason)));
+                    endDetails(reason), null, request.getApprovers(), actor(event, request.getDecidedBy())));
         } catch (RuntimeException e) {
             LOGGER.log(Level.WARNING, "Could not build the " + event + " notification of activation request "
                     + request.getId(), e);
@@ -252,6 +257,25 @@ public final class NotificationDispatcher {
             recipients.removeIf(id -> io.jenkins.plugins.batchcontrol.model.Approvers.sameUser(id, actor));
         }
         return new ArrayList<>(recipients);
+    }
+
+    /**
+     * D-88: who caused the event, for {@link Notification#getActor()}: the user recorded on the
+     * request as {@code decidedBy} for APPROVED, REJECTED and CANCELLED (every cancel path records
+     * the canceller there, e2e-03 DEF-13), never the thread's current authentication (R7); nobody
+     * for the events no user causes (expiry, invalidation, reminders, creation and approver
+     * changes, whose author is the requester).
+     */
+    @CheckForNull
+    static String actor(NotificationEvent event, @CheckForNull String decidedBy) {
+        switch (event) {
+            case APPROVED:
+            case REJECTED:
+            case CANCELLED:
+                return decidedBy;
+            default:
+                return null;
+        }
     }
 
     private static List<String> endDetails(@CheckForNull String reason) {
@@ -303,7 +327,7 @@ public final class NotificationDispatcher {
                     holder == null ? Collections.emptyList() : List.of(holder),
                     url("batch-control/grants/" + requestId + "/"), null,
                     grantDetails(grant.getItemKind(), grant.getActions(), 0, grant.getCreateNamePattern()),
-                    notices));
+                    notices, request == null ? null : request.getApprovers(), null));
         } catch (RuntimeException e) {
             LOGGER.log(Level.WARNING, "Could not build the GRANT_EXPIRING notification of grant "
                     + grant.getId(), e);
@@ -385,12 +409,14 @@ public final class NotificationDispatcher {
     }
 
     /**
-     * The link to the request page from the configured Jenkins URL only, or {@code null} when none
-     * is configured (security-08 S-04): {@code Jenkins#getRootUrl()} would fall back to the current
-     * request's {@code Host}/{@code X-Forwarded-Host}, which the requester controls.
+     * A link below the configured Jenkins URL only, or {@code null} when none is configured
+     * (security-08 S-04): {@code Jenkins#getRootUrl()} would fall back to the current request's
+     * {@code Host}/{@code X-Forwarded-Host}, which the requester controls. The only builder of a
+     * Jenkins link in notifications: the request pages here, the test button's sample
+     * ({@link ChannelMessage#sample()}).
      */
     @CheckForNull
-    private static String url(String path) {
+    static String url(String path) {
         if (Jenkins.getInstanceOrNull() == null) {
             return null;
         }
@@ -410,7 +436,17 @@ public final class NotificationDispatcher {
             LOGGER.log(Level.WARNING, "Could not look up notifiers for " + event, e);
             return;
         }
-        if (notifiers.isEmpty() || notification.getRecipients().isEmpty()) {
+        // D-88 (spec review m-4): the channel notifier takes part only while a channel is configured,
+        // so an instance with neither Mailer nor a channel queues no background task at all.
+        notifiers.removeIf(notifier -> notifier instanceof ChannelNotifier
+                && !((ChannelNotifier) notifier).hasChannels());
+        if (notification.getRecipients().isEmpty()) {
+            // D-88: a channel posts to a shared audience and receives each subscribed event whoever
+            // the recipients are; every other notifier (the e-mail among them) is still called only
+            // when there is someone to notify, exactly as before.
+            notifiers.removeIf(notifier -> !(notifier instanceof ChannelNotifier));
+        }
+        if (notifiers.isEmpty()) {
             return;
         }
         Jenkins jenkins = Jenkins.getInstanceOrNull();

@@ -55,6 +55,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * across a restart): the ordering was seen once on ci.jenkins.io (Windows, JDK 21) through
  * T-05-131's guard; this row reproduces it on every run.
  *
+ * <p>The restarted session waits until the request has left APPROVED before it waits for the queue
+ * to drain: the recovery submits from a timer after startup, which may be after the test body has
+ * started (matrix note 395).
+ *
  * <p>Written from docs/SPEC.md item 4, docs/TEST-MATRIX.md (T-RT-17, T-05-131), docs/ARCHITECTURE.md
  * section 2 and core 2.568.3's {@code Queue#init} and {@code Queue#load} (no src/main knowledge).
  */
@@ -116,6 +120,9 @@ public class RequestRecoveryBeforeQueueRestoreTest {
         QueueRestoreHold.arm(JOB);
         try {
             session.then(r -> {
+                // the recovery submits from a timer after startup (issue #200), possibly after this body
+                // has started; wait for its effect before waiting for the queue to drain (note 395)
+                RecoveryWaitFixtures.awaitLeftApproved("the approved, never queued request " + requestId, requestId);
                 r.waitUntilNoActivity();
                 assertEquals(1, QueueRestoreHold.restoresSeen(),
                         "fixture: the hold must have seen core's queue-restore task (hudson.model.Queue.init) exactly once;"

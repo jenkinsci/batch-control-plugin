@@ -126,3 +126,25 @@
 .batch-control-decision__buttons {
   margin-bottom: var(--section-padding);
 }
+
+/*
+ * D-88 UX-5 (BatchControlGlobalConfiguration/config.jelly): the read-only channel table, whose
+ * name, folder and credential id cells do not wrap, scrolls inside this box on a narrow window
+ * instead of widening the page.
+ */
+.batch-control-scroll-x {
+  overflow-x: auto;
+}
+
+/* Its events cell (a list of event titles) keeps a readable width; the box scrolls instead. */
+.batch-control-channel-events {
+  min-width: 16rem;
+}
+
+/*
+ * D-88 UX-3 (b) (ui/channelList.js): the "same name" error under a channel's Name field, as far
+ * below the field as core puts a field's own check message (.validation-error-area--visible).
+ */
+.batch-control-duplicate-name {
+  margin-top: 0.75rem;
+}
