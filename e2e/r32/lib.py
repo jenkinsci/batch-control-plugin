@@ -340,11 +340,14 @@ return groovy.json.JsonOutput.toJson(out)""")
 
 def entities_now():
     """Every entity of the store as record export sees it: [entity, key, category, open, status, revoked, activated]
-    (ExportingStore.listAllEntities, keyOf, categoryOf, isOpen)."""
+    (ExportingStore.listAllEntities or, since security-42, forEachEntity; keyOf, categoryOf, isOpen)."""
     return facts(f"""def cl = jenkins.model.Jenkins.get().pluginManager.uberClassLoader
 def ES = cl.loadClass('{BC}.store.ExportingStore'); def EF = cl.loadClass('{EX}.ExportFields')
-def now = java.time.Instant.now(); def out = []
-ES.get().listAllEntities().each {{ e ->
+def now = java.time.Instant.now(); def out = []; def es = ES.get(); def all = []
+// listAllEntities until security-42 (S-42-08), forEachEntity since
+if (es.metaClass.respondsTo(es, 'forEachEntity')) es.forEachEntity({{ all << it }} as java.util.function.Consumer)
+else all = es.listAllEntities()
+all.each {{ e ->
   def m = [entity: EF.entityName(e.getClass()), key: ES.keyOf(e), category: ES.categoryOf(e.getClass()), open: ES.isOpen(e, now)]
   if (e.hasProperty('status') && e.status != null) m.status = e.status.toString()
   if (e.hasProperty('revokedAt')) m.revoked = e.revokedAt != null

@@ -13,7 +13,7 @@
 #   variable and is not combined with this one). CASC_JENKINS_CONFIG adds /var/jenkins_export_casc, an empty directory
 #   at the first boot, where r32/export.py section O puts a JCasC file (boot-time JCasC of a database target).
 # * export-db: PostgreSQL 17 with ssl=on and r32/pg_hba.conf (TLS required for every TCP connection, plain TCP
-#   rejected), log_connections on (the driver reads which connections used TLS), database "audit". A second network
+#   rejected; scram-sha-256, but a clear-text password request for the role bc_clear), log_connections on (the driver reads which connections used TLS), database "audit". A second network
 #   alias, export-db-alias, is not in the server certificate (the verify-full hostname failure). No port is published:
 #   the driver runs SQL with `docker exec ... psql` over the local socket. The superuser password is only the image's
 #   requirement; no connection uses it.

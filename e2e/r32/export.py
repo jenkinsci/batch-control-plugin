@@ -2,7 +2,7 @@
 docs/reports/e2e-24.md): record export against a real PostgreSQL 17 with TLS and a real https webhook receiver
 (compose.export.yml), through the real screens, with real container stops and a SIGKILL.
 
-usage: python r32/export.py [ABCDFGHIJLNMKE]   rows: r32/out/export.jsonl, shots: screenshots/run-32/R32-*.png
+usage: python r32/export.py [ABCDFGHIJLNMKEU]   rows: r32/out/export.jsonl, shots: screenshots/run-32/R32-*.png
 (BC_R32_DOC_IMAGES=1 also writes docs/images/record-export-*.png). Needs the stack of compose.export.yml.
 
 Every verdict reads two sides: the rows in PostgreSQL (`docker exec psql` as the superuser, reading only) or the
@@ -14,8 +14,10 @@ browser does not add (as a script or JCasC would), the retention period and the 
 (r30/retention.py). Months: M (now, plugin clock zone), M-1, M-2.
 
 A  arrangement: roles bc_owner (owns every schema), bc_writer (exactly the privileges of design section 11 on tables
-   made from the shipped DDL), bc_noupdate (SELECT and INSERT, no UPDATE), bc_nocreate (USAGE on the empty schema
-   bc_g2), bc_k; their credentials; jobs r32-pay (approval required; DATE, SECRET password parameter) and r32-cfg;
+   made from the shipped DDL), bc_least (those plus SELECT on bc_schema_version and the current tables: what Test
+   connection asks for since security-42), bc_lean (those plus SELECT on bc_event and bc_request_transition),
+   bc_noupdate (SELECT and INSERT, no UPDATE), bc_nocreate (USAGE on the empty schema bc_g2), bc_k, bc_clear (asked
+   for its password in clear text by pg_hba); their credentials; jobs r32-pay (approval required; DATE, SECRET password parameter) and r32-cfg;
    in M-2 and M-1 an administrator's save of r32-cfg, a rejected run request and a run record. [no target: no outbox,
    no connection]. Then, as the administrator in the browser: the "Record export" entry (Incidents and retention,
    after Retention period), Add target lists exactly Database (PostgreSQL) and Webhook, the new block, Test connection
@@ -36,14 +38,17 @@ D  docker stop of PostgreSQL: "Not delivered" with a fixed failure kind, three f
    caught up, every record exactly once.
 F  three blocks added in one save (Everything retained / From M / From now), schemas bc_f_*: exactly the records
    each must have; the open request and window in all three; the radios gone, the sentence names the start point.
-G  Test connection with a role without UPDATE and with one without CREATE on an empty schema; the latter saved:
-   "Not delivered" (SQL state 42501), nothing lost; the DBA grants CREATE, Retry now: caught up. The role with
-   exactly the privileges of design section 11 (tables from the shipped DDL by the owner): Test connection and delivery.
+G  Test connection with the owner of the tables (warns: DELETE, TRUNCATE), a role without UPDATE and one without
+   CREATE on an empty schema; the latter saved: "Not delivered" (SQL state 42501), nothing lost; the DBA grants
+   CREATE, Retry now: caught up. bc_writer (design 11's list), bc_least (what Test connection asks for) and bc_lean
+   (what the writer reads): Test connection and delivery of each.
 H  verify-full to export-db-alias (not in the certificate): SQL state 08006, "Not delivered"; require and verify-ca
-   to it work; disable to a non-loopback host is refused on Save with the reason shown, nothing stored.
+   to it work; a server asking for a clear-text password gets none (08004, no authorised connection); disable to a
+   non-loopback host is refused on Save with the reason shown, nothing stored.
 I  bc_schema_version 2 in bc_main: the target stops, the status names both versions, nothing written; back to 1,
    Retry now: caught up.
-J  webhook target: refusals (no signing secret, http to a non-loopback host); the receiver with a wrong secret:
+J  webhook target: refusals (no signing secret, http to a non-loopback host; names with a space, a leading '.', a
+   Windows device name or another target's name in other case); the receiver with a wrong secret:
    401, sent again, "Not delivered"; the right secret: 204, the body of design section 6, the signature verified
    here too; 503 then 204; 429 with Retry-After 7 honoured; Send test batch in the browser: HTTP 204, export-test,
    "events": [].
@@ -62,6 +67,8 @@ K  (restart) Jenkins stopped, export/targets/k-lost.xml deleted, its role unable
 E  (SIGKILL) a burst of run requests while the targets deliver, docker kill -s KILL, docker start: every target
    caught up, every record exactly once, every entity in its current state, every request Jenkins accepted is in the
    database; casc-db's start point is not applied again (cursor createdAt kept, no new CONFIG_CHANGE).
+U  U+0000 in a build parameter: not in the stored run record, the targets deliver it; a line already on disk with it
+   reaches PostgreSQL with U+FFFD (last: before security-42 it stops every database target).
 Z  cleanup: retention 24, the plugin clock reset, pending r32 requests cancelled, open r32 windows revoked, the JCasC
    file removed, the targets and the r32 credentials removed (a dev stack keeps working).
 """
@@ -79,9 +86,9 @@ from lib import api, check, note, J, Session, psql, qj, q1, gv, facts  # noqa: E
 lib.LOGNAME[0] = "export"
 R, A1, MGR = "requester", "approver-1", "manager"
 PAY, CFGJOB, OLD, AGAIN = "r32-pay", "r32-cfg", "r32-old", "r32-again"
-SCHEMAS = ["bc_main", "bc_diffs", "bc_f_all", "bc_f_month", "bc_f_now", "bc_g1", "bc_g2", "bc_writer", "bc_h", "bc_m",
-           "bc_k", "bc_casc"]
-ROLES = ["bc_owner", "bc_writer", "bc_noupdate", "bc_nocreate", "bc_k"]
+SCHEMAS = ["bc_main", "bc_diffs", "bc_f_all", "bc_f_month", "bc_f_now", "bc_g1", "bc_g2", "bc_writer", "bc_least",
+           "bc_lean", "bc_h", "bc_m", "bc_k", "bc_casc"]
+ROLES = ["bc_owner", "bc_writer", "bc_least", "bc_lean", "bc_noupdate", "bc_nocreate", "bc_k", "bc_clear"]
 CRED = {r: "r32-pg-" + r[3:] for r in ROLES}
 HIST = ["bc_event", "bc_run", "bc_change", "bc_request_transition", "bc_incident_transition"]
 CUR = ["bc_run_request", "bc_grant_request", "bc_activation_request", "bc_grant", "bc_activation_state", "bc_incident"]
@@ -104,15 +111,25 @@ def stored_months():
   .loadClass('{lib.BC}.store.Store').getMethod('get').invoke(null).listStoredMonths()*.toString().sort())""")
 
 
-def append_run(job, number, at_ms):
+def append_run(job, number, at_ms, param_groovy=None):
     """One run record of `job` #number started at `at_ms`, through the plugin's store (filed in that month), as
-    r30/retention.py makes the run record of an earlier month."""
+    r30/retention.py makes the run record of an earlier month. `param_groovy`: a Groovy expression for the value of a
+    parameter P (section U)."""
+    params = f"r.setParameters(['P': {param_groovy}])\n" if param_groovy else ""
     return gv(f"""def cl = jenkins.model.Jenkins.get().pluginManager.uberClassLoader
 def RR = cl.loadClass('{lib.BC}.model.RunRecord'); def CT = cl.loadClass('{lib.BC}.model.CauseType')
 def r = RR.getConstructor(String, String, int.class, CT, String, java.time.Instant, long.class)
   .newInstance('{job}#{number}', '{job}', {number}, Enum.valueOf(CT, 'USER'), 'SUCCESS', java.time.Instant.ofEpochMilli({at_ms}L), 1000L)
-cl.loadClass('{lib.BC}.store.Store').getMethod('get').invoke(null).appendRunRecord(r)
+{params}cl.loadClass('{lib.BC}.store.Store').getMethod('get').invoke(null).appendRunRecord(r)
 return 'appended'""")
+
+
+def raw_run_line(run_id):
+    """The run record line of `run_id` as Jenkins stored it (the text of the line, JSON escapes as written)."""
+    return gv(f"""def d = new File(jenkins.model.Jenkins.get().rootDir, 'batch-control/runs'); def hit = ''
+(d.listFiles() ?: []).findAll {{ it.name.endsWith('.jsonl') }}.sort().each {{ f -> f.eachLine('UTF-8') {{ l ->
+  try {{ if (new groovy.json.JsonSlurper().parseText(l).runId == {json.dumps(run_id)}) hit = l }} catch (e) {{ }} }} }}
+return hit""")
 
 
 def run_retention():
@@ -147,16 +164,52 @@ def timed_request(reason, secret=None, date="2026-12-21"):
 
 
 def all_caught_up(names=None, timeout=150):
+    """Waits until every target of `names` (default: all) is caught up, `timeout` seconds for all of them together."""
     names = names or [t["name"] for t in lib.targets()]
     out = {}
+    end = time.time() + timeout
     for n in names:
-        st = lib.caught_up(n, timeout)
+        st = lib.caught_up(n, max(2, end - time.time()))
         out[n] = (st.get("kind"), st.get("caughtUp"), st.get("lastFailure"))
     return out
 
 
 def cfg_changes_since(since, needle=None):
     return [r for r in lib.records(["CONFIG_CHANGE"], since=since) if needle is None or needle in r["detail"]]
+
+
+def target_changes(detail):
+    """What a CONFIG_CHANGE detail says about the export targets: {name: {"op": added|removed|changed, "kind",
+    "start": "ALL_RETAINED" | "FROM_MONTH YYYY-MM" | "NOW" | None, "fields": [...]}}. Reads both forms: the field-name
+    form of security-42 S-42-04 ("exportTargets: added database target x (start point NOW); changed webhook target y:
+    credentialsId; removed ...") and the earlier one, which listed every target with its settings before and after
+    ("exportTargets: [database(name=x, ..., startPoint=NOW, enabled=true)] -> [...]")."""
+    out = {}
+    for op, kind, name, start, month, fields in re.findall(
+            r"(added|removed|changed) (database|webhook) target ([A-Za-z0-9._-]+)"
+            r"(?: \(start point ([A-Z_]+)(?: (\d{4}-\d{2}))?\))?(?:: ([A-Za-z, ]+?))?(?=; |$)", detail or ""):
+        out[name] = {"op": op, "kind": kind, "start": (start + (" " + month if month else "")) or None,
+                     "fields": [f.strip() for f in fields.split(",") if f.strip()]}
+    m = re.search(r"exportTargets: \[(.*)\] -> \[(.*)\]", detail or "")
+    if not out and m:
+        def entries(text):
+            got = {}
+            for kind, name, rest in re.findall(r"(database|webhook)\(name=([A-Za-z0-9._ -]+?), ([^()]*)\)", text):
+                sp = re.search(r"startPoint=([A-Z_]+)", rest)
+                sm = re.search(r"startMonth=(\d{4}-\d{2})", rest)
+                got[name] = {"kind": kind, "rest": rest,
+                             "start": (sp.group(1) + (" " + sm.group(1) if sm else "")) if sp else None}
+            return got
+        before, after = entries(m.group(1)), entries(m.group(2))
+        for n, e in after.items():
+            if n not in before:
+                out[n] = {"op": "added", "kind": e["kind"], "start": e["start"], "fields": []}
+            elif before[n]["rest"] != e["rest"]:
+                out[n] = {"op": "changed", "kind": e["kind"], "start": None, "fields": ["?"]}
+        for n, e in before.items():
+            if n not in after:
+                out[n] = {"op": "removed", "kind": e["kind"], "start": None, "fields": []}
+    return out
 
 
 def secrets_in(text):
@@ -355,13 +408,18 @@ def sec_A():
           version=ver)
     recs = cfg_changes_since(since, "audit-main")
     detail = recs[-1]["detail"] if recs else ""
-    check("A", "[design 9] one CONFIG_CHANGE by admin names the target and its start point; it holds no password and "
-               "no JDBC URL", len(recs) == 1 and recs[0]["user"] == "admin" and "name=audit-main" in detail
-          and "startPoint=ALL_RETAINED" in detail and not secrets_in(detail) and "jdbc:" not in detail,
-          records=[(r["user"], r["detail"][:400]) for r in recs])
-    values = {"host": "host=export-db", "database": "database=audit", "credential id": CRED["bc_owner"]}
-    check("A", "[design 8 'Recording': CONFIG_CHANGE 'with field names only'; T-14-52 'no URL, address or secret'] the "
-               "record of the new target holds no connection value: not the host, the database or the credential id",
+    tc_a = target_changes(detail)
+    check("A", "[design 9] one CONFIG_CHANGE by admin names the new target and its start point (added database target "
+               "audit-main, Everything retained) and no other target; it holds no password and no JDBC URL",
+          len(recs) == 1 and recs[0]["user"] == "admin"
+          and tc_a == {"audit-main": {"op": "added", "kind": "database", "start": "ALL_RETAINED", "fields": []}}
+          and not secrets_in(detail) and "jdbc:" not in detail,
+          records=[(r["user"], r["detail"][:400]) for r in recs], targets=tc_a)
+    values = {"host": "export-db", "database": "database=audit", "credential id": CRED["bc_owner"], "schema": "bc_main",
+              "TLS mode": "VERIFY_FULL", "port": "5432"}
+    check("A", "[design 8 'Recording': CONFIG_CHANGE 'with field names only'; T-14-52 'no URL, address or secret'; "
+               "security-42 S-42-04] the record of the new target holds no setting value: not the host, port, database, "
+               "schema, TLS mode or credential id",
           recs and not [k for k, v in values.items() if v in detail],
           found=[k for k, v in values.items() if v in detail], detail=detail[:400])
     st = lib.caught_up("audit-main", 150)
@@ -712,10 +770,11 @@ def sec_F():
                      in texts.items()})
     recs = cfg_changes_since(since, "f-month")
     det = recs[-1]["detail"] if recs else ""
-    check("F", "[design 9] one CONFIG_CHANGE names the three new targets with their start points",
-          len(recs) == 1 and "name=f-all" in det and "startPoint=ALL_RETAINED" in det and "name=f-month" in det
-          and f"startPoint=FROM_MONTH, startMonth={mo['m']}" in det and "name=f-now" in det and "startPoint=NOW" in det,
-          detail=det[-900:])
+    tc_f = target_changes(det)
+    check("F", "[design 9] one CONFIG_CHANGE names the three new targets with their start points and changes no other "
+               "target", len(recs) == 1 and {n: (c["op"], c["start"]) for n, c in tc_f.items()} == {
+              "f-all": ("added", "ALL_RETAINED"), "f-month": ("added", f"FROM_MONTH {mo['m']}"), "f-now": ("added", "NOW")},
+          targets=tc_f, detail=det[-900:])
     out_after = mark2.get("entities", {})
     lib.compare("F", "f-all (Everything retained)", "bc_f_all", scope_all(out_after))
     lib.compare("F", "f-month (From M)", "bc_f_month", {"runs": mo["m"], "changes": mo["m"], "entities_after": out_after,
@@ -756,19 +815,83 @@ def sec_F():
 
 
 # ---------------------------------------------------------------- G: privileges
+def writer_grants(schema, role, select_on=()):
+    """Design section 11's list for `role` on `schema`: USAGE, INSERT on bc_event and the history tables, INSERT and
+    UPDATE on the current tables (bc_source among them: "current" in the table of tables), plus SELECT on `select_on`."""
+    g = [f"GRANT USAGE ON SCHEMA {schema} TO {role};"]
+    g += [f"GRANT INSERT ON {schema}.{t} TO {role};" for t in HIST]
+    g += [f"GRANT INSERT, UPDATE ON {schema}.{t} TO {role};" for t in CUR + ["bc_source"]]
+    g += [f"GRANT SELECT ON {schema}.{t} TO {role};" for t in select_on]
+    return g
+
+
+# What Test connection asks of a writing role besides design 11's list (security-42 S-42-05): SELECT on the version table
+# and on the tables it updates. LEAN_SELECT adds what this stack found the writer also reads (e2e-24 F-4).
+LEAST_SELECT = ["bc_schema_version"] + CUR + ["bc_source"]
+LEAN_SELECT = LEAST_SELECT + ["bc_event", "bc_request_transition"]
+
+
+def test_connection(schema, role, host="export-db", tls="VERIFY_FULL"):
+    r = api("admin", f"/descriptorByName/{lib.EX}.DatabaseExportTarget/testConnection", "POST",
+            data={"host": host, "port": "5432", "database": "audit", "schema": schema, "tlsMode": tls,
+                  "credentialsId": CRED[role]})
+    return r.status_code, lib.text_of(r.text).strip()
+
+
+def writes_ok(answer):
+    """Test connection's answer for a role that may write and may not change past rows, in either wording (before
+    security-42: '...; this role may insert and update them.'; after: '..., and may not delete or change past rows.')."""
+    return answer.startswith("Connected (") and "this role may insert and update them" in answer \
+        and "lacks" not in answer and "may also" not in answer and "check failed" not in answer
+
+
+def settle(name, timeout=60):
+    st = {}
+
+    def done():
+        nonlocal st
+        st = lib.status(name)
+        return (st.get("kind") == "DELIVERING" and st.get("caughtUp")) or (st.get("failures") or 0) >= 2
+    lib.poll(done, timeout=timeout, interval=1, what=f"{name} settles")
+    return st
+
+
+def denied_since(since_iso, schema):
+    """PostgreSQL's 'permission denied' errors since `since_iso` and the statement each refused (server log), for the
+    report: which right a role lacked."""
+    try:
+        lines = lib.pg_log(since_iso).splitlines()
+    except Exception as e:  # noqa: BLE001 (diagnostic only)
+        return [repr(e)]
+    out = []
+    for i, l in enumerate(lines):
+        if "permission denied" in l:
+            stmt = next((x.split("STATEMENT:", 1)[1].strip() for x in lines[i + 1:i + 3] if "STATEMENT:" in x), "")
+            out.append((l.split("ERROR:", 1)[-1].strip(), stmt[:160]))
+    return [o for o in out if schema in o[1] or not o[1]][:6]
+
+
 def sec_G():
     ddl, sql_g1 = lib.shipped_ddl("bc_g1")
-    _, sql_w = lib.shipped_ddl("bc_writer")
-    rc, out = psql("SET ROLE bc_owner;\n" + sql_g1 + sql_w)
+    sqls = "".join(lib.shipped_ddl(sch)[1] for sch in ("bc_writer", "bc_least", "bc_lean"))
+    rc, out = psql("SET ROLE bc_owner;\n" + sql_g1 + sqls)
     g = ["SET ROLE bc_owner;", "GRANT USAGE ON SCHEMA bc_g1 TO bc_noupdate;",
-         "GRANT SELECT, INSERT ON ALL TABLES IN SCHEMA bc_g1 TO bc_noupdate;", "GRANT USAGE ON SCHEMA bc_writer TO bc_writer;"]
-    g += [f"GRANT INSERT ON bc_writer.{t} TO bc_writer;" for t in HIST]
-    g += [f"GRANT INSERT, UPDATE ON bc_writer.{t} TO bc_writer;" for t in CUR + ["bc_source"]]  # bc_source: "current"
+         "GRANT SELECT, INSERT ON ALL TABLES IN SCHEMA bc_g1 TO bc_noupdate;"]
+    g += writer_grants("bc_writer", "bc_writer") + writer_grants("bc_least", "bc_least", LEAST_SELECT)
+    g += writer_grants("bc_lean", "bc_lean", LEAN_SELECT)
     rc2, out2 = psql("\n".join(g))
-    check("G", "precondition: the owner created the tables of bc_g1 and bc_writer from the shipped DDL; bc_noupdate has "
-               "SELECT and INSERT (no UPDATE); bc_writer has exactly the privileges of design section 11",
-          rc == 0 and rc2 == 0 and len(lib.tables_of("bc_g1")) == 13 and len(lib.tables_of("bc_writer")) == 13,
+    check("G", "precondition: the owner created the tables of bc_g1, bc_writer, bc_least and bc_lean from the shipped "
+               "DDL; bc_noupdate has SELECT and INSERT (no UPDATE); bc_writer has exactly the privileges of design "
+               "section 11, bc_least those plus SELECT on bc_schema_version and the current tables, bc_lean those plus "
+               "SELECT on bc_event and bc_request_transition",
+          rc == 0 and rc2 == 0 and all(len(lib.tables_of(x)) == 13 for x in ("bc_g1", "bc_writer", "bc_least", "bc_lean")),
           ddl_error=out[:300], grant_error=out2[:300])
+    # the owner of the tables (security-42 S-42-05): it may delete and truncate, so it should not be the writing role
+    st_o, a_o = test_connection("bc_g1", "bc_owner")
+    check("G", "[design 12, security-42 S-42-05] Test connection with the role that owns the tables warns that it may "
+               "also DELETE and TRUNCATE (past rows could be changed through it), instead of saying it may write",
+          st_o == 200 and a_o.startswith("Connected (") and "may also" in a_o and "DELETE" in a_o and "TRUNCATE" in a_o
+          and not writes_ok(a_o), answer=a_o)
     s = Session("admin", fresh=True)
     s.go(lib.CONFIG)
     p = s.page
@@ -811,27 +934,44 @@ def sec_G():
     check("G", "[design 7] once the DBA grants CREATE on the schema, Retry now: the tables are created and the target "
                "catches up", rc == 0 and st2.get("caughtUp") and len(lib.tables_of("bc_g2")) == 13, status=st2)
     lib.compare("G", "g-nocreate", "bc_g2", scope_all(mark))
-    # the role with exactly the privileges design section 11 names
-    r = api("admin", f"/descriptorByName/{lib.EX}.DatabaseExportTarget/testConnection", "POST",
-            data={"host": "export-db", "port": "5432", "database": "audit", "schema": "bc_writer",
-                  "tlsMode": "VERIFY_FULL", "credentialsId": CRED["bc_writer"]})
-    a3 = lib.text_of(r.text).strip()
-    check("G", "[design 11 'Privileges'] Test connection with a role that has exactly INSERT on bc_event and the history "
-               "tables and INSERT and UPDATE on the current tables (tables from the shipped DDL): it may insert and update",
-          r.status_code == 200 and a3.endswith("this role may insert and update them."), answer=a3)
+    # design section 11's list, the list Test connection asks for, and the list this stack found the writer needs
+    st_w, a_w = test_connection("bc_writer", "bc_writer")
+    check("G", "[design 8 'reports ... whether the role may write'] Test connection with a role that has exactly the "
+               "privileges design section 11 names does not say the role may write (it cannot: F-4)",
+          st_w == 200 and a_w.startswith("Connected (") and not writes_ok(a_w)
+          and ("lacks" in a_w or "SQL state 42501" in a_w), answer=a_w)
+    since_w = lib.L30.docker_now_iso()
     lib.put_target({"name": "g-writer", "schema": "bc_writer", "credentialsId": CRED["bc_writer"]})
-    st3 = {}
-
-    def settled():
-        nonlocal st3
-        st3 = lib.status("g-writer")
-        return (st3.get("kind") == "DELIVERING" and st3.get("caughtUp")) or (st3.get("failures") or 0) >= 2
-    lib.poll(settled, timeout=60, interval=1, what="g-writer settles")
+    st3 = settle("g-writer")
     n = q1("SELECT count(*) FROM bc_writer.bc_event")
-    check("G", "[design 11 'Privileges'] the role with exactly those privileges delivers: the target catches up and "
+    check("G", "[design 11 'Privileges'] the role with exactly the privileges design section 11 names (INSERT on bc_event "
+               "and the history tables, INSERT and UPDATE on the current tables) delivers: the target catches up and "
                "bc_writer has the events", st3.get("kind") == "DELIVERING" and st3.get("caughtUp") and n,
-          status=st3, events=n)
+          status=st3, events=n, refused=denied_since(since_w, "bc_writer"))
     lib.remove_target("g-writer")  # it must not hold retention for M
+    st_l, a_l = test_connection("bc_least", "bc_least")
+    check("G", "[design 8, security-42 S-42-05] Test connection with bc_least (design 11's list plus SELECT on "
+               "bc_schema_version and the current tables) says the role may write and may not change past rows",
+          st_l == 200 and writes_ok(a_l), answer=a_l)
+    since_l = lib.L30.docker_now_iso()
+    lib.put_target({"name": "g-least", "schema": "bc_least", "credentialsId": CRED["bc_least"]})
+    st4 = settle("g-least")
+    n4 = q1("SELECT count(*) FROM bc_least.bc_event")
+    check("G", "[design 8] a role that Test connection calls able to write (bc_least) delivers: the target catches up "
+               "and bc_least has the events", st4.get("kind") == "DELIVERING" and st4.get("caughtUp") and n4,
+          status=st4, events=n4, refused=denied_since(since_l, "bc_least"))
+    lib.remove_target("g-least")
+    st_n, a_n = test_connection("bc_lean", "bc_lean")
+    mark_l = outbox_mark()
+    lib.put_target({"name": "g-lean", "schema": "bc_lean", "credentialsId": CRED["bc_lean"]})
+    st5 = lib.caught_up("g-lean", 120)
+    check("G", "[design 11] bc_lean (bc_least plus SELECT on bc_event and bc_request_transition, still no DELETE, no "
+               "TRUNCATE and no UPDATE on bc_event or a history table) delivers, and Test connection says it may write",
+          st_n == 200 and writes_ok(a_n) and st5.get("caughtUp"), answer=a_n, status=st5,
+          rights=qj("SELECT table_name, string_agg(privilege_type, ',' ORDER BY privilege_type) AS p FROM "
+                    "information_schema.role_table_grants WHERE grantee = 'bc_lean' GROUP BY 1 ORDER BY 1"))
+    lib.compare("G", "g-lean", "bc_lean", scope_all(mark_l))
+    lib.remove_target("g-lean")
 
 
 # ---------------------------------------------------------------- H: TLS
@@ -847,6 +987,15 @@ def sec_H():
           a["VERIFY_FULL"] == "Could not connect (TLS mode verify-full): SQL state 08006."
           and a["VERIFY_CA"].startswith("Connected (TLS mode verify-ca).") and a["REQUIRE"].startswith("Connected (TLS mode require)."),
           answers=a)
+    since_c = lib.L30.docker_now_iso()
+    st_c, a_c = test_connection("bc_h", "bc_clear")
+    time.sleep(1)
+    auth = [l for l in lib.pg_log(since_c).splitlines() if "connection authorized" in l and "user=bc_clear" in l]
+    check("H", "[design 8, security-42 S-42-02: the password is never sent in clear text] a server that asks bc_clear for "
+               "its password in clear text (pg_hba method 'password', over TLS) gets none: Test connection answers "
+               "'Could not connect (TLS mode verify-full): SQL state 08004. ...' and the server authorised no connection "
+               "of bc_clear", st_c == 200 and a_c.startswith("Could not connect (TLS mode verify-full): SQL state 08004.")
+          and not auth, answer=a_c, authorised=auth[:2])
     since_iso = lib.L30.docker_now_iso()
     lib.put_target({"name": "h-alias", "host": "export-db-alias", "schema": "bc_h", "credentialsId": CRED["bc_owner"]})
     st = {}
@@ -954,6 +1103,19 @@ def sec_J():
     check("J", "[SPEC 14 D-89 #2] a webhook target without a signing secret and one whose URL is http to a "
                "non-loopback host are refused (nothing stored)", r1.startswith("REFUSED") and r2.startswith("REFUSED")
           and not any(t["name"].startswith("hook-") for t in lib.targets()), no_signing=r1, plain_http=r2)
+    # the name names the cursor file (design 8; security-42 S-42-03): letters, digits, '.', '-', '_', no leading '.',
+    # no Windows device name, unique without case
+    bad = {n: lib.put_target({"kind": "webhook", "name": n, "credentialsId": "r32-hook-url",
+                              "signingCredentialsId": "r32-hook-secret", "enabled": False, "startPoint": "NOW"})
+           for n in ("r32 space", ".r32-dot", "CON", "nul.r32", "AUDIT-MAIN")}
+    names_after = [t["name"] for t in lib.targets()]
+    for n in bad:
+        if n in names_after:  # a build that accepted it: it must not stay (a paused target holds retention)
+            lib.remove_target(n)
+    check("J", "[design 8 'Name: unique, ASCII. It names the cursor file'; security-42 S-42-03] names with a space, a "
+               "leading '.', a Windows device name (CON, nul.r32) or another target's name in other case are refused, "
+               "nothing stored", all(v.startswith("REFUSED") for v in bad.values())
+          and not [n for n in names_after if n in bad], answers={k: v[:160] for k, v in bad.items()})
     lib.rctl("reset", "POST")
     lib.rctl("secret", "POST", value="wrong-" + lib.secret_token(6))
     lib.rctl("default", "POST", code="204")
@@ -1420,9 +1582,11 @@ def sec_K():
           and len(lib.tables_of("bc_casc")) == 13 and all(starts1.get(n) == v for n, v in starts0.items()),
           before=starts0, after=starts1, status=st_c)
     added = [r for r in boot if "casc-db" in r["detail"]]
+    tc_o = target_changes(added[0]["detail"]) if added else {}
     check("O", "[design 9] the boot's CONFIG_CHANGE adds casc-db with its start point and changes no other target",
-          len(added) == 1 and "name=casc-db" in added[0]["detail"] and f"startPoint=FROM_MONTH, startMonth={mo['m']}"
-          in added[0]["detail"], records=[r["detail"][-600:] for r in added])
+          len(added) == 1 and tc_o == {"casc-db": {"op": "added", "kind": "database", "start": f"FROM_MONTH {mo['m']}",
+                                                   "fields": []}},
+          targets=tc_o, records=[r["detail"][-600:] for r in added])
     lib.compare("O", "casc-db", "bc_casc", {"runs": mo["m"], "changes": mo["m"], "entities_after": None, "entities": "open"})
     S["casc_created"] = re.search(r"<createdAt>([^<]+)</createdAt>", lib.cursor_xml("casc-db") or "")
     S["casc_created"] = S["casc_created"].group(1) if S["casc_created"] else None
@@ -1501,6 +1665,49 @@ def sec_E():
     note("E", "timings", restart_K_s=S.get("t_restart_K"), restart_E_s=S.get("t_restart_E"), waited=res.get("waited"))
 
 
+# ---------------------------------------------------------------- U: U+0000 in a build parameter
+def sec_U():
+    """security-42 S-42-01: PostgreSQL's text and jsonb cannot hold U+0000. One such character in a run record must not
+    stop the database targets: a build's parameter loses it in the stored run record, and a line already on disk with
+    it reaches PostgreSQL with U+FFFD in its place. Last, because before the fix it stops every database target."""
+    job = "r32-nul"
+    lib.delete(job)
+    params = ("<hudson.model.StringParameterDefinition><name>P</name><defaultValue>x</defaultValue>"
+              "</hudson.model.StringParameterDefinition>")
+    # no build step: a shell step would fail on the NUL in its environment, and the result is not what U checks
+    xml = re.sub(r"<builders>.*</builders>", "<builders/>", lib.fs_xml(description="e2e-32 U", params=params))
+    created = lib.create(job, xml)
+    lib.set_property(job, approval=False, timer=False, upstream=False)
+    dbs = [t["name"] for t in lib.targets() if t["kind"] == "DatabaseExportTarget" and t["enabled"]]
+    pre = all_caught_up(dbs)
+    b = api("admin", J(job) + "/buildWithParameters", "POST", data={"P": "r32\x00nul"}).status_code
+    res, _ = lib.wait_build(job, 1, timeout=120)
+    held = api("admin", J(job) + "/1/api/json?tree=actions[parameters[name,value]]").json()
+    vals = [p.get("value") for a in held.get("actions", []) for p in (a or {}).get("parameters", []) or []
+            if p.get("name") == "P"]
+    check("U", "precondition: every database target caught up; a build of r32-nul ran with a parameter P holding U+0000 "
+               "(as Jenkins keeps it)", created == 200 and all(v[1] for v in pre.values()) and res == "SUCCESS"
+          and vals == ["r32\x00nul"], targets=pre, build=b, result=res, values=vals)
+    line = raw_run_line(f"{job}#1")
+    check("U", "[security-42 S-42-01] the run record Jenkins stored for it has no U+0000 (the character is removed, as an "
+               "incident stores parameters)", line and "\\u0000" not in line and "r32" in line, line=line[:300])
+    ups = all_caught_up(dbs, timeout=90)
+    row = qj(f"SELECT parameters->>'P' AS p FROM bc_main.bc_run WHERE run_id = '{job}#1'")
+    check("U", "[SPEC 14 D-89 #1, #4; security-42 S-42-01] every database target caught up past that run, and bc_main has "
+               "its row with P without U+0000", all(v[1] for v in ups.values()) and len(row) == 1
+          and "\x00" not in (row[0]["p"] or "") and "r32" in (row[0]["p"] or ""), targets=ups, rows=row)
+    # a line already on disk with U+0000 (written through the store, as a build before the fix did)
+    ap = append_run(job, 2, lib.now_ms(), param_groovy="'r32' + ((char) 0) + 'disk'")
+    line2 = raw_run_line(f"{job}#2")
+    ups2 = all_caught_up(dbs, timeout=90)
+    row2 = qj(f"SELECT parameters->>'P' AS p, event_id FROM bc_main.bc_run WHERE run_id = '{job}#2'")
+    check("U", "[security-42 S-42-01] a run record line already on disk with U+0000 (precondition: the line holds "
+               "\\u0000) does not stop the targets: every database target caught up, and bc_main has the row with U+FFFD "
+               "in its place", "\\u0000" in (line2 or "") and all(v[1] for v in ups2.values()) and len(row2) == 1
+          and row2[0]["p"] == "r32\ufffddisk", appended=ap, line=(line2 or "")[:300], targets=ups2, rows=row2)
+    lib.compare("U", "audit-main", "bc_main", scope_all(S["mark_A"]), timeout=90)
+
+
 # ---------------------------------------------------------------- Z: cleanup
 def cleanup():
     lib.reset_clock()
@@ -1532,7 +1739,7 @@ def needs_export(fn):
 
 TABLE = {"A": sec_A, **{k: needs_export(f) for k, f in {
     "B": sec_B, "C": sec_C, "D": sec_D, "F": sec_F, "G": sec_G, "H": sec_H, "I": sec_I, "J": sec_J, "L": sec_L,
-    "N": sec_N, "M": sec_M, "K": sec_K, "E": sec_E}.items()}}
+    "N": sec_N, "M": sec_M, "K": sec_K, "E": sec_E, "U": sec_U}.items()}}
 
 if __name__ == "__main__":
     lib.run(sys.argv, TABLE, cleanup)
