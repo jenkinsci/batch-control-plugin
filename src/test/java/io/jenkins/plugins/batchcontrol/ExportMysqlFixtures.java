@@ -28,7 +28,6 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Assumptions;
@@ -484,20 +483,5 @@ final class ExportMysqlFixtures {
     /** A random password of the rows' own (letters and digits, so it needs no quoting in SQL). */
     static String password(String label) {
         return label + UUID.randomUUID().toString().replace("-", "");
-    }
-
-    /** {@code user}'s rights as the server reports them ({@code SHOW GRANTS}), for messages. */
-    static String grants(Mdb mdb, String user) throws SQLException {
-        StringBuilder sb = new StringBuilder();
-        for (Map<String, String> row : mdb.query("mysql", "SHOW GRANTS FOR '" + user + "'@'%'")) {
-            sb.append("\n  ").append(row.values().iterator().next());
-        }
-        return sb.toString();
-    }
-
-    /** The {@code n}th group of the first match of {@code regex} in {@code text}, or null. */
-    static String find(String regex, String text, int n) {
-        Matcher m = Pattern.compile(regex).matcher(text);
-        return m.find() ? m.group(n) : null;
     }
 }
