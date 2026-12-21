@@ -1615,7 +1615,7 @@ in a row, "Failing for", "Last delivered" and the count of skipped records are
 kept in memory: they start again when Jenkins restarts
 ([Limitations](LIMITATIONS.md#record-export) item 87).
 
-![The audit-main block while its database is stopped. A frame surrounds the red status: Not delivered since 2026-12-21 10:57:02 KST (3 batches in a row). Last failure: SQL state 08001. Failing for 33 sec. Another frame surrounds the Retry now button, next to Resend…, below Test connection.](images/record-export-not-delivered.png)
+![The audit-main block while its database is stopped. A frame surrounds the red status: Not delivered since 2026-12-21 13:30:47 KST (3 batches in a row). Last failure: SQL state 08001. Failing for 33 sec. Another frame surrounds the Retry now button, next to Resend…, below Test connection.](images/record-export-not-delivered.png)
 
 - **Retry now** is shown while the target is not delivering. It sends the
   pending batch at once instead of waiting for the next attempt, which after a
@@ -1665,7 +1665,7 @@ a **Review record export** button that opens the configuration:
    export](#troubleshooting-record-export)), then use **Test connection** and
    **Retry now**. The warning goes once the target delivers again.
 
-   ![The warning on Manage Jenkins: Batch Control: these record export targets are behind, so the external copy is missing recent records. Nothing is lost: they are sent when the target accepts them again. A frame surrounds the first line: Target audit-main: not delivered since 2026-12-21 10:57:02 KST (3 batches in a row). Last failure: SQL state 08001. Failing for 32 sec. A second line says the same of target audit-diffs. A Review record export button and a close button (×) are on the right.](images/record-export-monitor-behind.png)
+   ![The warning on Manage Jenkins: Batch Control: these record export targets are behind, so the external copy is missing recent records. Nothing is lost: they are sent when the target accepts them again. A frame surrounds the first line: Target audit-main: not delivered since 2026-12-21 13:30:47 KST (3 batches in a row). Last failure: SQL state 08001. Failing for 32 sec. A second line says the same of target audit-diffs. A Review record export button and a close button (×) are on the right.](images/record-export-monitor-behind.png)
 
 2. **Retention is held**: a target has not received something older than the
    retention period, so retention keeps it, and writes no `RETENTION` record
