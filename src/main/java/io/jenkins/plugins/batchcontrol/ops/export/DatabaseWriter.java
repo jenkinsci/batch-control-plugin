@@ -67,6 +67,7 @@ final class DatabaseWriter implements BatchWriter {
     static final String CANNOT_CONNECT = "cannot connect";
     static final String NO_CREDENTIAL = "credential not found";
     static final String NOT_USERNAME_PASSWORD = "not a Username with password credential";
+    static final String OLD_DRIVER = "the PostgreSQL driver cannot refuse a clear-text password (it needs 42.7.11 or later)";
 
     private static final Set<String> TIME_COLUMNS = Set.of("created_at", "decided_at", "queued_at", "executed_at",
             "granted_at", "expires_at", "revoked_at", "activated_at", "deactivated_at", "run_started_at", "started_at",
@@ -123,11 +124,11 @@ final class DatabaseWriter implements BatchWriter {
         }
     }
 
-    /** A credential problem, with a fixed text. */
-    static final class CredentialProblem extends Exception {
+    /** A credential or driver problem, with a fixed text. */
+    static final class SetupProblem extends Exception {
         private static final long serialVersionUID = 1L;
 
-        CredentialProblem(String message) {
+        SetupProblem(String message) {
             super(message, null, false, false);
         }
     }
@@ -140,18 +141,40 @@ final class DatabaseWriter implements BatchWriter {
         return "\"" + schema + "\"";
     }
 
-    /** Opens a connection with the fixed properties of the contract (section 2, "Driver rules"). */
+    /**
+     * The fixed {@code requireAuth} value (security-42 S-42-02; design section 8, "the plugin never
+     * sends the password in clear text, whatever the mode"). pgjdbc 42.7.11 checks it as soon as the
+     * server names its authentication method and before it answers, so a server (or a machine in
+     * the middle, with {@code require} or {@code verify-ca}) that asks for the password in clear
+     * text ({@code password}) gets a refusal (SQL state 08004) and never the password. GSSAPI and
+     * SSPI are refused as well: they would log in with the controller's own Kerberos or Windows
+     * identity, not with the configured credential. SCRAM, md5 and a trusted login are accepted.
+     */
+    static final String REQUIRE_AUTH = "!password,!gss,!sspi";
+
+    /** No GSSAPI encryption is ever negotiated: TLS is the only transport encryption (design section 8). */
+    static final String GSS_ENC_MODE = "disable";
+
+    /**
+     * Opens a connection with the fixed properties of the contract (section 2, "Driver rules"),
+     * {@link #REQUIRE_AUTH} and {@link #GSS_ENC_MODE} among them. None of them comes from the user.
+     */
     static Connection open(String host, int port, String database, TlsMode tls, @CheckForNull String credentialsId)
-            throws SQLException, CredentialProblem {
+            throws SQLException, SetupProblem {
         String id = Util.fixEmptyAndTrim(credentialsId);
         StandardCredentials found = id == null ? null : ExportBridge.find(id);
         if (found == null) {
-            throw new CredentialProblem(NO_CREDENTIAL);
+            throw new SetupProblem(NO_CREDENTIAL);
         }
         if (!(found instanceof StandardUsernamePasswordCredentials)) {
-            throw new CredentialProblem(NOT_USERNAME_PASSWORD);
+            throw new SetupProblem(NOT_USERNAME_PASSWORD);
         }
         StandardUsernamePasswordCredentials credentials = (StandardUsernamePasswordCredentials) found;
+        if (!PostgresConnector.knows("requireAuth") || !PostgresConnector.knows("gssEncMode")) {
+            // An older driver ignores a property it does not know, and would then send the password
+            // to a server that asks for it in clear text: no connection is made at all.
+            throw new SetupProblem(OLD_DRIVER);
+        }
         Properties p = new Properties();
         p.setProperty("user", credentials.getUsername());
         p.setProperty("password", credentials.getPassword().getPlainText());
@@ -159,6 +182,8 @@ final class DatabaseWriter implements BatchWriter {
         if (tls.sslFactory() != null) {
             p.setProperty("sslfactory", tls.sslFactory());
         }
+        p.setProperty("requireAuth", REQUIRE_AUTH);
+        p.setProperty("gssEncMode", GSS_ENC_MODE);
         p.setProperty("connectTimeout", "10");
         p.setProperty("socketTimeout", "60");
         p.setProperty("ApplicationName", "Jenkins Batch Control");
@@ -245,7 +270,7 @@ final class DatabaseWriter implements BatchWriter {
         return statements;
     }
 
-    private Connection connection() throws SQLException, CredentialProblem, VersionProblem {
+    private Connection connection() throws SQLException, SetupProblem, VersionProblem {
         Connection c = connection;
         if (c != null) {
             return c;
@@ -288,7 +313,7 @@ final class DatabaseWriter implements BatchWriter {
         } catch (VersionProblem e) {
             close();
             return new Result(e.getMessage(), null, true);
-        } catch (CredentialProblem e) {
+        } catch (SetupProblem e) {
             close();
             return Result.failed(e.getMessage());
         } catch (SQLException e) {
@@ -739,10 +764,10 @@ final class DatabaseWriter implements BatchWriter {
         Connection c;
         try {
             c = open(host, port, database, tls, credentialsId);
-        } catch (CredentialProblem e) {
+        } catch (SetupProblem e) {
             return FormValidation.error("Could not connect (" + mode + "): " + e.getMessage() + ".");
         } catch (SQLException e) {
-            return FormValidation.error("Could not connect (" + mode + "): " + describe(e) + ".");
+            return FormValidation.error("Could not connect (" + mode + "): " + describe(e) + "." + hint(e));
         } catch (RuntimeException e) {
             return FormValidation.error("Could not connect (" + mode + "): " + CANNOT_CONNECT + ".");
         }
@@ -786,6 +811,12 @@ final class DatabaseWriter implements BatchWriter {
         } finally {
             closeQuietly(c);
         }
+    }
+
+    /** What a refused connection (SQL state 08004) may mean, for Test connection; {@code ""} otherwise. */
+    private static String hint(SQLException e) {
+        return "08004".equals(e.getSQLState()) ? " The server refused the connection: it may not offer TLS, or it asked for"
+                + " the password in clear text, which this plugin never sends (use scram-sha-256 on the server)." : "";
     }
 
     private static boolean privilege(Connection c, String sql, String object) throws SQLException {
