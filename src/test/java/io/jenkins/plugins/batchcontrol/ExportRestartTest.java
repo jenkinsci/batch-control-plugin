@@ -61,6 +61,7 @@ import static io.jenkins.plugins.batchcontrol.ExportFixtures.webhook;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -69,7 +70,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * never applies its start point again, skips nothing and holds retention meanwhile, and Manage
  * Jenkins says so. A different record at a position used before gets a different eventId"; design
  * sections 4, 5 "Crash window", 7 "Shutdown and start" and 9 "A lost cursor"). Matrix rows T-14-07,
- * T-14-08, T-14-22 and T-14-41 .. T-14-44 (note 408).
+ * T-14-08, T-14-22 and T-14-41 .. T-14-44 (note 408), and T-14-68 (a rename that changes only the
+ * letter case keeps the position, security-42 S-42-03; note 410).
  *
  * <p>Each row runs two or more sessions of one {@code JENKINS_HOME} ({@link JenkinsSessionExtension});
  * the webhook receiver lives in the test, so its port and its record of acknowledged batches span
@@ -388,6 +390,81 @@ public class ExportRestartTest {
             assertEquals(ExportFixtures.lineHash(swapped), now.group(4), "its eventId carries the new line's hash");
             assertNotEquals(oldId.get(), eventId(e), "a different line at a used position gets a different eventId");
         });
+    }
+
+    /**
+     * T-14-68 (security-42 S-42-03; D-89 criterion 7 "never applies its start point again, skips
+     * nothing"; design section 9 "Applied once"): session 1 appends a run record three months ago,
+     * then adds the target {@code Audit} from now, which delivers a later run. The administrator then
+     * renames it to {@code audit} (only the letter case changes; from now), and a second run is
+     * delivered to {@code audit}. Session 2 (a restart) delivers a third run. Over both sessions:
+     * no target acknowledges an eventId twice (nothing is sent again), each of the three runs is
+     * acknowledged exactly once, the old run record is never sent, and {@code audit} never reports
+     * a lost position nor turns on the position-lost monitor. On a file system that ignores letter
+     * case (macOS by default, Windows) the two names share one cursor file, so this is where the row
+     * discriminates; on Linux it is a regression guard (note 410). Premise: the stored list is
+     * exactly {@code audit} after the rename.
+     */
+    @Test
+    public void t_14_68_caseOnlyRenameKeepsThePositionAcrossARestart() throws Throwable {
+        String m = ChannelFixtures.marker("case");
+        AtomicReference<String> first = new AtomicReference<>();
+        AtomicReference<String> second = new AtomicReference<>();
+        session.then(r -> {
+            setUpSession(r);
+            credentials(m);
+            runControl(true); // records are written only while a switch is on (SPEC 9, D-13; T-10-15; note 409)
+            pastRun("cr-old", thisMonth().minusMonths(3));
+            install(startingAt(webhook("Audit", "hook", "sig"), StartPoint.NOW, null));
+            first.set(build(r, "cr-first"));
+            receiver.awaitAcknowledged(m, "the run before the rename", run(first.get()));
+            awaitCaughtUp("Audit");
+
+            install(startingAt(webhook("audit", "hook", "sig"), StartPoint.NOW, null));
+            assertEquals(List.of("audit"), ExportFixtures.storedNames(), "premise: the rename is stored");
+            second.set(build(r, "cr-second"));
+            receiver.awaitAcknowledged(m, "the run after the rename", run(second.get()));
+            awaitCaughtUp("audit");
+            assertNoResend(m, first.get(), second.get(), null);
+            assertNull(status("audit").getPositionLostFrom(), "a case-only rename loses no position: " + describe(status("audit")));
+            assertFalse(ExtensionList.lookupSingleton(ExportPositionLostMonitor.class).isActivated(),
+                    "the position-lost monitor stays off after a case-only rename");
+        });
+        session.then(r -> {
+            setUpSession(r);
+            String third = build(r, "cr-third");
+            receiver.awaitAcknowledged(m, "a run after the restart", run(third));
+            awaitCaughtUp("audit");
+            assertNoResend(m, first.get(), second.get(), third);
+            assertNull(status("audit").getPositionLostFrom(), "the restart finds the renamed target's position: " + describe(status("audit")));
+            assertFalse(ExtensionList.lookupSingleton(ExportPositionLostMonitor.class).isActivated(),
+                    "the position-lost monitor stays off after the restart");
+        });
+    }
+
+    /**
+     * The old run never sent; each run acknowledged exactly once; and no eventId acknowledged twice
+     * by one target. Both names post to the same receiver, so "one target" is the body's
+     * {@code target} (design section 6): a change record written while the rename is saved may
+     * reach the receiver from both the old and the new name, and that is not a resend.
+     */
+    private void assertNoResend(String m, String first, String second, String third) {
+        List<Map<String, Object>> acknowledged = receiver.acknowledged(m);
+        assertEquals(0, count(receiver.sent(m), run("cr-old#1")), "the run from before the target is never sent:" + briefAll(receiver.sent(m)));
+        for (String runId : third == null ? new String[] {first, second} : new String[] {first, second, third}) {
+            assertEquals(1, count(acknowledged, run(runId)), runId + " is acknowledged exactly once:" + briefAll(acknowledged));
+        }
+        for (String target : new String[] {"Audit", "audit"}) {
+            List<Map<String, Object>> byTarget = new ArrayList<>();
+            for (ExportFixtures.Delivery d : receiver.to(m)) {
+                if (d.acknowledged() && target.equals(text(d.json(), "target"))) {
+                    byTarget.addAll(d.events());
+                }
+            }
+            List<String> ids = byTarget.stream().map(ExportFixtures::eventId).collect(Collectors.toList());
+            assertEquals(new HashSet<>(ids).size(), ids.size(), target + " acknowledges no event twice (nothing is sent again):"
+                    + briefAll(byTarget));
+        }
     }
 
     // ------------------------------------------------------------------ shared steps

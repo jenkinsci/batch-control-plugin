@@ -199,7 +199,10 @@ public class ExportDatabaseTest {
      * but no CREATE on an empty schema. Test connection with its credential is not {@code ok} and
      * mentions "create"; a target with it is NOT_DELIVERED and the schema stays empty while a run is
      * made. After {@code GRANT CREATE} the tables appear and the run made earlier reaches
-     * {@code bc_run} (nothing lost). Guard: the same Test connection is {@code ok} after the grant.
+     * {@code bc_run} (nothing lost). Guard: after the grant the same Test connection no longer fails;
+     * since the role created the tables it owns them and may delete their rows, so it is the
+     * security-42 S-42-05 {@code warning} naming DELETE (T-14-70; matrix note 410 changed this guard
+     * from {@code ok}).
      */
     @Test
     public void t_14_55_roleWithoutCreateIsReportedAndLosesNothing() throws Exception {
@@ -224,7 +227,11 @@ public class ExportDatabaseTest {
         awaitCount("the run made before the grant reaches bc_run", db, 1, "SELECT count(*) FROM nocreate.bc_run WHERE run_id = ?", runId);
         awaitCaughtUp("limited");
         WebResponse after = ChannelFixtures.postQuery(j, "admin", testConnection(), query);
-        assertEquals("ok", validationKind(after), "guard: after the grant Test connection is ok: " + visible(after.getContentAsString()));
+        // S-42-05 (T-14-70, note 410): a role that created the tables owns them, so it may DELETE; Test connection says so
+        assertEquals("warning", validationKind(after), "guard: after the grant Test connection no longer fails, and warns that the role"
+                + " owning the tables may delete rows: " + visible(after.getContentAsString()));
+        assertTrue(lower(visible(after.getContentAsString())).contains("delete"), "the warning names DELETE: "
+                + visible(after.getContentAsString()));
     }
 
     /**

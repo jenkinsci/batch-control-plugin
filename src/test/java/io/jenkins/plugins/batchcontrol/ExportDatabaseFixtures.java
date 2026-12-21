@@ -4,12 +4,17 @@ import com.cloudbees.plugins.credentials.CredentialsScope;
 import com.cloudbees.plugins.credentials.SystemCredentialsProvider;
 import com.cloudbees.plugins.credentials.impl.UsernamePasswordCredentialsImpl;
 import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.UncheckedIOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -104,6 +109,24 @@ final class ExportDatabaseFixtures {
 
         static Pg start() throws IOException {
             return new Pg(EmbeddedPostgres.builder().start());
+        }
+
+        /**
+         * A server whose {@code pg_hba.conf} begins with {@code firstLines}, ahead of the trust lines
+         * initdb writes (the first matching line wins), so the named roles must authenticate with
+         * the given method while every other login stays trusted (security-42 S-42-02, matrix note
+         * 410). The file is changed after initdb and before the server starts.
+         */
+        static Pg startWithHba(String... firstLines) throws IOException {
+            return new Pg(EmbeddedPostgres.builder().setDataDirectoryCustomizer(dir -> {
+                Path hba = dir.toPath().resolve("pg_hba.conf");
+                try {
+                    String original = Files.readString(hba, StandardCharsets.UTF_8);
+                    Files.writeString(hba, String.join("\n", firstLines) + "\n" + original, StandardCharsets.UTF_8);
+                } catch (IOException e) {
+                    throw new UncheckedIOException(e);
+                }
+            }).start());
         }
 
         int port() {
@@ -221,9 +244,134 @@ final class ExportDatabaseFixtures {
 
     /** Adds a Username with password credential to the system store (a database target's credential, design section 8). */
     static void databaseCredential(String id, String user, String password) throws Exception {
+        databaseCredential(id, user, password, CredentialsScope.GLOBAL);
+    }
+
+    /** As {@link #databaseCredential(String, String, String)} with the given scope (security-42 S-42-05). */
+    static void databaseCredential(String id, String user, String password, CredentialsScope scope) throws Exception {
         SystemCredentialsProvider store = SystemCredentialsProvider.getInstance();
-        store.getCredentials().add(new UsernamePasswordCredentialsImpl(CredentialsScope.GLOBAL, id, "D-89 test " + id, user, password));
+        store.getCredentials().add(new UsernamePasswordCredentialsImpl(scope, id, "D-89 test " + id, user, password));
         store.save();
+    }
+
+    /**
+     * A TCP proxy on {@code 127.0.0.1:0} in front of a local port that keeps every byte the clients
+     * sent (security-42 S-42-02): a connection without TLS carries the PostgreSQL protocol in the
+     * clear, so a password sent in clear text is in these bytes, and a SCRAM exchange is not.
+     */
+    static final class SniffingProxy implements AutoCloseable {
+        private final ServerSocket server;
+        private final int targetPort;
+        private final ByteArrayOutputStream fromClients = new ByteArrayOutputStream();
+        private final Set<Socket> open = ConcurrentHashMap.newKeySet();
+        final AtomicInteger accepted = new AtomicInteger();
+
+        SniffingProxy(int targetPort) throws IOException {
+            this.targetPort = targetPort;
+            this.server = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
+            Thread acceptor = new Thread(this::acceptLoop, "export-test-sniffer-" + server.getLocalPort());
+            acceptor.setDaemon(true);
+            acceptor.start();
+        }
+
+        int port() {
+            return server.getLocalPort();
+        }
+
+        /** Whether any client sent the UTF-8 bytes of {@code text} since the start or the last {@link #clear()}. */
+        boolean clientsSent(String text) {
+            byte[] needle = text.getBytes(StandardCharsets.UTF_8);
+            byte[] seen;
+            synchronized (fromClients) {
+                seen = fromClients.toByteArray();
+            }
+            outer:
+            for (int i = 0; i + needle.length <= seen.length; i++) {
+                for (int k = 0; k < needle.length; k++) {
+                    if (seen[i + k] != needle[k]) {
+                        continue outer;
+                    }
+                }
+                return true;
+            }
+            return false;
+        }
+
+        /** The number of bytes the clients sent since the start or the last {@link #clear()}. */
+        int clientBytes() {
+            synchronized (fromClients) {
+                return fromClients.size();
+            }
+        }
+
+        void clear() {
+            synchronized (fromClients) {
+                fromClients.reset();
+            }
+        }
+
+        private void acceptLoop() {
+            while (!server.isClosed()) {
+                Socket client;
+                try {
+                    client = server.accept();
+                } catch (IOException e) {
+                    return;
+                }
+                accepted.incrementAndGet();
+                open.add(client);
+                try {
+                    Socket upstream = new Socket(InetAddress.getLoopbackAddress(), targetPort);
+                    open.add(upstream);
+                    pump(client, upstream, true);
+                    pump(upstream, client, false);
+                } catch (IOException e) {
+                    quietly(client);
+                }
+            }
+        }
+
+        private void pump(Socket from, Socket to, boolean record) {
+            Thread t = new Thread(() -> {
+                byte[] buf = new byte[8192];
+                try (InputStream in = from.getInputStream(); OutputStream out = to.getOutputStream()) {
+                    int n;
+                    while ((n = in.read(buf)) >= 0) {
+                        if (record) {
+                            synchronized (fromClients) {
+                                fromClients.write(buf, 0, n);
+                            }
+                        }
+                        out.write(buf, 0, n);
+                        out.flush();
+                    }
+                } catch (IOException e) {
+                    // a side closed
+                } finally {
+                    quietly(from);
+                    quietly(to);
+                }
+            }, "export-test-sniffer-pump");
+            t.setDaemon(true);
+            t.start();
+        }
+
+        private void quietly(Socket s) {
+            open.remove(s);
+            try {
+                s.close();
+            } catch (IOException e) {
+                // already closed
+            }
+        }
+
+        @Override
+        public void close() throws IOException {
+            server.close();
+            for (Socket s : new ArrayList<>(open)) {
+                quietly(s);
+            }
+        }
     }
 
     /**

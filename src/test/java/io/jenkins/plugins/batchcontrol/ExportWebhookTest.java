@@ -1,8 +1,16 @@
 package io.jenkins.plugins.batchcontrol;
 
+import hudson.ProxyConfiguration;
 import hudson.model.FreeStyleProject;
 import io.jenkins.plugins.batchcontrol.config.BatchControlGlobalConfiguration;
 import io.jenkins.plugins.batchcontrol.ops.export.ExportStatus;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.YearMonth;
@@ -11,6 +19,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.regex.Matcher;
 import java.util.stream.Collectors;
 import org.htmlunit.WebResponse;
@@ -59,7 +68,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * The webhook kind of record export target (SPEC item 14, D-89 criteria 1, 4, 7 and 8; design
  * sections 6, 7 and 8): the body and its signature, delivery with acknowledgement and resend, a
  * paused target, the {@code eventId} of design section 6, and "Send test batch". Matrix rows
- * T-14-06, T-14-25, T-14-32, T-14-40 and T-14-49 (note 408).
+ * T-14-06, T-14-25, T-14-32, T-14-40 and T-14-49 (note 408), and T-14-72 (a loopback receiver is
+ * reached without the Jenkins proxy, security-42 S-42-06; note 410).
  *
  * <p>Written from docs/SPEC.md item 14 (D-89), docs/DESIGN-RECORD-EXPORT.md sections 4-9 and the
  * frozen D-89 contract; no src/main knowledge.
@@ -348,6 +358,52 @@ public class ExportWebhookTest {
         assertFalse(failed.getContentAsString().contains(m), "the result never shows the URL");
     }
 
+    /**
+     * T-14-72 (security-42 S-42-06; D-89 criterion 2 "http to a loopback address"; design section 12
+     * "Transport"): Jenkins has an HTTP proxy configured (a recording proxy that answers 502) with no
+     * no-proxy hosts. A webhook target whose URL is {@code http://127.0.0.1:<port>/...} delivers a
+     * run straight to the receiver, and the administrator's "Send test batch" with that URL reaches it
+     * with "HTTP 204"; the proxy sees no request for the loopback receiver. Guard: a second target to
+     * {@code https://export-proxy-guard.example/hook} goes through the proxy (it sees
+     * {@code CONNECT export-proxy-guard.example:443}), as D-88's poster does for every other URL.
+     */
+    @Test
+    public void t_14_72_loopbackReceiverIsReachedWithoutTheJenkinsProxy() throws Exception {
+        String m = ChannelFixtures.marker("noproxy");
+        ChannelFixtures.secretText("hook", receiver.url(m));
+        ChannelFixtures.secretText("tls-hook", "https://export-proxy-guard.example/hook");
+        try (RecordingProxy proxy = new RecordingProxy()) {
+            j.jenkins.proxy = new ProxyConfiguration("127.0.0.1", proxy.port());
+            assertTrue(j.jenkins.proxy.getNoProxyHost() == null || j.jenkins.proxy.getNoProxyHost().isBlank(),
+                    "premise: no host is excluded from the proxy");
+            String loopback = "127.0.0.1:" + receiver.port();
+            runControl(true); // records are written only while a switch is on (SPEC 9, D-13; T-10-15; note 409)
+            install(webhook("loopback-target", "hook", "sig"), webhook("proxied-target", "tls-hook", "sig"));
+            String runId = build(j, "proxy-run");
+
+            ExportFixtures.eventually("the loopback batch arrives, or the proxy receives it",
+                    () -> !receiver.acknowledged(m).isEmpty() && receiver.acknowledged(m).stream().anyMatch(run(runId))
+                            || proxy.requests().stream().anyMatch(line -> line.contains(loopback)));
+            assertTrue(proxy.requests().stream().noneMatch(line -> line.contains(loopback) || line.contains(m)),
+                    "a batch to a loopback receiver must not go through the Jenkins proxy: " + proxy.requests());
+            receiver.awaitAcknowledged(m, "the run at the loopback receiver", run(runId));
+
+            ExportFixtures.eventually("guard: the https target goes through the proxy",
+                    () -> proxy.requests().stream().anyMatch(line -> line.startsWith("CONNECT export-proxy-guard.example:443")));
+
+            String path = "descriptorByName/" + ExportFixtures.WEBHOOK_TYPE + "/sendTestBatch";
+            WebResponse test = ChannelFixtures.postQuery(j, "admin", path, "credentialsId=hook&signingCredentialsId=sig");
+            assertEquals("ok", validationKind(test), "Send test batch to the loopback receiver is ok: " + visible(test.getContentAsString()));
+            assertTrue(visible(test.getContentAsString()).contains("HTTP 204"), "the receiver answered it: " + visible(test.getContentAsString()));
+            assertTrue(receiver.to(m).stream().anyMatch(d -> "export-test".equals(d.header("X-Batch-Control-Event"))),
+                    "the test batch reached the receiver: " + receiver.summary(m));
+            assertTrue(proxy.requests().stream().noneMatch(line -> line.contains(loopback) || line.contains(m)),
+                    "neither the batches nor the test batch went through the proxy: " + proxy.requests());
+        } finally {
+            j.jenkins.proxy = null;
+        }
+    }
+
     // ------------------------------------------------------------------ helpers
 
     private static List<String> ids(ExportFixtures.Delivery d) {
@@ -363,5 +419,63 @@ public class ExportWebhookTest {
         Map.Entry<Long, String> line = matching.get(0);
         return stream + "/" + StoreDataFixtures.monthName(month) + "/" + String.format(java.util.Locale.ROOT, "%012d", line.getKey())
                 + "-" + lineHash(line.getValue());
+    }
+
+    /**
+     * A forward proxy on {@code 127.0.0.1:0} that records the request line of every connection it
+     * accepts ({@code POST http://...} for plain http, {@code CONNECT host:port} for https) and
+     * answers each with 502, so nothing passes through it.
+     */
+    static final class RecordingProxy implements AutoCloseable {
+        private final ServerSocket server;
+        private final List<String> requests = new CopyOnWriteArrayList<>();
+
+        RecordingProxy() throws IOException {
+            server = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
+            Thread acceptor = new Thread(this::acceptLoop, "export-test-recording-proxy");
+            acceptor.setDaemon(true);
+            acceptor.start();
+        }
+
+        int port() {
+            return server.getLocalPort();
+        }
+
+        List<String> requests() {
+            return new ArrayList<>(requests);
+        }
+
+        private void acceptLoop() {
+            while (!server.isClosed()) {
+                try (Socket client = server.accept()) {
+                    client.setSoTimeout(5000);
+                    InputStream in = client.getInputStream();
+                    ByteArrayOutputStream head = new ByteArrayOutputStream();
+                    int c;
+                    while ((c = in.read()) >= 0) {
+                        head.write(c);
+                        String text = head.toString(StandardCharsets.ISO_8859_1);
+                        if (text.endsWith("\r\n\r\n") || head.size() > 16_384) {
+                            break;
+                        }
+                    }
+                    String text = head.toString(StandardCharsets.ISO_8859_1);
+                    int eol = text.indexOf("\r\n");
+                    requests.add(eol >= 0 ? text.substring(0, eol) : text);
+                    OutputStream out = client.getOutputStream();
+                    out.write("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".getBytes(StandardCharsets.ISO_8859_1));
+                    out.flush();
+                } catch (IOException e) {
+                    if (server.isClosed()) {
+                        return;
+                    }
+                }
+            }
+        }
+
+        @Override
+        public void close() throws IOException {
+            server.close();
+        }
     }
 }
