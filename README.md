@@ -55,6 +55,11 @@ demo in [`demo/`](demo/README.md).
   webhook. The message links to the request, and the decision is still made in
   Jenkins. Off until a Jenkins administrator adds a channel
   ([setup](docs/USER-GUIDE.md#chat-and-webhook-notifications)).
+- **Record export.** A continuous, lossless copy of every record, written by
+  Jenkins into fixed `bc_*` tables in a PostgreSQL database or posted as signed
+  JSON to a webhook receiver, for audits and retention beyond Jenkins. Off until
+  a Jenkins administrator adds a target
+  ([setup](docs/USER-GUIDE.md#record-export)).
 - **Fits your security setup.** Works through Batch Control variants of Matrix
   Authorization Strategy and Role-based Authorization Strategy; e-mail
   notifications (off by default); configurable with Configuration as Code.
@@ -119,6 +124,7 @@ least this version:
 | `mailer` | 534.v1b_36f5864073 |
 | `rebuild` | 338.va_0a_b_50e29397 |
 | `file-parameters` | 433.va_0b_80359d54d |
+| `postgresql-api` | 42.7.11-94.v50c5c1c8f3b_d |
 
 With an older version installed Batch Control does not load. **Plugins →
 Available plugins** offers the upgrade; **Deploy Plugin** does not, so upgrade
