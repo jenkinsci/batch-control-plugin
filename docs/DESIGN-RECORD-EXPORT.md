@@ -147,11 +147,15 @@ lock. The line holds:
 
 The last exported status and hash of each entity are kept in memory, rebuilt at
 startup from the outbox, so the decorator does not read the old file before
-saving. The append is forced to disk like the JSONL appends (#34).
+saving. When capture starts, because the first target is added or a target is
+added again after a period with none, the map is set from the entity files as
+they are then. So a `from` is always the status at the last captured change or
+at the start of capture, never a status from before a period that was not
+captured, and only a real creation has no `from` (spec-review-d89 SG-D89-07). The append is forced to disk like the JSONL appends (#34).
 
 **An outbox failure never fails the save.** If the append fails, the save still
-succeeds. The entity key is queued for reconciliation, a warning is logged, and
-the target status shows it.
+succeeds. The entity key is queued for reconciliation and a warning is logged
+(SG-D89-05).
 
 **Crash window.** A crash between the entity file move and the outbox append
 loses that one event. Reconciliation closes it:
@@ -238,8 +242,12 @@ them in this body:
 Their masking is best effort (LIMITATIONS 15, and a new item for diffs). That is
 why turning them on is the administrator's choice.
 
-**Size.** An event above 1 MiB has its diff cut and `diffTruncated: true` set.
-Nothing else in an event can grow that large.
+**Size.** An event above 1 MiB has its diff cut and `diffTruncated: true` set,
+then, if it is still too large, its console tail cut and `logTailTruncated:
+true` set. The writer is a read path of SPEC 4: a stream or outbox line longer
+than 1 MiB is skipped, as every reader skips it. The skip is logged as a
+warning naming the stream, month and offset, and the target status counts the
+lines skipped (SG-D89-09).
 
 ## 7. Delivery
 
@@ -259,7 +267,9 @@ Nothing else in an event can grow that large.
   the at-least-once contract, and duplicates are ignored.
 - **Warning.** Manage Jenkins warns, naming the target, when:
   - three batches in a row have failed;
-  - the oldest unsent event is older than one hour;
+  - a batch has been failing for more than one hour, counted from the first
+    failed attempt of the batch now being retried (kept in memory, so a restart
+    counts again; SG-D89-10);
   - retention is held for the target (section 10);
   - the target lost its position (section 9).
 - **Shutdown and start.** The thread stops, and the cursors reflect the last
@@ -279,10 +289,15 @@ Nothing else in an event can grow that large.
 - At connect, the writer checks `bc_schema_version`. Missing tables are created
   and older ones migrated, when the role may do so (section 11). A version newer
   than the plugin knows stops the target with a status naming both versions.
+  It stays stopped, without retrying, until Retry now, a configuration save or
+  a restart (SG-D89-06).
 
 **A webhook target:**
 
 - D-88's poster is reused: the Jenkins proxy, no redirects, the same timeouts.
+  A loopback URL is the one exception: export posts it directly, never through
+  the proxy, so a batch to a local receiver never leaves the controller
+  (security-42 S-42-06). D-88 channels keep the proxy for every URL.
 - Headers: `X-Batch-Control-Event: export`, `X-Batch-Control-Delivery: <uuid>`,
   `X-Batch-Control-Timestamp`, and
   `X-Batch-Control-Signature: sha256=<HMAC-SHA256(secret, timestamp + "." + body)>`.
@@ -348,8 +363,9 @@ resends. A `BatchControl/Manage` holder sees the list read-only, as in D-88.
 - **Sending past records:** a backfill or resend in progress, with the month
   reached and the snapshot count.
 - **Not delivered:** since when, how many batches in a row, the last failure
-  (an HTTP status, an SQL state, or a fixed failure kind), the age of the
-  oldest unsent event, and the months it holds from retention.
+  (an HTTP status, an SQL state, or a fixed failure kind), how long the batch
+  now being retried has been failing (section 7), and the months it holds from
+  retention.
 - **Paused:** with the months it holds, if any.
 
 A new block says that nothing is sent until the configuration is saved. The
@@ -454,6 +470,12 @@ Events the target already has are ignored.
   outbox line is beyond some target's cursor, that is, not yet exported. While a
   target's snapshot pass has not finished, it deletes no closed entity at all,
   since one the pass has not reached yet is owed only as a snapshot.
+- **Incidents** are stored in their month and are deleted with it, so the two
+  rules above apply to the month: a month is also held while it holds an
+  incident whose last outbox line some target has not acknowledged, and while
+  any target's snapshot pass has not finished, no month that holds an incident
+  is deleted (SG-D89-02). Manage Jenkins names the target for every hold,
+  including a closed entity held while no month is (SG-D89-11).
 - **The outbox's own months** are deleted once every target has passed them and
   they are older than the retention period.
 - **Releasing a hold.** Removing a target releases its hold at the next
@@ -547,6 +569,9 @@ insert:
    the new key, with `previous_key`.
 5. Nothing is ever deleted. Retention in Jenkins shows up only as a `RETENTION`
    row in `bc_change`.
+6. PostgreSQL `text` and `jsonb` cannot hold U+0000, so every U+0000 in a value
+   is written as U+FFFD; the event id does not change. A receiver that writes
+   these tables from webhook batches does the same (security-42 S-42-01).
 
 Because of rule 3, writing the same events again, in any batch order and with
 duplicates, leaves the same rows.
@@ -577,7 +602,8 @@ the `bc_event` rows behind it.
 - **SQL.** Prepared statements only. The schema name is a validated
   identifier. No free-form JDBC URL or driver property.
 - **SSRF.** The configuration is administrator-only. A webhook follows no
-  redirects and uses the Jenkins proxy, as in D-88. A database connection goes
+  redirects and uses the Jenkins proxy, as in D-88, except for a loopback URL,
+  which is posted directly (section 7). A database connection goes
   only to the configured host and port.
 - **Transport.** TLS for a database and `https` for a webhook, except to a
   loopback address. Every webhook request is signed.
