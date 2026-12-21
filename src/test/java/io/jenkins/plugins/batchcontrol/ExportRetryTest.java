@@ -110,7 +110,9 @@ public class ExportRetryTest {
      * 60 s backoff holds). The receiver is then fixed and the administrator POSTs
      * {@code exportRetry?target=<name>}: the batch is posted again within 10 s and acknowledged, the
      * target is DELIVERING, and no CONFIG_CHANGE record is written ("It changes nothing else and is
-     * not recorded").
+     * not recorded"). Before the target exists the administrator opens a job page once, untimed, so
+     * the 10 s are Retry now's and not the web layer's cold start, which the POST would otherwise
+     * carry as the row's first HTTP request (note 411).
      */
     @Test
     public void t_14_30_retryNowSendsThePendingBatchAtOnce() throws Exception {
@@ -118,6 +120,8 @@ public class ExportRetryTest {
         ChannelFixtures.secretText("hook", receiver.url(m));
         runControl(true); // records are written only while a switch is on (SPEC 9, D-13; T-10-15; note 409)
         String runId = build(j, "now-run");
+        WebResponse page = ChannelFixtures.getQuery(j, "admin", "job/now-run/", null);
+        assertEquals(200, page.getStatusCode(), "premise: the administrator opens a job page (the untimed warm-up of the web layer, note 411)");
         receiver.answer(503);
         install(webhook("retry-now", "hook", "sig"));
         receiver.awaitDeliveries(m, 1);
@@ -132,6 +136,7 @@ public class ExportRetryTest {
         assertTrue(retry.getStatusCode() < 400, "the administrator's Retry now is accepted (a redirect back), got " + retry.getStatusCode());
         receiver.awaitAcknowledged(m, "the batch sent by Retry now", run(runId));
         long took = receiver.to(m).get(1).atMillis - pressed;
+        System.out.println("T-14-30 timing: Retry now posted the batch again " + took + " ms after the press");
         assertTrue(took < 10_000, "Retry now sends at once, not after the backoff; it took " + took + " ms");
         awaitCaughtUp("retry-now");
         assertEquals(ExportStatus.Kind.DELIVERING, status("retry-now").getKind(), describe(status("retry-now")));
