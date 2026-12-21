@@ -35,10 +35,10 @@ import org.kohsuke.stapler.StaplerRequest2;
 import org.kohsuke.stapler.verb.POST;
 
 /**
- * D-89: a record export target (docs/DESIGN-RECORD-EXPORT.md section 8): a PostgreSQL database
- * ({@link DatabaseExportTarget}) or a webhook ({@link WebhookExportTarget}). It holds names and
- * credential ids only, never a password, URL or secret. Only {@code Overall/Administer} adds,
- * changes or removes one.
+ * D-89: a record export target (docs/DESIGN-RECORD-EXPORT.md sections 8 and 11a): a PostgreSQL
+ * database ({@link DatabaseExportTarget}), a MySQL / MariaDB database ({@link MysqlExportTarget}) or
+ * a webhook ({@link WebhookExportTarget}). It holds names and credential ids only, never a password,
+ * URL or secret. Only {@code Overall/Administer} adds, changes or removes one.
  *
  * <p>The start point is applied once, by the save that adds the target (section 9); a later save of
  * the same name keeps the start point it was created with.
@@ -143,7 +143,7 @@ public abstract class ExportTarget extends AbstractDescribableImpl<ExportTarget>
         this.enabled = enabled;
     }
 
-    /** The JCasC symbol of the kind: {@code database} or {@code webhook}. */
+    /** The JCasC symbol of the kind: {@code database}, {@code mysql} or {@code webhook}. */
     public abstract String typeSymbol();
 
     /**
@@ -357,12 +357,15 @@ public abstract class ExportTarget extends AbstractDescribableImpl<ExportTarget>
 
     // ------------------------------------------------------------------ kinds
 
-    /** Every kind, for binding (also the database kind without its driver plugin, so a stored one loads). */
+    /** Every kind, for binding (also a database kind without its driver plugin, so a stored one loads). */
     public static DescriptorExtensionList<ExportTarget, Descriptor<ExportTarget>> all() {
         return Jenkins.get().getDescriptorList(ExportTarget.class);
     }
 
-    /** The kinds the "Add target" menu offers: the database kind only while the PostgreSQL API plugin is installed. */
+    /**
+     * The kinds the "Add target" menu offers: a database kind only while the plugin that carries its
+     * driver (PostgreSQL API, MariaDB API) is installed.
+     */
     public static List<Descriptor<ExportTarget>> availableDescriptors() {
         List<Descriptor<ExportTarget>> out = new ArrayList<>();
         for (Descriptor<ExportTarget> d : all()) {
@@ -379,7 +382,7 @@ public abstract class ExportTarget extends AbstractDescribableImpl<ExportTarget>
         protected ExportTargetDescriptor() {
         }
 
-        /** Whether this kind can deliver here (the database kind needs the PostgreSQL API plugin). */
+        /** Whether this kind can deliver here (a database kind needs the plugin that carries its driver). */
         public boolean isAvailable() {
             return true;
         }
