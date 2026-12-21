@@ -3,9 +3,12 @@ package io.jenkins.plugins.batchcontrol;
 import hudson.model.FreeStyleProject;
 import io.jenkins.plugins.batchcontrol.model.RequestStatus;
 import io.jenkins.plugins.batchcontrol.policy.RunRequestService;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.logging.Handler;
@@ -44,7 +47,8 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * append fails, the entity save still succeeds, a warning is logged, and reconciliation later emits
  * the change with {@code recovered: true} and the transition from the last exported status. Matrix
  * row T-14-09 (note 408); the restart half (the last outbox line lost) is T-14-08
- * (ExportRestartTest).
+ * (ExportRestartTest). T-14-89 (note 412, spec-review-d89 SG-D89-12): a torn last line of a stream
+ * is not read until its line break is written.
  *
  * <p>The append is made to fail by making the outbox month file and its directory read-only. That
  * does not stop the root user, and a read-only directory does not stop file creation on Windows,
@@ -161,5 +165,55 @@ public class ExportCrashWindowTest {
         assertFalse(events.stream().filter(transition("runRequest", other, "PENDING")).anyMatch(x -> x.containsKey("recovered")
                 && x.get("recovered") != null && !Boolean.FALSE.equals(x.get("recovered"))),
                 "guard: recovered is present only on reconciliation events");
+    }
+
+    /** A quiet period of 15 polls of this class (100 ms): long enough for a reader that read a torn line to have sent it. */
+    private static final long TORN_QUIET_MS = 1_500;
+
+    /**
+     * T-14-89 (design section 5: "only lines that end with a line break count as complete";
+     * spec-review-d89 SG-D89-12): run control on; a target has delivered a first run and is caught
+     * up. Two run record lines, cloned from the first run's own line with another job name, are
+     * appended to this month's run file: one whole, one without its line break (torn, as a crash
+     * in the middle of an append leaves it). The whole one is acknowledged; the torn one is not sent
+     * for {@value #TORN_QUIET_MS} ms. Once its line break is appended, it is acknowledged exactly
+     * once, with the eventId of its position and of the whole line ({@code runs/<month>/<12-digit
+     * offset>-<8 hex>}); a later build is acknowledged after it. Guard: the reader did not stop at
+     * the torn line for good.
+     */
+    @Test
+    public void t_14_89_tornLastLineWaitsForItsLineBreak() throws Exception {
+        String m = ChannelFixtures.marker("torn");
+        ChannelFixtures.secretText("hook", receiver.url(m));
+        runControl(true); // records are written only while a switch is on (SPEC 9, D-13; T-10-15; note 409)
+        install(webhook("torn", "hook", "sig"));
+        String first = ExportFixtures.build(j, "torn-first");
+        receiver.awaitAcknowledged(m, "the first run", ExportFixtures.run(first));
+        awaitCaughtUp("torn");
+
+        Path runs = ExportFixtures.runs(thisMonth());
+        List<String> lines = Files.readAllLines(runs, StandardCharsets.UTF_8);
+        String template = lines.stream().filter(l -> l.contains("\"torn-first#1\"")).findFirst().orElse(null);
+        assertTrue(template != null, "premise: the run file holds the first run's line: " + lines);
+        String whole = template.replace("torn-first", "torn-whole");
+        String torn = template.replace("torn-first", "torn-cut");
+        long tornOffset = Files.size(runs) + whole.getBytes(StandardCharsets.UTF_8).length + 1;
+        Files.write(runs, (whole + "\n" + torn).getBytes(StandardCharsets.UTF_8), StandardOpenOption.APPEND);
+
+        receiver.awaitAcknowledged(m, "the whole line", ExportFixtures.run("torn-whole#1"));
+        Thread.sleep(TORN_QUIET_MS); // bounded quiet period: proves an absence, no event can serve as a barrier
+        assertEquals(0, count(receiver.sent(m), ExportFixtures.run("torn-cut#1")), "a line without its line break is not read:"
+                + briefAll(receiver.sent(m)));
+
+        Files.write(runs, "\n".getBytes(StandardCharsets.UTF_8), StandardOpenOption.APPEND);
+        Map<String, Object> e = receiver.awaitAcknowledged(m, "the completed line", ExportFixtures.run("torn-cut#1"));
+        String expected = "runs/" + StoreDataFixtures.monthName(thisMonth()) + "/" + String.format(Locale.ROOT, "%012d", tornOffset)
+                + "-" + ExportFixtures.lineHash(torn);
+        assertEquals(expected, ExportFixtures.eventId(e), "the completed line has the eventId of its position and whole line");
+        String later = ExportFixtures.build(j, "torn-later");
+        receiver.awaitAcknowledged(m, "a later run", ExportFixtures.run(later));
+        awaitCaughtUp("torn");
+        assertEquals(1, count(receiver.sent(m), ExportFixtures.run("torn-cut#1")), "the completed line is sent once:"
+                + briefAll(receiver.sent(m)));
     }
 }

@@ -29,6 +29,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import org.htmlunit.WebResponse;
@@ -64,6 +66,7 @@ import static io.jenkins.plugins.batchcontrol.RenameRefusalFixtures.validationKi
 import static io.jenkins.plugins.batchcontrol.RenameRefusalFixtures.visible;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -72,7 +75,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * criteria 1, 4, 6 and 8; docs/DESIGN-RECORD-EXPORT.md sections 7, 8, 10, 11 and 12): a control
  * character in a build parameter never stops a database target (S-42-01), the password never goes
  * over the wire in clear text (S-42-02), and Test connection warns about a role that could change
- * past rows (S-42-05). Matrix rows T-14-64, T-14-65, T-14-66 and T-14-70 (note 410).
+ * past rows (S-42-05). Matrix rows T-14-64, T-14-65, T-14-66 and T-14-70 (note 410); T-14-64 as
+ * changed by the SG-D89-04 ruling, and the writer's rights of design section 11 as amended in
+ * c2ac833c, T-14-94 and T-14-95 (e2e-24 F-4, F-5), note 412.
  *
  * <p>One embedded PostgreSQL serves the class, as in {@link ExportDatabaseTest}. Its
  * {@code pg_hba.conf} begins with two lines of this class's own: the role {@value #CLEARTEXT_ROLE}
@@ -154,16 +159,19 @@ public class ExportDatabaseHardeningTest {
     // ================================================================== S-42-01 (P0)
 
     /**
-     * T-14-64 (security-42 S-42-01, fix direction 1; D-89 criteria 1 and 4): a job outside run
-     * control with a String parameter {@code P} and a Text parameter {@code T} is built with
-     * {@code P = "a<U+0000>b"} and {@code T = "c<U+0001>d"}, then with {@code P = "ok"}; a database
-     * target and a webhook target, both from everything retained, are configured. Premise: the
-     * first build carries both characters. Then: the run record stores {@code P = "ab"} and
-     * {@code T = "cd"} (the characters XML cannot store are removed at the source, as R1-01 does for
-     * incidents; note 300); {@code bc_run} holds both runs, each with its {@code bc_event} row, and
-     * the first one's parameters are {@code P = "ab"}, {@code T = "cd"}, in {@code bc_run} and in the
-     * event's payload; the target is DELIVERING, caught up, with no failure in a row. Guard: the
-     * webhook target acknowledges both runs, with the text around each character kept.
+     * T-14-64 (security-42 S-42-01; D-89 criteria 1 and 4; changed by the main session's SG-D89-04
+     * ruling, note 412): a job outside run control with a String parameter {@code P} and a Text
+     * parameter {@code T} is built with {@code P = "a<U+0000>b"} and {@code T = "c<U+0001>d"}, then
+     * with {@code P = "ok"}; a database target and a webhook target, both from everything retained,
+     * are configured. Premise: the first build carries both characters. Then: the run record is
+     * stored exactly as before D-89, with the build's values ({@code P = "a<U+0000>b"},
+     * {@code T = "c<U+0001>d"}; SPEC 10 records a build with its parameters, no SPEC line strips
+     * them, contract section 11); {@code bc_run} holds both runs, each with its {@code bc_event} row,
+     * and the first one's parameters are {@code P = "a<U+FFFD>b"} and {@code T = "c<U+0001>d"}, in
+     * {@code bc_run} and in the event's payload (design 11 rule 6: only U+0000, which PostgreSQL
+     * cannot hold, is written as U+FFFD); the target is DELIVERING, caught up, with no failure in a
+     * row. Guard: the webhook target acknowledges both runs, with the text around each character
+     * kept.
      */
     @Test
     public void t_14_64_controlCharacterInABuildParameterNeverStopsADatabaseTarget() throws Exception {
@@ -202,17 +210,24 @@ public class ExportDatabaseHardeningTest {
             assertEquals(1, pg.count(db, "SELECT count(*) FROM " + SCHEMA + ".bc_event WHERE event_id = ?", event),
                     runId + ": bc_event holds the run's event");
         }
+        String replaced = "a" + REPLACEMENT + "b";
         Map<String, Object> rowParameters = runParameters(db, firstId);
-        assertEquals("ab", text(rowParameters, "P"), "bc_run: U+0000 is removed at the source (fix direction 1): " + rowParameters);
-        assertEquals("cd", text(rowParameters, "T"), "bc_run: U+0001 is removed at the source (fix direction 1): " + rowParameters);
+        assertEquals(replaced, text(rowParameters, "P"), "bc_run: U+0000 is written as U+FFFD (design 11 rule 6): "
+                + escaped(text(rowParameters, "P")));
+        assertEquals(t, text(rowParameters, "T"), "bc_run: U+0001, which PostgreSQL stores, is written as it is: "
+                + escaped(text(rowParameters, "T")));
         Map<String, Object> payloadParameters = payloadParameters(db, firstId);
-        assertEquals("ab", text(payloadParameters, "P"), "bc_event payload: " + payloadParameters);
-        assertEquals("cd", text(payloadParameters, "T"), "bc_event payload: " + payloadParameters);
+        assertEquals(replaced, text(payloadParameters, "P"), "bc_event payload: U+0000 is written as U+FFFD: "
+                + escaped(text(payloadParameters, "P")));
+        assertEquals(t, text(payloadParameters, "T"), "bc_event payload: U+0001 is written as it is: "
+                + escaped(text(payloadParameters, "T")));
         assertEquals("ok", text(runParameters(db, secondId), "P"), "the later run's value is unchanged");
 
         Map<String, Object> stored = storedRunParameters(thisMonth(), firstId);
-        assertEquals("ab", text(stored, "P"), "the run record stores P without U+0000 (R1-01 rule, note 300): " + stored);
-        assertEquals("cd", text(stored, "T"), "the run record stores T without U+0001 (R1-01 rule, note 300): " + stored);
+        assertEquals(p, text(stored, "P"), "the run record stores P as before D-89, U+0000 kept (SG-D89-04 ruling): "
+                + escaped(text(stored, "P")));
+        assertEquals(t, text(stored, "T"), "the run record stores T as before D-89, U+0001 kept (SG-D89-04 ruling): "
+                + escaped(text(stored, "T")));
 
         awaitCaughtUp("nul-db");
         ExportStatus s = status("nul-db");
@@ -427,6 +442,152 @@ public class ExportDatabaseHardeningTest {
         awaitCount("guard: the least-privileged role writes a run", db, 1, "SELECT count(*) FROM " + SCHEMA + ".bc_run WHERE run_id = ?", later);
         awaitCaughtUp("least-writer");
         assertEquals(ExportStatus.Kind.DELIVERING, status("least-writer").getKind(), describe(status("least-writer")));
+    }
+
+    // ================================================================== e2e-24 F-4, F-5 (note 412)
+
+    /**
+     * T-14-94 (design section 11 "Privileges" as amended in c2ac833c: USAGE on the schema, SELECT
+     * on every {@code bc_*} table, INSERT on every {@code bc_*} table except
+     * {@code bc_schema_version}, UPDATE on the current tables; "Test connection asks for exactly
+     * these rights"; e2e-24 F-4, F-5): the tables exist (a superuser target created them; premise:
+     * they use no sequence, so the list is complete). A role holds exactly that list. Test connection
+     * answers {@code ok}, with no warning; a target with that role delivers a run and a rejected
+     * request's two transitions, and is caught up and DELIVERING with no failure in a row.
+     */
+    @Test
+    public void t_14_94_exactlyTheListedRightsAreOkAndDeliver() throws Exception {
+        runControl(true); // records are written only while a switch is on (SPEC 9, D-13; T-10-15; note 409)
+        String db = freshDatabase("exact");
+        createTablesAsOwner(db, "exact-owner", "exact-first");
+        writerRole(db, "exact", null);
+
+        WebResponse r = ChannelFixtures.postQuery(j, "admin", testConnection(), probe(db, "exact"));
+        assertEquals("ok", validationKind(r), "the rights design section 11 lists are ok, with no warning: " + visible(r.getContentAsString()));
+
+        install(database("exact-writer", "127.0.0.1", pg.port(), db, SCHEMA, "exact"));
+        String runId = build(j, "exact-run");
+        String request = rejectedRequest("exact-batch");
+        awaitCount("the run reaches bc_run", db, 1, "SELECT count(*) FROM " + SCHEMA + ".bc_run WHERE run_id = ?", runId);
+        awaitCount("the request's two transitions reach bc_request_transition", db, 2,
+                "SELECT count(*) FROM " + SCHEMA + ".bc_request_transition WHERE request_id = ?", request);
+        awaitCaughtUp("exact-writer");
+        ExportStatus s = status("exact-writer");
+        assertEquals(ExportStatus.Kind.DELIVERING, s.getKind(), describe(s));
+        assertEquals(0, s.getFailuresInARow(), "no batch failed: " + describe(s));
+    }
+
+    /**
+     * T-14-95 (design section 11 "Privileges" as amended in c2ac833c: "Test connection ... names
+     * each one missing"; D-89 criterion 4 "loses nothing"; e2e-24 F-4, F-5): for each of
+     * {@code bc_event}, {@code bc_request_transition} and {@code bc_schema_version}, a role holds the
+     * list of T-14-94 minus SELECT on that table. Test connection is not {@code ok} and names SELECT
+     * and the table, not an SQL state ({@code 42501}). For {@code bc_event} and
+     * {@code bc_request_transition}, a target with that role and a superuser twin on another
+     * database are added; a run is made and a request rejected. The target is NOT_DELIVERED (the
+     * twin delivers both, premise); after {@code GRANT SELECT} on the table it catches up and is
+     * DELIVERING, and its {@code bc_event} holds every stream event the twin's holds, with the run
+     * in {@code bc_run} and the request's two transitions in {@code bc_request_transition}.
+     */
+    @Test
+    public void t_14_95_aMissingSelectIsNamedAndNothingIsLost() throws Exception {
+        runControl(true); // records are written only while a switch is on (SPEC 9, D-13; T-10-15; note 409)
+        String[] tables = {"bc_event", "bc_request_transition", "bc_schema_version"};
+        for (int k = 0; k < tables.length; k++) {
+            String table = tables[k];
+            String db = freshDatabase("nosel" + k);
+            createTablesAsOwner(db, "nosel-owner-" + k, "nosel-first-" + k);
+            String credential = "nosel" + k;
+            String role = writerRole(db, credential, table);
+
+            WebResponse r = ChannelFixtures.postQuery(j, "admin", testConnection(), probe(db, credential));
+            String shown = visible(r.getContentAsString());
+            assertNotEquals("ok", validationKind(r), "without SELECT on " + table + " Test connection is not ok: " + shown);
+            assertTrue(lower(shown).contains("select") && shown.contains(table), "Test connection names the missing SELECT on " + table
+                    + ": " + shown);
+            assertFalse(shown.contains("42501"), "Test connection names the right, not the SQL state: " + shown);
+            if ("bc_schema_version".equals(table)) {
+                continue; // the version check fails first; the delivery half is the other two tables'
+            }
+
+            String twinDb = freshDatabase("noseltwin" + k);
+            String restricted = "restricted-" + k;
+            String twin = "twin-" + k;
+            install(database(restricted, "127.0.0.1", pg.port(), db, SCHEMA, credential), target(twin, twinDb));
+            String runId = build(j, "nosel-run-" + k);
+            String request = rejectedRequest("nosel-batch-" + k);
+            awaitCount("premise: the twin receives the run", twinDb, 1, "SELECT count(*) FROM " + SCHEMA + ".bc_run WHERE run_id = ?", runId);
+            awaitCount("premise: the twin receives the request's transitions", twinDb, 2,
+                    "SELECT count(*) FROM " + SCHEMA + ".bc_request_transition WHERE request_id = ?", request);
+            awaitCaughtUp(twin);
+            awaitKind(restricted, ExportStatus.Kind.NOT_DELIVERED);
+
+            pg.exec(db, "GRANT SELECT ON " + SCHEMA + "." + table + " TO " + role);
+            eventually(restricted + " catches up after the grant", () -> {
+                ExportStatus s = status(restricted);
+                return s.isCaughtUp() && s.getKind() == ExportStatus.Kind.DELIVERING;
+            });
+            Set<String> expected = streamEvents(twinDb);
+            Set<String> got = streamEvents(db);
+            Set<String> lost = new TreeSet<>(expected);
+            lost.removeAll(got);
+            assertTrue(lost.isEmpty(), "without SELECT on " + table + " nothing is lost: missing " + lost);
+            assertEquals(1, pg.count(db, "SELECT count(*) FROM " + SCHEMA + ".bc_run WHERE run_id = ?", runId), "the run is in bc_run");
+            assertEquals(2, pg.count(db, "SELECT count(*) FROM " + SCHEMA + ".bc_request_transition WHERE request_id = ?", request),
+                    "the request's two transitions are in bc_request_transition");
+            install();
+        }
+    }
+
+    /** A superuser target creates the tables in {@code db} and delivers a run there; then it is removed. */
+    private void createTablesAsOwner(String db, String targetName, String job) throws Exception {
+        install(target(targetName, db));
+        String first = build(j, job);
+        awaitCount("premise: the tables exist and hold a run", db, 1, "SELECT count(*) FROM " + SCHEMA + ".bc_run WHERE run_id = ?", first);
+        awaitCaughtUp(targetName);
+        install();
+        assertEquals(0, pg.count(db, "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace"
+                + " WHERE n.nspname = ? AND c.relkind = 'S'", SCHEMA), "premise: the tables use no sequence, so design 11's list is complete");
+    }
+
+    /**
+     * A login role with exactly design section 11's rights (as amended in c2ac833c), without SELECT
+     * on {@code withoutSelectOn} when it is not null, and a credential {@code credentialsId} for it;
+     * returns the role's name.
+     */
+    private String writerRole(String db, String credentialsId, String withoutSelectOn) throws Exception {
+        String role = "bc_w_" + db.replaceAll("[^a-z0-9_]", "");
+        List<String> grants = new ArrayList<>();
+        grants.add("CREATE ROLE " + role + " LOGIN");
+        grants.add("GRANT USAGE ON SCHEMA " + SCHEMA + " TO " + role);
+        for (String table : ExportDatabaseFixtures.TABLES) {
+            if (!table.equals(withoutSelectOn)) {
+                grants.add("GRANT SELECT ON " + SCHEMA + "." + table + " TO " + role);
+            }
+            if (!"bc_schema_version".equals(table)) {
+                grants.add("GRANT INSERT ON " + SCHEMA + "." + table + " TO " + role);
+            }
+        }
+        List<String> current = new ArrayList<>(CURRENT_TABLES);
+        current.add("bc_source"); // design 11: bc_source is a current table
+        grants.add("GRANT UPDATE ON " + qualified(current) + " TO " + role);
+        pg.exec(db, grants.toArray(new String[0]));
+        ExportDatabaseFixtures.databaseCredential(credentialsId, role, PASSWORD);
+        return role;
+    }
+
+    /** A run request of u1 for a new approval-required job, rejected by a1; returns its id. */
+    private String rejectedRequest(String jobName) throws Exception {
+        FreeStyleProject job = ExportFixtures.controlledJob(j, jobName);
+        String request = ExportFixtures.runRequest(job, "rights row");
+        ExportFixtures.reject(request);
+        return request;
+    }
+
+    /** The event ids of stream events (not snapshots) in {@code db}'s {@code bc_event}. */
+    private static Set<String> streamEvents(String db) throws Exception {
+        return pg.query(db, "SELECT event_id FROM " + SCHEMA + ".bc_event WHERE event_id NOT LIKE 'snapshot/%'").stream()
+                .map(row -> row.get("event_id")).collect(Collectors.toCollection(TreeSet::new));
     }
 
     // ------------------------------------------------------------------ helpers

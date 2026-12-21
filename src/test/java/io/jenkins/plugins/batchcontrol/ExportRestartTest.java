@@ -4,6 +4,8 @@ import hudson.ExtensionList;
 import hudson.model.FreeStyleProject;
 import io.jenkins.plugins.batchcontrol.config.BatchControlGlobalConfiguration;
 import io.jenkins.plugins.batchcontrol.model.ChangeRecord;
+import io.jenkins.plugins.batchcontrol.model.IncidentStatus;
+import io.jenkins.plugins.batchcontrol.ops.IncidentService;
 import io.jenkins.plugins.batchcontrol.ops.export.ExportPositionLostMonitor;
 import io.jenkins.plugins.batchcontrol.ops.export.ExportStatus;
 import io.jenkins.plugins.batchcontrol.ops.export.RecordExporter;
@@ -19,6 +21,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
@@ -71,7 +74,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * Jenkins says so. A different record at a position used before gets a different eventId"; design
  * sections 4, 5 "Crash window", 7 "Shutdown and start" and 9 "A lost cursor"). Matrix rows T-14-07,
  * T-14-08, T-14-22 and T-14-41 .. T-14-44 (note 408), and T-14-68 (a rename that changes only the
- * letter case keeps the position, security-42 S-42-03; note 410).
+ * letter case keeps the position, security-42 S-42-03; note 410); after spec-review-d89 (note 412),
+ * T-14-83 (a transition after a period without target, across a restart; SG-D89-07) and T-14-88 (a
+ * crash between an acknowledgement and the cursor write; SG-D89-12).
  *
  * <p>Each row runs two or more sessions of one {@code JENKINS_HOME} ({@link JenkinsSessionExtension});
  * the webhook receiver lives in the test, so its port and its record of acknowledged batches span
@@ -521,6 +526,148 @@ public class ExportRestartTest {
             ExportFixtures.retention();
             assertTrue(FileStore.get().listRunRecords(m3).isEmpty(), "guard: once caught up the target releases the month");
         });
+    }
+
+    // ================================================================== note 412 (spec-review-d89)
+
+    /**
+     * T-14-83 (design section 5 as amended in 2d09e8f7: the transition map is "rebuilt at startup
+     * from the outbox" and "set from the entity files" when capture starts again, so a {@code from}
+     * is "never a status from before a period that was not captured"; SG-D89-07 (ii) "a restart
+     * rebuilds it from every outbox line"): session 1 is T-14-82 up to the snapshot: an incident
+     * exported as OPEN to a first target, the target removed, the incident acknowledged with no
+     * target, a second target added that receives the ACKNOWLEDGED snapshot (premises). Session 2,
+     * after a restart, resolves the incident: the second target receives the resolution with
+     * {@code from: ACKNOWLEDGED, to: RESOLVED}, and no event for the incident with {@code from: OPEN}.
+     */
+    @Test
+    public void t_14_83_fromAfterAPeriodWithoutTargetSurvivesARestart() throws Throwable {
+        String mFirst = ChannelFixtures.marker("firstcap");
+        String mSecond = ChannelFixtures.marker("secondcap");
+        AtomicReference<String> incident = new AtomicReference<>();
+        session.then(r -> {
+            setUpSession(r);
+            credentials(mFirst);
+            ChannelFixtures.secretText("second-hook", receiver.url(mSecond));
+            install(webhook("first-capture", "hook", "sig"));
+            runControl(true); // incidents are opened only while run control is on (note 408 (e))
+            String id = ExportFixtures.failingBuild(r, "gap-restart", "opened while the first target exists").getId();
+            incident.set(id);
+            receiver.awaitAcknowledged(mFirst, "premise: the incident is exported as OPEN", transition("incident", id, "OPEN"));
+            awaitCaughtUp("first-capture");
+            install();
+            ExportFixtures.acknowledgeIncident(id);
+            assertEquals(IncidentStatus.ACKNOWLEDGED, IncidentService.get().load(id).getStatus(), "premise: acknowledged with no target");
+            install(webhook("second-capture", "second-hook", "sig"));
+            Map<String, Object> snapshot = receiver.awaitAcknowledged(mSecond, "premise: the incident as a snapshot",
+                    ExportFixtures.about("incident", id).and(e -> "SNAPSHOT".equals(ExportFixtures.op(e))));
+            assertEquals("ACKNOWLEDGED", text(ExportFixtures.data(snapshot), "status"), "premise: the snapshot carries ACKNOWLEDGED");
+            awaitCaughtUp("second-capture");
+        });
+        session.then(r -> {
+            setUpSession(r);
+            String id = incident.get();
+            ExportFixtures.resolveIncident(id);
+            Map<String, Object> resolved = receiver.awaitAcknowledged(mSecond, "the resolution after the restart",
+                    transition("incident", id, "RESOLVED"));
+            assertEquals("ACKNOWLEDGED", from(resolved), "after a restart the resolution still starts at ACKNOWLEDGED, never at OPEN: "
+                    + ExportFixtures.brief(resolved));
+            assertEquals(0, count(receiver.sent(mSecond), ExportFixtures.about("incident", id).and(e -> "OPEN".equals(from(e)))),
+                    "no event pairs OPEN with a later status:" + briefAll(receiver.sent(mSecond)));
+        });
+    }
+
+    /**
+     * T-14-88 (design section 4: "A crash after the acknowledgement but before the write sends that
+     * batch again, and the duplicates are ignored"; spec-review-d89 SG-D89-12): session 1 delivers
+     * a run (all acknowledged, caught up). Between the sessions the target's cursor file is copied.
+     * Session 2 delivers a second run and a run request's creation (acknowledged, caught up).
+     * Between sessions 2 and 3 the copy is put back: the acknowledgement of session 2 happened, its
+     * cursor write did not. Session 3, with a third run: the second run and the request's creation
+     * are sent again, each with the eventId it had in session 2 (a duplicate a receiver ignores);
+     * nothing acknowledged in session 1 is sent again; every other event of session 3 is a line
+     * written in session 3 (its offset is at or beyond the end its file had after session 2); no
+     * event is a SNAPSHOT or {@code recovered}, and the target reports no lost position (the older
+     * cursor still matches its files). Guard: the third run is acknowledged once.
+     */
+    @Test
+    public void t_14_88_crashBetweenAcknowledgementAndCursorWriteSendsOnlyDuplicates() throws Throwable {
+        String m = ChannelFixtures.marker("ackcrash");
+        AtomicReference<Path> cursor = new AtomicReference<>();
+        Map<String, Path> files = new LinkedHashMap<>();
+        AtomicReference<String> request = new AtomicReference<>();
+        session.then(r -> {
+            setUpSession(r);
+            credentials(m);
+            install(webhook("acked", "hook", "sig"));
+            runControl(true); // records are written only while a switch is on (SPEC 9, D-13; T-10-15; note 409)
+            String first = build(r, "ack-first");
+            receiver.awaitAcknowledged(m, "the first run", run(first));
+            awaitCaughtUp("acked");
+            cursor.set(ExportFixtures.cursor("acked"));
+            files.put("runs", ExportFixtures.runs(thisMonth()));
+            files.put("changes", ExportFixtures.changes(thisMonth()));
+            files.put("entities", ExportFixtures.outbox(thisMonth()));
+        });
+        assertTrue(Files.isRegularFile(cursor.get()), "premise (contract 5): the cursor file is " + cursor.get());
+        byte[] olderCursor = Files.readAllBytes(cursor.get());
+        int firstEnd = receiver.acknowledged(m).size();
+        Set<String> firstSession = eventIds(receiver.acknowledged(m));
+        session.then(r -> {
+            setUpSession(r);
+            String second = build(r, "ack-second");
+            FreeStyleProject job = controlledJob(r, "ack-batch");
+            request.set(runRequest(job, "acknowledged before the crash"));
+            receiver.awaitAcknowledged(m, "the second run", run(second));
+            receiver.awaitAcknowledged(m, "the request's creation", transition("runRequest", request.get(), "PENDING"));
+            awaitCaughtUp("acked");
+        });
+        int secondEnd = receiver.acknowledged(m).size();
+        List<Map<String, Object>> secondSessionEvents = receiver.acknowledged(m).subList(firstEnd, secondEnd);
+        Set<String> secondSession = eventIds(secondSessionEvents);
+        String secondRunId = eventId(secondSessionEvents.stream().filter(run("ack-second#1")).findFirst().orElseThrow());
+        String requestId = eventId(secondSessionEvents.stream().filter(transition("runRequest", request.get(), "PENDING"))
+                .findFirst().orElseThrow());
+        Map<String, Long> ends = new LinkedHashMap<>();
+        for (Map.Entry<String, Path> f : files.entrySet()) {
+            ends.put(f.getKey(), Files.isRegularFile(f.getValue()) ? Files.size(f.getValue()) : 0L);
+        }
+        Files.write(cursor.get(), olderCursor);
+        session.then(r -> {
+            setUpSession(r);
+            String third = build(r, "ack-third");
+            receiver.awaitAcknowledged(m, "the third run", run(third));
+            receiver.awaitAcknowledged(m, "the second run, sent again", e -> secondRunId.equals(eventId(e)));
+            receiver.awaitAcknowledged(m, "the request's creation, sent again", e -> requestId.equals(eventId(e)));
+            awaitCaughtUp("acked");
+            List<Map<String, Object>> all = receiver.acknowledged(m);
+            List<Map<String, Object>> third3 = all.subList(secondEnd, all.size());
+            String shown = briefAll(third3);
+
+            assertTrue(third3.stream().filter(run("ack-second#1")).allMatch(e -> secondRunId.equals(eventId(e))),
+                    "the second run is sent again with its eventId:" + shown);
+            for (Map<String, Object> e : third3) {
+                String id = eventId(e);
+                assertFalse(firstSession.contains(id), "nothing acknowledged before the restored cursor is sent again: " + id + shown);
+                assertNotEquals("SNAPSHOT", ExportFixtures.op(e), "an older cursor that matches its files is no lost position:" + shown);
+                assertFalse(recovered(e), "a clean restart makes no recovered event:" + shown);
+                if (secondSession.contains(id)) {
+                    continue; // a duplicate of an acknowledged event, under the same eventId
+                }
+                Matcher position = ExportFixtures.STREAM_EVENT_ID.matcher(id);
+                assertTrue(position.matches(), "an event of session 3 is either a duplicate or a stream line: " + id + shown);
+                long offset = Long.parseLong(position.group(3));
+                assertTrue(offset >= ends.get(position.group(1)), "an event of session 3 that is no duplicate is a line written in session 3: "
+                        + id + " (the " + position.group(1) + " file ended at " + ends.get(position.group(1)) + ")" + shown);
+            }
+            assertEquals(1, count(all, run(third)), "guard: the third run is acknowledged once");
+            assertNull(status("acked").getPositionLostFrom(), "no lost position: " + describe(status("acked")));
+            assertFalse(ExtensionList.lookupSingleton(ExportPositionLostMonitor.class).isActivated(), "the position-lost monitor stays off");
+        });
+    }
+
+    private static Set<String> eventIds(List<Map<String, Object>> events) {
+        return events.stream().map(ExportFixtures::eventId).collect(Collectors.toCollection(java.util.LinkedHashSet::new));
     }
 
     /** Waits until the target reports a lost position from {@code month} and Manage Jenkins says so. */
