@@ -7,6 +7,7 @@ import io.jenkins.plugins.batchcontrol.ops.export.ExportCategory;
 import io.jenkins.plugins.batchcontrol.ops.export.ExportRetentionHeldMonitor;
 import io.jenkins.plugins.batchcontrol.ops.export.ExportStatus;
 import io.jenkins.plugins.batchcontrol.ops.export.ExportTarget;
+import io.jenkins.plugins.batchcontrol.ops.export.MysqlExportTarget;
 import io.jenkins.plugins.batchcontrol.ops.export.RecordExporter;
 import io.jenkins.plugins.batchcontrol.ops.export.StartPoint;
 import io.jenkins.plugins.batchcontrol.ops.export.WebhookExportTarget;
@@ -559,7 +560,7 @@ public final class ExportScreens {
                 text.append(", and the retention hold on ").append(months(held)).append(" is released at the next retention run");
             }
             text.append('.');
-            if (target instanceof DatabaseExportTarget) {
+            if (isDatabase()) {
                 text.append(" Its tables and rows in the database stay.");
             }
             text.append(" Adding it again later starts a new target with its own start point.");
@@ -573,12 +574,24 @@ public final class ExportScreens {
             return s == null ? null : "Remove target " + s.getName() + "?";
         }
 
+        /** Whether the target writes to a database (PostgreSQL, or MySQL / MariaDB), whose tables a removal leaves. */
+        private boolean isDatabase() {
+            return target instanceof DatabaseExportTarget || target instanceof MysqlExportTarget;
+        }
+
         // ---------------------------------------------------------- the read-only table
 
-        /** "Database" or "Webhook". */
+        /**
+         * The kind in the read-only table: "Database (PostgreSQL)", "Database (MySQL / MariaDB)" or
+         * "Webhook", so the two database kinds read as a pair. The kind only: the table never shows
+         * a host, a database, a credential or a failure text.
+         */
         public String getKindLabel() {
             if (target instanceof DatabaseExportTarget) {
-                return "Database";
+                return "Database (PostgreSQL)";
+            }
+            if (target instanceof MysqlExportTarget) {
+                return "Database (MySQL / MariaDB)";
             }
             if (target instanceof WebhookExportTarget) {
                 return "Webhook";

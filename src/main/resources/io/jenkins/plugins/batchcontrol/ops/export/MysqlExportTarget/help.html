@@ -1,0 +1,29 @@
+<div>
+  Jenkins writes the records into tables in a MySQL or MariaDB database: one raw table of every event
+  (<code>bc_event</code>), history tables (runs, changes, request and incident transitions) and
+  current tables (requests, grants, activation states, incidents), all starting with
+  <code>bc_</code>. They are the tables a PostgreSQL target writes, with the same names and columns,
+  filled by the same rules. Each batch is one transaction, so a batch is either stored whole or sent
+  again. The tables and their columns are fixed and versioned; the plugin creates them when the
+  account may, or a database administrator creates them from the plugin's MySQL script.
+  <p>
+    What differs from PostgreSQL is how the values are stored. Points in time are
+    <code>DATETIME(6)</code> in UTC, lists and JSON values are <code>JSON</code>, and long text is
+    <code>LONGTEXT</code>. Every text column uses a binary collation that tells upper from lower case
+    and keeps trailing spaces (<code>utf8mb4_0900_bin</code> on MySQL, <code>utf8mb4_nopad_bin</code>
+    on MariaDB), so two values that differ only in letter case are two values, as in PostgreSQL. An
+    event id or a job name can be longer than MySQL allows in a key, so <code>bc_event</code> and
+    <code>bc_activation_state</code> have one more column, <code>key_sha256</code>, the SHA-256 of
+    that value, and are keyed on it; the value keeps its own column. As for PostgreSQL, the
+    character U+0000 is written as U+FFFD (the replacement character), so such a character in a
+    record never stops the target.
+  </p>
+  <p>
+    This kind needs the MariaDB API plugin, which carries MariaDB Connector/J, at version 4.0.0 or
+    later (the plugin's version starts with the driver's, for example
+    <code>4.0.0-212.v0c55d89d2c44</code>). That driver connects to MySQL servers as well as to
+    MariaDB servers. Without the MariaDB API plugin, a saved target of this kind stays in the list
+    and its status says that the plugin is not installed; with an older version, no connection is
+    made and the status says that 4.0.0 or later is required.
+  </p>
+</div>

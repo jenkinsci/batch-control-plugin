@@ -1,9 +1,9 @@
 <?jelly escape-by-default='true'?>
 <!-- D-89 (docs/DESIGN-RECORD-EXPORT.md section 8 "Every target has"): the fields every record
-     export target kind shares, for DatabaseExportTarget/config.jelly and WebhookExportTarget/
-     config.jelly. Read in the caller's context (instance: the target, or null for a block just
-     added; descriptor: its kind). Their help files are in ExportTarget/, which core finds through
-     the class hierarchy.
+     export target kind shares, for the config.jelly of DatabaseExportTarget, MysqlExportTarget and
+     WebhookExportTarget. Read in the caller's context (instance: the target, or null for a block
+     just added; descriptor: its kind). Their help files are in ExportTarget/, which core finds
+     through the class hierarchy.
      Records to send: one hidden empty "categories" value says the boxes were shown, so unchecking
      every box is refused ("select at least one category") instead of meaning the default; each
      checked box adds its category name (ExportTargetDescriptor#newInstance), as D-88's events.

@@ -1443,8 +1443,8 @@ channels ([user guide](USER-GUIDE.md#chat-and-webhook-notifications), D-88).
 
 ## Record export
 
-These concern record export targets, the PostgreSQL database and the webhook
-that receive a copy of the records ([user guide](USER-GUIDE.md#record-export),
+These concern record export targets, the PostgreSQL, MySQL or MariaDB
+database and the webhook that receive a copy of the records ([user guide](USER-GUIDE.md#record-export),
 D-89). "Design section" refers to
 [`DESIGN-RECORD-EXPORT.md`](DESIGN-RECORD-EXPORT.md).
 
@@ -1580,19 +1580,21 @@ D-89). "Design section" refers to
     `bc_change.diff_truncated`; a cut console tail shows only in the event in
     `bc_event.payload`, since `bc_incident` has no column for it (design
     section 6, spec-review-d89 SG-D89-09).
-84. **PostgreSQL is the only database for now.** The database kind writes
-    PostgreSQL only; MySQL and MariaDB are planned
-    ([issue #220](https://github.com/jenkinsci/batch-control-plugin/issues/220)).
-    Each database needs its own versioned scripts for the same tables and its
-    own SQL for the rules that fill them, and PostgreSQL came first. Until then,
-    a team with another database can use a webhook target and a receiver that
-    writes the tables by the rules of design section 11.
+84. **PostgreSQL, MySQL and MariaDB are the only databases.** The database
+    kinds write PostgreSQL, and MySQL or MariaDB
+    ([issue #220](https://github.com/jenkinsci/batch-control-plugin/issues/220),
+    items 89 to 92). Each database needs its own versioned scripts for the same
+    tables and its own SQL for the rules that fill them. A team with another
+    database, SQL Server for example, can use a webhook target and a receiver
+    that writes the tables by the rules of design section 11. The MySQL and
+    MariaDB kind, like the PostgreSQL one, writes U+0000 as U+FFFD (item 79).
 85. **The Database kind needs the PostgreSQL API plugin.** Batch Control
     bundles no database driver: it uses the one the PostgreSQL API plugin
     carries, as an optional dependency, as Pipeline Maven Integration does, so
     the driver is updated with its own plugin and an instance that exports to
     no database needs neither. Until that plugin is installed, **Add target**
-    offers only **Webhook**. A database target saved earlier stays in the list
+    does not offer **Database (PostgreSQL)**; the MySQL / MariaDB kind depends on
+    the MariaDB API plugin in the same way (item 90). A database target saved earlier stays in the list
     when the plugin is removed, and its status says "the PostgreSQL API plugin
     is not installed"; its records wait, and are sent once the plugin is back
     (design section 8).
@@ -1633,6 +1635,61 @@ D-89). "Design section" refers to
     does not know, and a newer layout does not go away by waiting, so the
     target waits for an administrator instead of retrying (design section 7,
     spec-review-d89 SG-D89-06).
+89. **MySQL needs verify-full to any host that is not a loopback address.**
+    With verify-ca or require to such a host, every login to a MySQL server is
+    refused, whatever the account's method, `mysql_native_password` included,
+    and the target never connects. The plugin allows `caching_sha2_password`,
+    which can send the password itself inside TLS, only with verify-full or to
+    a loopback address, so that a machine in the middle cannot ask for it.
+    MariaDB Connector/J checks the allowed methods against the method the
+    server names in its first message, before it learns the account's own,
+    and MySQL names `caching_sha2_password` there for every account under its
+    default `authentication_policy`; MySQL 9 has no other method to offer.
+    Changing that policy on MySQL 8.4 changes the default method of every new
+    account on the server, so the plugin does not ask for it. The TLS mode
+    field warns, and Test connection and the status say "the server asked for
+    caching_sha2_password, which this plugin allows only with verify-full or to
+    a loopback address, so MySQL needs verify-full to this host". MariaDB
+    names `mysql_native_password` first, so MariaDB accounts using it,
+    `ed25519` or `parsec` work in every mode (design section 11a "Passwords",
+    e2e-24 F-10).
+90. **The MySQL / MariaDB kind needs the MariaDB API plugin 4.0.0 or later.**
+    Batch Control bundles no driver and uses MariaDB Connector/J from the
+    MariaDB API plugin (`mariadb-api`), an optional dependency; it does not use
+    the MySQL API plugin, whose driver has open CVEs and only a deny-list of
+    login methods. Connector/J 4.0.0 is the first version that checks server
+    certificates only against the Java trust store. Batch Control loads with
+    the version the plugin BOM manages, `3.5.10-202.v20418813713a_`, so that an
+    older MariaDB API plugin never stops the run gates from loading, but it
+    refuses that driver at run time: no connection is made, and Test
+    connection and the target's status say "the MariaDB API plugin 4.0.0 or
+    later is required". Without the plugin, **Add target** does not offer the
+    kind, and a target saved earlier stays in the list with the status "the
+    MariaDB API plugin is not installed"; its records wait, as in item 85
+    (design section 11a "Driver").
+91. **Test connection may miss a DROP or CREATE right granted on a very long
+    line.** No `EXPLAIN` covers `DROP` and `CREATE`, so Test connection reads
+    them from `SHOW GRANTS`. A line of that output longer than 4096 characters
+    is skipped as unreadable, which bounds the work a server's answer can
+    cause; no ordinary grant line comes near that length. A `DROP` granted on
+    such a line is then not warned about, and a `CREATE` on the database is not
+    seen, so an empty database is reported as "this account may not create
+    them". Nothing of a `SHOW GRANTS` line is ever shown or logged, since it
+    may hold the password hash. The writer itself is not affected: the rights
+    it uses are checked by probes, and delivery does not depend on Test
+    connection (security-43 S-43-01).
+92. **Some MySQL and MariaDB login methods are never used.** The plugin
+    allows `mysql_native_password`, `ed25519` (`client_ed25519`) and `parsec`
+    in every TLS mode, and `caching_sha2_password` with verify-full or to a
+    loopback address (item 89). It never answers a clear-text password
+    (`mysql_clear_password`), `sha256_password`, PAM (`dialog`), Kerberos,
+    GSSAPI, LDAP or Windows logins, whatever the TLS mode: each of them can
+    send the password itself to whoever asks, or log in with an identity of
+    the controller instead of the stored credential. An account
+    with such a method cannot be used; Test connection and the status say
+    "the server asked for *method*, an authentication method this plugin does
+    not allow", and the password is never sent (design section 11a
+    "Passwords").
 
 ## Activation and other plugins' buttons
 
