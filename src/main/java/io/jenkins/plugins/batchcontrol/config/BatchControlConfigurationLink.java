@@ -174,11 +174,12 @@ public class BatchControlConfigurationLink extends ManagementLink {
     /**
      * Resend from a month (design section 9): every cursor of the saved target goes back to the
      * month (or the oldest retained month if that is later) and a snapshot pass runs. Recorded as a
-     * {@code CONFIG_CHANGE} naming the target and the month. 404 for a target that is not saved,
-     * 400 for a month that is malformed or not retained.
+     * {@code CONFIG_CHANGE} naming the target and the month. 404 for a target that is not saved, or
+     * whose writer has not started yet (Jenkins is still starting; security-42 S-42-09), 400 for a
+     * month that is malformed or not retained.
      */
     @RequirePOST
-    public HttpResponse doExportResend(@QueryParameter String target, @QueryParameter String month) throws IOException {
+    public HttpResponse doExportResend(@QueryParameter String target, @QueryParameter String month) {
         Jenkins.get().checkPermission(Jenkins.ADMINISTER);
         RecordExporter exporter = RecordExporter.get();
         if (target == null || !exporter.isSaved(target)) {
@@ -188,7 +189,14 @@ public class BatchControlConfigurationLink extends ManagementLink {
         if (from == null || !exporter.retainedMonths().contains(from)) {
             return HttpResponses.errorWithoutStack(400, "Choose a retained month, written YYYY-MM.");
         }
-        exporter.resend(target, from);
+        try {
+            exporter.resend(target, from);
+        } catch (IllegalStateException e) {
+            return HttpResponses.notFound();
+        } catch (IllegalArgumentException e) {
+            // retention deleted the month since it was checked
+            return HttpResponses.errorWithoutStack(400, "Choose a retained month, written YYYY-MM.");
+        }
         try {
             Store.get().appendChangeRecord(ChangeRecord.create(ChangeType.CONFIG_CHANGE,
                     BatchControlGlobalConfiguration.CONFIG_CHANGE_TARGET, Jenkins.getAuthentication2().getName(),

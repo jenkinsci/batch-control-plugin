@@ -471,9 +471,11 @@ public final class RecordExporter {
      * Resend from {@code month} (design section 9): every cursor of the target goes back to
      * {@code month}, or to the oldest retained month if that is later, and a snapshot pass runs.
      *
-     * @throws IllegalArgumentException for an unknown target or a month that is not retained
+     * @throws IllegalArgumentException for a month that is not retained (the caller answers 400)
+     * @throws IllegalStateException    for a target that has no writer: not saved, or not started yet
+     *                                  (the caller answers 404; security-42 S-42-09)
      */
-    public void resend(String targetName, YearMonth month) throws IOException {
+    public void resend(String targetName, YearMonth month) {
         if (!retainedMonths().contains(month)) {
             throw new IllegalArgumentException("Not a retained month: " + month);
         }
@@ -482,7 +484,7 @@ public final class RecordExporter {
             w = session().workers.get(targetName);
         }
         if (w == null) {
-            throw new IllegalArgumentException("Unknown record export target");
+            throw new IllegalStateException("The record export target has no writer yet");
         }
         w.resend(month);
     }
