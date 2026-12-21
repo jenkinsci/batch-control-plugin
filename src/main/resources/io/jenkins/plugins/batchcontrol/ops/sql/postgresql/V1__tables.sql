@@ -2,8 +2,9 @@
 -- ${schema} stands for the target's schema, a validated identifier ([a-z_][a-z0-9_]{0,62}) that the
 -- plugin quotes. A database administrator who creates the tables by hand replaces it with the schema
 -- name. Statements are separated by semicolons at the end of a line.
--- The writing role needs INSERT on bc_event and the history tables, and INSERT and UPDATE on the
--- current tables. It never needs DELETE.
+-- The writing role needs USAGE on the schema, SELECT on every bc_* table, INSERT on every bc_* table
+-- except bc_schema_version, and UPDATE on the current tables (bc_source among them). It never needs
+-- DELETE or TRUNCATE, nor UPDATE on bc_event or the history tables.
 
 CREATE TABLE IF NOT EXISTS ${schema}.bc_schema_version (
     version integer PRIMARY KEY
@@ -50,8 +51,11 @@ CREATE TABLE IF NOT EXISTS ${schema}.bc_run (
     run_request_id text,
     appended_at timestamptz,
     event_id text NOT NULL,
-    PRIMARY KEY (instance_id, run_id)
+    PRIMARY KEY (instance_id, event_id)
 );
+
+-- A job deleted and created again reuses its run ids, so run_id is indexed but not unique (e2e-24 F-2).
+CREATE INDEX IF NOT EXISTS bc_run_run_id ON ${schema}.bc_run (instance_id, run_id);
 
 CREATE TABLE IF NOT EXISTS ${schema}.bc_change (
     instance_id text NOT NULL,

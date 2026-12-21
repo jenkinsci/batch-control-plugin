@@ -356,13 +356,14 @@ final class DatabaseWriter implements BatchWriter {
             String op = text(e.get("op"));
             Map<String, Object> data = map(e.get("data"));
             if ("runRecord".equals(entity)) {
-                insertHistory(c, s, "bc_run", RunRecord.class, instance, data, e, Map.of());
+                // e2e-24 F-2: a job created again reuses its run ids, so a run row is keyed by its event.
+                insertHistory(c, s, "bc_run", "event_id", RunRecord.class, instance, data, e, Map.of());
             } else if ("changeRecord".equals(entity)) {
                 Map<String, Object> extra = new LinkedHashMap<>();
                 extra.put("has_diff", Boolean.TRUE.equals(data.get("hasDiff")));
                 extra.put("diff", data.get("diff"));
                 extra.put("diff_truncated", Boolean.TRUE.equals(data.get("diffTruncated")));
-                insertHistory(c, s, "bc_change", ChangeRecord.class, instance, data, e, extra);
+                insertHistory(c, s, "bc_change", "change_id", ChangeRecord.class, instance, data, e, extra);
             } else if (CURRENT.containsKey(entity)) {
                 Current table = CURRENT.get(entity);
                 if ("DELETE".equals(op)) {
@@ -453,14 +454,16 @@ final class DatabaseWriter implements BatchWriter {
         return quotedSchema + "." + identifier(table);
     }
 
-    private static String insertHistorySql(String s, String table, List<String> names) {
+    /** Rule 1 and 3 of a history table: a row already there under its key ({@code instance_id, key}) changes nothing. */
+    private static String insertHistorySql(String s, String table, String key, List<String> names) {
         StringBuilder sql = new StringBuilder("INSERT INTO ").append(qualified(s, table)).append(" (instance_id");
         StringBuilder values = new StringBuilder(" VALUES (?");
         for (String n : names) {
             sql.append(", ").append(identifier(n));
             values.append(JSON_COLUMNS.contains(n) ? ", ?::jsonb" : ", ?");
         }
-        return sql.append(')').append(values).append(") ON CONFLICT DO NOTHING").toString();
+        return sql.append(')').append(values).append(") ON CONFLICT (instance_id, ").append(identifier(key))
+                .append(") DO NOTHING").toString();
     }
 
     private static String upsertSql(String s, Current table, List<String> names) {
@@ -487,13 +490,13 @@ final class DatabaseWriter implements BatchWriter {
                 + " AND deleted_at IS NULL";
     }
 
-    private void insertHistory(Connection c, String s, String table, Class<?> type, String instance, Map<String, Object> data,
-                               Map<String, Object> e, Map<String, Object> extra) throws SQLException {
+    private void insertHistory(Connection c, String s, String table, String key, Class<?> type, String instance,
+                               Map<String, Object> data, Map<String, Object> e, Map<String, Object> extra) throws SQLException {
         Map<String, String> cols = columns(type);
         List<String> names = new ArrayList<>(cols.keySet());
         names.addAll(extra.keySet());
         names.add("event_id");
-        try (PreparedStatement ps = c.prepareStatement(insertHistorySql(s, table, names))) {
+        try (PreparedStatement ps = c.prepareStatement(insertHistorySql(s, table, key, names))) {
             int i = 1;
             ps.setString(i++, instance);
             for (String n : names) {
