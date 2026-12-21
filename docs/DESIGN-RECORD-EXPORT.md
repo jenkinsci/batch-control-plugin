@@ -513,7 +513,7 @@ same tables applies the same rules.
 |---|---|---|---|
 | `bc_event` | raw, insert only | event written | `(instance_id, event_id)` |
 | `bc_source` | current | controller | `instance_id` |
-| `bc_run` | history | run record | `(instance_id, run_id)` |
+| `bc_run` | history | run record | `(instance_id, event_id)`; `(instance_id, run_id)` is indexed but not unique, since a job created again reuses its run ids (e2e-24 F-2) |
 | `bc_change` | history | change record | `(instance_id, change_id)` |
 | `bc_request_transition` | history | request status change | `(instance_id, event_id)` |
 | `bc_incident_transition` | history | incident status change | `(instance_id, incident_id, at, status)` |
@@ -577,9 +577,10 @@ Because of rule 3, writing the same events again, in any batch order and with
 duplicates, leaves the same rows.
 
 **Privileges.** The role Jenkins writes with needs `USAGE` on the schema,
-`INSERT` on `bc_event` and the history tables, `INSERT`, `UPDATE` and `SELECT`
-on the current tables (the newer-event comparison reads the stored row), and
-`SELECT` on `bc_schema_version`. It never needs `DELETE` or `TRUNCATE`, nor
+`SELECT` on every `bc_*` table (the version check, the duplicate checks and the
+newer-event comparison read stored rows), `INSERT` on every `bc_*` table except
+`bc_schema_version`, and `UPDATE` on the current tables (e2e-24 F-4, F-5).
+Test connection asks for exactly these rights and names each one missing. It never needs `DELETE` or `TRUNCATE`, nor
 `UPDATE` on `bc_event` or the history tables; Test connection warns when the
 role has any of these (security-42 S-42-05). Creating or migrating tables needs more; USER-GUIDE recommends
 that a database administrator does that with a separate owner role, so the
