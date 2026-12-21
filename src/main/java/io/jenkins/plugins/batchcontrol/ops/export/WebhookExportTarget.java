@@ -10,6 +10,7 @@ import hudson.util.ListBoxModel;
 import io.jenkins.plugins.batchcontrol.ops.ExportBridge;
 import java.net.URI;
 import java.util.List;
+import java.util.Map;
 import jenkins.model.Jenkins;
 import org.jenkinsci.Symbol;
 import org.jenkinsci.plugins.plaincredentials.StringCredentials;
@@ -103,6 +104,12 @@ public class WebhookExportTarget extends ExportTarget {
     @Override
     protected void describeTypeSettings(StringBuilder text) {
         text.append(", credentialsId=").append(credentialsId).append(", signingCredentialsId=").append(signingCredentialsId);
+    }
+
+    @Override
+    protected void typeSettings(Map<String, Object> settings) {
+        settings.put("credentialsId", credentialsId);
+        settings.put("signingCredentialsId", signingCredentialsId);
     }
 
     @Extension

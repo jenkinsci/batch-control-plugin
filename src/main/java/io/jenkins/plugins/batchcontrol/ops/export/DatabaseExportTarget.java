@@ -171,6 +171,16 @@ public class DatabaseExportTarget extends ExportTarget {
     }
 
     @Override
+    protected void typeSettings(Map<String, Object> settings) {
+        settings.put("host", host);
+        settings.put("port", port);
+        settings.put("database", database);
+        settings.put("schema", getSchema());
+        settings.put("tlsMode", getTlsMode());
+        settings.put("credentialsId", credentialsId);
+    }
+
+    @Override
     protected Object readResolve() {
         super.readResolve();
         if (schema == null) {

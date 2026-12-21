@@ -13,9 +13,13 @@ import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.EnumSet;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import java.util.regex.Pattern;
@@ -270,7 +274,11 @@ public abstract class ExportTarget extends AbstractDescribableImpl<ExportTarget>
 
     // ------------------------------------------------------------------ describing (D-52)
 
-    /** The target as a {@code CONFIG_CHANGE} record names it: settings and credential ids, never a URL or a secret. */
+    /**
+     * The target's settings, for a writer to notice that they changed: settings and credential
+     * ids, never a password, URL or secret. Never recorded: a {@code CONFIG_CHANGE} names field
+     * names only ({@link #describeChanges}, security-42 S-42-04).
+     */
     public String describe() {
         StringBuilder text = new StringBuilder(typeSymbol()).append("(name=").append(name);
         describeTypeSettings(text);
@@ -285,6 +293,78 @@ public abstract class ExportTarget extends AbstractDescribableImpl<ExportTarget>
     }
 
     protected abstract void describeTypeSettings(StringBuilder text);
+
+    /**
+     * Every setting a save can change, by its field name, in form order: the kind's own fields
+     * ({@link #typeSettings}) and the common ones. Compared by {@link #describeChanges}; the values
+     * are never recorded.
+     */
+    private Map<String, Object> settings() {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("kind", typeSymbol());
+        typeSettings(m);
+        m.put("categories", getCategories());
+        m.put("includeDiffs", includeDiffs);
+        m.put("startPoint", getStartPoint());
+        m.put("startMonth", getStartPoint() == StartPoint.FROM_MONTH ? startMonth : null);
+        m.put("enabled", enabled);
+        return m;
+    }
+
+    /** Puts the kind's own fields, by field name, into {@code settings}. */
+    protected abstract void typeSettings(Map<String, Object> settings);
+
+    /**
+     * D-52, design section 8 "Recording ... with field names only" (security-42 S-42-04, option
+     * (a)): what a save changed in the target list, for its {@code CONFIG_CHANGE} record, or
+     * {@code ""} when no target changed. An added target is named with its kind and start point
+     * (design section 9), a removed one with its kind, and a changed one with the names of the
+     * fields that changed. No value of a field is ever written: no host, port, database, schema,
+     * TLS mode, credential id, URL or secret. A target is matched by name; a rename is a removal
+     * and an addition.
+     */
+    public static String describeChanges(List<ExportTarget> before, List<ExportTarget> after) {
+        Map<String, ExportTarget> old = new LinkedHashMap<>();
+        for (ExportTarget t : before) {
+            old.putIfAbsent(t.getName(), t);
+        }
+        Set<String> kept = new HashSet<>();
+        List<String> entries = new ArrayList<>();
+        for (ExportTarget t : after) {
+            ExportTarget previous = old.get(t.getName());
+            if (previous == null) {
+                String start = t.getStartPoint().name();
+                if (t.getStartPoint() == StartPoint.FROM_MONTH && t.startYearMonth() != null) {
+                    start += " " + t.startYearMonth();
+                }
+                entries.add("added " + t.typeSymbol() + " target " + t.getName() + " (start point " + start + ")");
+                continue;
+            }
+            kept.add(t.getName());
+            Map<String, Object> was = previous.settings();
+            Map<String, Object> now = t.settings();
+            List<String> fields = new ArrayList<>();
+            for (Map.Entry<String, Object> field : now.entrySet()) {
+                if (!Objects.equals(was.get(field.getKey()), field.getValue())) {
+                    fields.add(field.getKey());
+                }
+            }
+            for (Map.Entry<String, Object> field : was.entrySet()) {
+                if (!now.containsKey(field.getKey()) && field.getValue() != null) {
+                    fields.add(field.getKey()); // a field of the other kind (the kind changed)
+                }
+            }
+            if (!fields.isEmpty()) {
+                entries.add("changed " + t.typeSymbol() + " target " + t.getName() + ": " + String.join(", ", fields));
+            }
+        }
+        for (ExportTarget t : old.values()) {
+            if (!kept.contains(t.getName())) {
+                entries.add("removed " + t.typeSymbol() + " target " + t.getName());
+            }
+        }
+        return String.join("; ", entries);
+    }
 
     @Override
     public String toString() {

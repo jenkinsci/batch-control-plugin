@@ -541,9 +541,13 @@ public class BatchControlGlobalConfiguration extends GlobalConfiguration {
         // D-88: each channel by type, name, credential ids, folder, events, includeReason and
         // mentionGroupId; a channel holds credential ids only, so no URL or secret can appear here.
         diff(changes, "notificationChannels", describeChannels(before.channels()), describeChannels(after.channels()));
-        // D-89: each target by kind, name, settings, credential ids and start point; a target holds
-        // credential ids only, so no password, URL or secret can appear here.
-        diff(changes, "exportTargets", describeTargets(before.targets()), describeTargets(after.targets()));
+        // D-89 (design section 8, security-42 S-42-04): each added, removed or changed target by kind
+        // and name, a new one with its start point, a changed one with the names of the changed
+        // fields only; no host, port, database, schema, TLS mode, credential id, URL or secret.
+        String targets = ExportTarget.describeChanges(before.targets(), after.targets());
+        if (!targets.isEmpty()) {
+            changes.add("exportTargets: " + targets);
+        }
         return String.join("; ", changes);
     }
 
@@ -1039,20 +1043,10 @@ public class BatchControlGlobalConfiguration extends GlobalConfiguration {
         }
     }
 
-    /** The CONFIG_CHANGE text of a direct save that changed the targets, or {@code ""}. */
+    /** The CONFIG_CHANGE text of a direct save that changed the targets (field names only, S-42-04), or {@code ""}. */
     private static String describeTargetChanges(List<ExportTarget> before, List<ExportTarget> after) {
-        List<String> b = describeTargets(before);
-        List<String> a = describeTargets(after);
-        return b.equals(a) ? "" : "exportTargets: " + b + " -> " + a;
-    }
-
-    /** D-52: the targets as described in a CONFIG_CHANGE record (no password, URL or secret). */
-    private static List<String> describeTargets(List<ExportTarget> targets) {
-        List<String> descriptions = new ArrayList<>();
-        for (ExportTarget target : targets) {
-            descriptions.add(target.describe());
-        }
-        return descriptions;
+        String targets = ExportTarget.describeChanges(before, after);
+        return targets.isEmpty() ? "" : "exportTargets: " + targets;
     }
 
     /** R1, as for the channels: the list itself, or the page's marker that it showed an editable list. */
