@@ -244,9 +244,12 @@ why turning them on is the administrator's choice.
 
 **Size.** An event above 1 MiB has its diff cut and `diffTruncated: true` set,
 then, if it is still too large, its console tail cut and `logTailTruncated:
-true` set. Both flags are in the event only (`bc_event.payload`); the tables
-have no column for them. An outbox line is never written above 1 MiB: the cut
-is made in the line itself. A newer table version stopping a target shows on
+true` set. `diffTruncated` also fills `bc_change.diff_truncated`;
+`logTailTruncated` is in the event only (`bc_event.payload`). An incident's
+outbox line is never written above 1 MiB: its console tail is cut in the line
+itself. Another entity whose after-image alone exceeds 1 MiB (for example a run
+request with very many long parameters) has nothing that can be cut; its line
+is skipped like any other line above 1 MiB, logged and counted. A newer table version stopping a target shows on
 the behind warning at once. The writer is a read path of SPEC 4: a stream or outbox line longer
 than 1 MiB is skipped, as every reader skips it. The skip is logged as a
 warning naming the stream, month and offset, and the target status counts the
