@@ -62,12 +62,15 @@ L  Resend... dialog on audit-main from M-1: the CONFIG_CHANGE "resend from M-1",
    404 refusals.
 N  manager (BatchControl/Manage only): the read-only table, no input, no secret in the HTML; exportRetry,
    exportResend, testConnection and sendTestBatch answer 403 and change nothing; GET answers 405; no crumb 403.
-M  m-held paused in the browser, new records in M-2 that it has not received, retentionMonths 1: the line under
-   Retention period and the monitor name m-held and M-2; the retention work keeps M-2; removing m-held (the dialog
+M  m-held paused in the browser, new records in M-2 that it has not received; at 24 months nothing is named held, at
+   retentionMonths 1 only M-2 by m-held: its block's "Holding retention for M-2.", the line under Retention period and
+   the monitor name m-held and M-2; the retention work keeps M-2; removing m-held (the dialog
    names M-2 and says the tables stay) releases the hold at the next run; the database keeps its rows.
 K  (restart) Jenkins stopped, export/targets/k-lost.xml deleted, its role unable to log in, a JCasC file adding casc-db
    (From M) in the boot-time JCasC directory; started: the position-lost monitor names k-lost and the oldest retained
-   month, k-lost holds every stored month, no CONFIG_CHANGE for it; casc-db delivers without any UI save and every other target kept its start point;
+   month, no CONFIG_CHANGE for it; casc-db delivers without any UI save and every other target kept its start point;
+   read a month later (plugin clock fixed in M+1, retention 1 month, no retention work), every stored month before M is
+   held for k-lost only;
    the role may log in again: k-lost catches up without a duplicate.
 E  (SIGKILL) a burst of run requests while the targets deliver, docker kill -s KILL, docker start: every target
    caught up, every record exactly once, every entity in its current state, every request Jenkins accepted is in the
@@ -112,7 +115,7 @@ def months():
     return facts(lib.CLOCK + """def z = bc.clock().zone; def m = java.time.YearMonth.now(bc.clock())
 def at = { ym -> ym.atDay(15).atTime(12, 0).atZone(z).toInstant().toEpochMilli() }
 return groovy.json.JsonOutput.toJson([zone: z.id, m: m.toString(), m1: m.minusMonths(1).toString(),
-  m2: m.minusMonths(2).toString(), t1: at(m.minusMonths(1)), t2: at(m.minusMonths(2))])""")
+  m2: m.minusMonths(2).toString(), t1: at(m.minusMonths(1)), t2: at(m.minusMonths(2)), tn: at(m.plusMonths(1))])""")
 
 
 def stored_months():
@@ -971,11 +974,12 @@ def sec_G():
         return st.get("kind") == "NOT_DELIVERED"
     lib.poll(failing, timeout=60, interval=1, what="g-nocreate not delivered")
     kind, text = lib.page_status("g-nocreate")[0]
-    check("G", "[design 7, 11] saved, the target is 'Not delivered' with SQL state 42501; no table was created; "
-               "retention holds the months it has not received (nothing is lost)",
+    check("G", "[design 7, 11] saved, the target is 'Not delivered' with SQL state 42501; no table was created; the "
+               "status names no held month (it lists only months older than the retention period, 24 months here: design "
+               "8 and 10 as amended by SG-D89-11; that nothing is lost is the compare after the grant)",
           st.get("kind") == "NOT_DELIVERED" and st.get("lastFailure") == "SQL state 42501" and kind == "NOT_DELIVERED"
-          and "Last failure: SQL state 42501." in text and lib.tables_of("bc_g2") == [] and S["mo"]["m"] in (st.get("held") or []),
-          status=st, page=text)
+          and "Last failure: SQL state 42501." in text and lib.tables_of("bc_g2") == [] and st.get("held") == []
+          and "Holding retention" not in text, status=st, page=text)
     s.done()
     rc, out = psql("GRANT CREATE ON SCHEMA bc_g2 TO bc_nocreate;")
     lib.retry_now("g-nocreate")
@@ -1030,10 +1034,9 @@ def sec_G():
         kind4, text4 = lib.page_status("g-nosel")[0]
         n4 = q1("SELECT count(*) FROM bc_nosel.bc_event")
         check("G", "[design 7, 11] saved with that role, the target is 'Not delivered' with SQL state 42501 and writes no "
-                   "event; retention holds what it has not received",
+                   "event (the server refused the insert into bc_event)",
               st4.get("lastFailure") == "SQL state 42501" and kind4 == "NOT_DELIVERED" and "Last failure: SQL state 42501."
-              in text4 and n4 == 0 and S["mo"]["m"] in (st4.get("held") or []), status=st4, page=text4, events=n4,
-              refused=denied_since(since_n, "bc_nosel"))
+              in text4 and n4 == 0, status=st4, page=text4, events=n4, refused=denied_since(since_n, "bc_nosel"))
         rc5, out5 = psql("GRANT SELECT ON bc_nosel.bc_event TO bc_nosel;")
         st_n2, a_n2 = test_connection("bc_nosel", "bc_nosel")
         lib.retry_now("g-nosel")
@@ -1561,15 +1564,23 @@ def sec_M():
     lib.at_clock(mo["t2"] + 3600000, flows)
     others = [t["name"] for t in lib.targets() if t["name"] != "m-held"]
     ups = all_caught_up(others)
-    held = lib.held_months()
-    check("M", "precondition: new records in M-2 that every other target received; only m-held holds M-2",
-          all(v[1] for v in ups.values()) and held.get(mo["m2"]) == ["m-held"]
-          and all(v == ["m-held"] for v in held.values()), held=held, others=ups)
+    held24 = lib.held_months()
     set_config_retention(1)
+    held = lib.held_months()
+    st_h = lib.status("m-held")
+    check("M", "precondition: new records in M-2 that every other target received; at 24 months' retention no month is "
+               "named held (none is older than the period: design 10 as amended, SG-D89-11); at 1 month exactly M-2 is "
+               "held, by m-held only",
+          all(v[1] for v in ups.values()) and held24 == {} and held == {mo["m2"]: ["m-held"]}
+          and st_h.get("held") == [mo["m2"]], held_at_24=held24, held_at_1=held, status_held=st_h.get("held"), others=ups)
     s = Session("admin", fresh=True)
     s.go(lib.CONFIG)
     line = s.page.locator("[data-batch-control-export-held]")
     ltext = line.first.inner_text().strip() if line.count() else ""
+    kind_h, text_h = lib.status_box(s.page, "m-held")
+    check("M", "[design 8 as amended; USER-GUIDE 'Holding retention for 2026-10.'] the paused target's block adds the line "
+               "'Holding retention for M-2.' (the months older than the retention period it keeps)",
+          kind_h == "PAUSED" and f"Holding retention for {mo['m2']}." in text_h, kind=kind_h, text=text_h)
     s.go("/manage/")
     mon = s.page.locator(".jenkins-alert, .alert").filter(has_text="retention is keeping records")
     mtext = mon.first.inner_text() if mon.count() else ""
@@ -1725,10 +1736,6 @@ def sec_K():
               "month." in " ".join(mtext.split())
           and f"It lost its position, so it sends again from {oldest}, the oldest retained month." in text,
           lost=st.get("lost"), oldest=oldest, monitor=mtext[:500], block=text)
-    held = lib.held_months()
-    check("K", "[SPEC 14 D-89 #7, design 10] while k-lost has not caught up (its role may not log in) it holds retention "
-               "from the oldest retained month: every stored month is held for k-lost",
-          held and all("k-lost" in held.get(m, []) for m in stored_months()), held=held, stored=stored_months())
     boot = [r for r in lib.records(["CONFIG_CHANGE"], since=since_k)]
     check("K", "[design 9] no CONFIG_CHANGE about k-lost was written for the lost position",
           not [r for r in boot if "k-lost" in r["detail"] and "casc-db" not in r["detail"]],
@@ -1751,6 +1758,26 @@ def sec_K():
     S["casc_created"] = re.search(r"<createdAt>([^<]+)</createdAt>", lib.cursor_xml("casc-db") or "")
     S["casc_created"] = S["casc_created"].group(1) if S["casc_created"] else None
     S["casc_snapshots"] = q1("SELECT count(*) FROM bc_casc.bc_event WHERE op = 'SNAPSHOT'")
+    # [design 10] k-lost holds retention from the oldest retained month while it has not caught up. Only a month older
+    # than the retention period is ever named held (SG-D89-11), and after M only M-1 and M are stored, which no
+    # retention period (at least 1 month) reaches now. So the holds are read as retention would see them one month
+    # later: the plugin clock fixed in M+1 for the read only (no retention work runs), retention at 1 month for a moment
+    others = [t["name"] for t in lib.targets() if t["name"] != "k-lost"]
+    ups = all_caught_up(others)
+    stored = stored_months()
+    set_config_retention(1)
+    try:
+        held_next, st_next = lib.at_clock(mo["tn"], lambda: (lib.held_months(), lib.status("k-lost")))
+    finally:
+        set_config_retention(24)
+    older = [m for m in stored if m < mo["m"]]  # in M+1 at 1 month, retention would delete every month before M
+    check("K", "[SPEC 14 D-89 #7, design 10] while k-lost has not caught up (its role may not log in) it holds retention "
+               "from the oldest retained month: read a month later at 1 month's retention, every stored month older "
+               "than the period is held for k-lost and for no other target (the others are caught up), and k-lost's "
+               "status names them",
+          all(v[1] for v in ups.values()) and older and all(held_next.get(m) == ["k-lost"] for m in older)
+          and set(held_next) == set(older) and st_next.get("held") == older,
+          held=held_next, status_held=st_next.get("held"), stored=stored, older=older, others=ups)
     # k-lost may log in again
     psql("ALTER ROLE bc_k LOGIN;")
     lib.retry_now("k-lost")
