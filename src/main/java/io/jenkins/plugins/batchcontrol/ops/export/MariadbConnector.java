@@ -4,10 +4,13 @@ import com.cloudbees.plugins.credentials.common.StandardUsernamePasswordCredenti
 import edu.umd.cs.findbugs.annotations.CheckForNull;
 import java.sql.Connection;
 import java.sql.Driver;
+import java.sql.DriverPropertyInfo;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Properties;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -27,7 +30,8 @@ import org.kohsuke.accmod.restrictions.NoExternalUse;
  * <p>The driver must be 4.0.0 or later, the first version that checks a certificate against the Java
  * trust store only ({@code deferCertificateValidation=false}). 3.5.10, the version the plugin BOM
  * manages, has no {@code NonRegisteringDriver} (3.5.11 added it); a driver below the floor gets no
- * connection at all.
+ * connection at all. The version the driver reports is not trusted alone (a jar without its
+ * {@code mariadb.properties} reports 5): the driver must also read the fixed properties as set.
  *
  * <p>The URL carries host, port and database only, all validated, and no parameter (the driver lets
  * a URL parameter override a property). The properties are the fixed keys of section 11a, set here;
@@ -197,9 +201,15 @@ final class MariadbConnector {
 
     /** The fixed driver properties of design section 11a, and the credential. A fresh object per connection. */
     static Properties properties(TlsMode tls, String host, String user, String password) {
-        Properties p = new Properties();
+        Properties p = fixedProperties(tls, host);
         p.setProperty("user", user);
         p.setProperty("password", password);
+        return p;
+    }
+
+    /** The fixed driver properties of design section 11a, without the credential. A fresh object per call. */
+    static Properties fixedProperties(TlsMode tls, String host) {
+        Properties p = new Properties();
         p.setProperty("sslMode", sslMode(tls));
         // The two verify modes check the certificate against the Java trust store of the controller,
         // as every other https connection of Jenkins does; no trust store of the driver's own.
@@ -245,6 +255,30 @@ final class MariadbConnector {
     }
 
     /**
+     * Refuses {@code driver} with {@link #OLD_DRIVER} unless it knows every fixed property, reads
+     * {@code deferCertificateValidation} as {@code false} and keeps the {@code restrictedAuth}
+     * allow-list as set. A driver below 4.0.0 does not know {@code deferCertificateValidation} and
+     * would ignore it, whatever major version it reports. {@code getPropertyInfo} only parses the URL
+     * and the properties (no credential among them): it opens no socket.
+     */
+    static void checkFixedProperties(Driver driver, String url, TlsMode tls, String host) throws DatabaseWriter.SetupProblem {
+        Properties fixed = fixedProperties(tls, host);
+        Map<String, String> read = new HashMap<>();
+        try {
+            // A copy: the driver cannot change what its answer is compared with.
+            for (DriverPropertyInfo info : driver.getPropertyInfo(url, fixedProperties(tls, host))) {
+                read.put(info.name, info.value);
+            }
+        } catch (SQLException | RuntimeException | LinkageError e) {
+            throw new DatabaseWriter.SetupProblem(OLD_DRIVER);
+        }
+        if (!read.keySet().containsAll(fixed.stringPropertyNames()) || !"false".equals(read.get("deferCertificateValidation"))
+                || !fixed.getProperty("restrictedAuth").equals(read.get("restrictedAuth"))) {
+            throw new DatabaseWriter.SetupProblem(OLD_DRIVER);
+        }
+    }
+
+    /**
      * A connection to {@code database} as the Username with password credential
      * {@code credentialsId}, with the fixed properties, its session set up (strict SQL mode, UTC,
      * the flavour's 30 s statement limit) and {@code READ COMMITTED}.
@@ -257,6 +291,7 @@ final class MariadbConnector {
         String url = url(host, port, database);
         // The driver is checked before the credential is read: below the floor nothing is attempted.
         Driver driver = driver();
+        checkFixedProperties(driver, url, tls, host);
         StandardUsernamePasswordCredentials credentials = DatabaseWriter.credentials(credentialsId);
         Connection c = driver.connect(url, properties(tls, host, credentials.getUsername(),
                 credentials.getPassword().getPlainText()));
