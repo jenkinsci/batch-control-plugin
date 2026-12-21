@@ -65,7 +65,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * The MySQL / MariaDB kind of record export target against a real MariaDB (SPEC item 14, D-89
  * criteria 1, 4, 8 and 9 for the third kind; docs/DESIGN-RECORD-EXPORT.md sections 7, 11 and 11a):
- * the tables and their key collation, a role that may not create them and the shipped DDL, a
+ * the tables and their text column collation, a role that may not create them and the shipped DDL, a
  * half-created set of tables, a newer table version, Test connection, and the mapping rules as the
  * dialect writes them (the same events again, the newer-event rule, deletions and renames, keys that
  * differ only by letter case or a trailing space, and keys longer than MySQL's key limit). Matrix rows
@@ -137,17 +137,36 @@ public class ExportMysqlDatabaseTest {
         return mdb.query(db, "SELECT version FROM bc_schema_version ORDER BY version").stream().map(r -> r.get("version")).toList();
     }
 
+    /**
+     * Every text column of {@code db} (design 11a as amended in c609f137: "text columns in a binary
+     * NO PAD collation"; the {@code JSON} columns aside) uses {@code collation}. Guard: the text
+     * columns include three that design section 11 makes text, so the check is never empty.
+     */
+    private static void assertTextColumnsUse(String collation, String db, String what) throws Exception {
+        Map<String, String> text = mdb.textColumnCollations(db);
+        for (String column : List.of("bc_run.job_full_name", "bc_run_request.reason", "bc_incident_transition.comment")) {
+            assertTrue(text.containsKey(column), "guard: " + column + " is a text column: " + text);
+        }
+        for (Map.Entry<String, String> column : text.entrySet()) {
+            assertEquals(collation, column.getValue(), what + " " + column.getKey() + " must use the binary NO PAD collation: " + text);
+        }
+    }
+
     // ================================================================== tables (criterion 9; design 11a)
 
     /**
      * T-14-112 (D-89 criterion 9 "creates the tables of the shipped DDL when they are missing and its
-     * role may"; design 11a: "the same 13 tables, with the same names, columns", "key columns in a
-     * binary NO PAD collation ({@code utf8mb4_nopad_bin} on MariaDB)"): the database is empty
-     * (premise); after a target is added and a run is made, it holds exactly the 13 tables of design
-     * section 11, each with {@code instance_id} and the columns of section 11 (current tables also
-     * {@code last_event_id}, {@code last_event_at}, {@code deleted_at}); {@code bc_schema_version}
-     * holds 1; every character column of a primary or unique key uses {@code utf8mb4_nopad_bin}, and
-     * every table but {@code bc_schema_version} has {@code instance_id} in such a key;
+     * role may"; design 11a: "the same 13 tables, with the same names, columns", as amended in
+     * c609f137 "text columns in a binary NO PAD collation ({@code utf8mb4_nopad_bin} on MariaDB)"):
+     * the database is empty (premise); after a target is added and a run is made, it holds exactly
+     * the 13 tables of design section 11, each with {@code instance_id} and the columns of section 11
+     * (current tables also {@code last_event_id}, {@code last_event_at}, {@code deleted_at});
+     * {@code bc_schema_version} holds 1; every character column of a primary or unique key uses
+     * {@code utf8mb4_nopad_bin}, and every table but {@code bc_schema_version} has
+     * {@code instance_id} in such a key; every other text column (every column with a collation but
+     * the {@code JSON} ones, {@link ExportMysqlFixtures#JSON_COLUMNS}) uses it too (guard: the text
+     * columns include {@code bc_run.job_full_name}, {@code bc_run_request.reason} and
+     * {@code bc_incident_transition.comment}, so the check is not empty; matrix note 417);
      * {@code bc_source} holds the controller's legacy instance id and root URL; {@code bc_run} holds
      * the run with its job, build number and the event id that {@code bc_event} holds. Guard: the
      * target is DELIVERING and caught up.
@@ -184,6 +203,7 @@ public class ExportMysqlDatabaseTest {
         for (Map.Entry<String, String> key : keys.entrySet()) {
             assertEquals(MARIADB_COLLATION, key.getValue(), "the key column " + key.getKey() + " must use the binary NO PAD collation: " + keys);
         }
+        assertTextColumnsUse(MARIADB_COLLATION, db, "the text column");
         String instanceId = j.jenkins.getLegacyInstanceId();
         List<Map<String, String>> source = mdb.query(db, "SELECT instance_id, root_url FROM bc_source");
         assertEquals(1, source.size(), "one bc_source row per controller");
@@ -208,7 +228,8 @@ public class ExportMysqlDatabaseTest {
      * mentions "create"; a target with it is NOT_DELIVERED and the database stays empty while a run
      * is made. The fixture's administrator then runs the shipped script with {@code ${collation}}
      * filled with {@code utf8mb4_nopad_bin}: the 13 tables exist, {@code bc_schema_version} holds 1,
-     * and every key column uses that collation. With INSERT on every table but
+     * and every key column and every other text column (design 11a as amended in c609f137; the
+     * {@code JSON} columns aside) uses that collation. With INSERT on every table but
      * {@code bc_schema_version} and UPDATE on the current tables granted, the run made earlier reaches
      * {@code bc_run} (nothing lost) and the target is DELIVERING. Guard: Test connection with the same
      * credential is now {@code ok} (the rights are exactly design 11's).
@@ -240,6 +261,7 @@ public class ExportMysqlDatabaseTest {
         for (Map.Entry<String, String> key : mdb.uniqueKeyCollations(db).entrySet()) {
             assertEquals(MARIADB_COLLATION, key.getValue(), "the script's key column " + key.getKey() + " has the filled-in collation");
         }
+        assertTextColumnsUse(MARIADB_COLLATION, db, "the script's text column");
         List<String> grants = new ArrayList<>();
         for (String table : TABLES) {
             if (!"bc_schema_version".equals(table)) {
@@ -382,8 +404,10 @@ public class ExportMysqlDatabaseTest {
 
     /**
      * T-14-107 (D-89 criterion 9 "given the same events again in any batch order and with duplicates,
-     * leaves the same rows"; design 11a "'a duplicate changes nothing' as INSERT ... ON DUPLICATE KEY
-     * UPDATE", {@code useAffectedRows} "a duplicate then counts 0 rows"; the MySQL twin of T-14-59): a
+     * leaves the same rows"; design 11a as amended in c609f137 "'a duplicate changes nothing' as a
+     * plain INSERT whose duplicate-key error (1062) means the row is already there: InnoDB undoes
+     * only that statement and the batch goes on", not {@code INSERT ... ON DUPLICATE KEY UPDATE},
+     * {@code useAffectedRows} "a duplicate then counts 0 rows"; the MySQL twin of T-14-59): a
      * workload of runs, request decisions, a grant and an incident is delivered in batches of 100 and
      * the tables are read; then, with batches of 3, the administrator resends from this month, which
      * writes every event again (duplicates) in other batches, plus a snapshot of each entity.
@@ -555,8 +579,10 @@ public class ExportMysqlDatabaseTest {
     }
 
     /**
-     * T-14-110 (design 11a "key columns in a binary NO PAD collation ..., since the server defaults
-     * ignore case and trailing spaces"): run control on; an activated job {@code casekey} is renamed
+     * T-14-110 (design 11a "text columns in a binary NO PAD collation ..., since the server defaults
+     * ignore case and trailing spaces", as amended in c609f137; this row shows it on a key, where
+     * it decides which rows are one; T-14-112 and T-14-113 read the collation of every text
+     * column): run control on; an activated job {@code casekey} is renamed
      * to {@code CaseKey} (only the letter case changes; Jenkins allows that on every file system).
      * Off Windows, two activated jobs {@code trailkey} and {@code trailkey } (a trailing space; Java
      * cannot name such a directory on Windows) exist as well (premise: their full names differ only

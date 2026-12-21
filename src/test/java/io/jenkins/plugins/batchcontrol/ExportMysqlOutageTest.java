@@ -13,6 +13,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import net.sf.json.JSONObject;
 import org.htmlunit.WebResponse;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -39,6 +40,7 @@ import static io.jenkins.plugins.batchcontrol.ExportFixtures.thisMonth;
 import static io.jenkins.plugins.batchcontrol.ExportMysqlFixtures.ADMIN;
 import static io.jenkins.plugins.batchcontrol.ExportMysqlFixtures.mysql;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -97,9 +99,13 @@ public class ExportMysqlOutageTest {
      * started again: after a quiet period of {@value #QUIET_MS} ms the target is still NOT_DELIVERED
      * and the runs made during the outage are not in {@code bc_run} (no retry before its delay). The
      * administrator's Retry now is accepted; the target catches up and is DELIVERING. Then the stream
-     * event ids of {@code bc_event} are exactly the ids design section 6 gives every line of this
-     * month's run, change and outbox files ({@code <stream>/<YYYY-MM>/<12-digit offset>-<hash>}),
-     * each held by exactly one row, and both outage runs are in {@code bc_run} once.
+     * event ids of {@code bc_event} are exactly the ids design section 6 gives every event line of
+     * this month's run, change and outbox files ({@code <stream>/<YYYY-MM>/<12-digit offset>-<hash>}),
+     * each held by exactly one row, and both outage runs are in {@code bc_run} once. Event lines are
+     * every line but the outbox's capture markers: design section 5 starts capture when the first
+     * target is added, and the outbox records that start as {@code {"mark":"capture","at":...}}
+     * (spec-review-d89 SG-D89-03), a line of no entity that no target kind delivers. Guard: this
+     * month's outbox holds such a marker, and {@code bc_event} does not (matrix note 417).
      */
     @Test
     public void t_14_124_aServerThatGoesDownAndComesBackLosesNothing() throws Exception {
@@ -132,6 +138,7 @@ public class ExportMysqlOutageTest {
 
         YearMonth month = thisMonth();
         Set<String> expected = new TreeSet<>();
+        Set<String> captureMarkers = new TreeSet<>();
         Map<String, Path> files = new LinkedHashMap<>();
         files.put("runs", ExportFixtures.runs(month));
         files.put("changes", ExportFixtures.changes(month));
@@ -139,19 +146,48 @@ public class ExportMysqlOutageTest {
         for (Map.Entry<String, Path> f : files.entrySet()) {
             assertTrue(Files.exists(f.getValue()), "premise: the workload wrote " + f.getValue());
             for (Map.Entry<Long, String> line : linesWithOffsets(f.getValue()).entrySet()) {
-                expected.add(f.getKey() + "/" + StoreDataFixtures.monthName(month) + "/" + String.format(Locale.ROOT, "%012d", line.getKey())
-                        + "-" + lineHash(line.getValue()));
+                String id = f.getKey() + "/" + StoreDataFixtures.monthName(month) + "/" + String.format(Locale.ROOT, "%012d", line.getKey())
+                        + "-" + lineHash(line.getValue());
+                if ("entities".equals(f.getKey()) && isCaptureMarker(line.getValue())) {
+                    captureMarkers.add(id); // design 5: the start of capture, no entity's event; no target kind delivers it
+                } else {
+                    expected.add(id); // every other line, a malformed one included, is an event the target owes
+                }
             }
         }
+        // Guard: the one kind of line left out is there, so leaving it out hides nothing else.
+        assertFalse(captureMarkers.isEmpty(), "premise (design 5, spec-review-d89 SG-D89-03, SG-D89-07): capture started in this row,"
+                + " so this month's outbox holds a {\"mark\":\"capture\"} line with no entity and no key: "
+                + linesWithOffsets(files.get("entities")).values());
         List<String> stored = new ArrayList<>();
         for (Map<String, String> row : mdb.query(db, "SELECT event_id FROM bc_event WHERE event_id NOT LIKE 'snapshot/%'")) {
             stored.add(row.get("event_id"));
         }
-        assertEquals(expected, new TreeSet<>(stored), "bc_event holds every line of this month's files, and nothing else");
+        for (String marker : captureMarkers) {
+            assertFalse(stored.contains(marker), "a capture marker is no event, and bc_event never holds it: " + marker);
+        }
+        assertEquals(expected, new TreeSet<>(stored), "bc_event holds every event line of this month's files (every line but the"
+                + " outbox's capture markers), and nothing else");
         assertEquals(new TreeSet<>(stored).size(), stored.size(), "each event is held once");
         for (String runId : new String[] {first, second, third}) {
             assertEquals(1, mdb.count(db, "SELECT count(*) FROM bc_run WHERE run_id = ?", runId), runId + " is held once");
         }
+    }
+
+    /**
+     * Whether an outbox line is the marker written when capture starts (design section 5; its form
+     * {@code {"mark":"capture","at":...}} as spec-review-d89 SG-D89-03 records it): {@code mark} is
+     * {@code capture} and the line names no {@code entity} and no {@code key}. Any other line,
+     * including one that cannot be read as JSON, is not a marker.
+     */
+    private static boolean isCaptureMarker(String line) {
+        JSONObject json;
+        try {
+            json = JSONObject.fromObject(line);
+        } catch (RuntimeException e) {
+            return false;
+        }
+        return "capture".equals(json.optString("mark", null)) && !json.has("entity") && !json.has("key");
     }
 
     private static long count(String db, String sql, Object... args) {

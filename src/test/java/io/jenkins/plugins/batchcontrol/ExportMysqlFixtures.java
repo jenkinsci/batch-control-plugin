@@ -76,8 +76,17 @@ final class ExportMysqlFixtures {
     /** The kind's class name, as in {@code descriptorByName/<class>/<method>} (contract section 12). */
     static final String MYSQL_TYPE = "io.jenkins.plugins.batchcontrol.ops.export.MysqlExportTarget";
 
-    /** The key collation on MariaDB (design 11a; contract section 12). */
+    /** The text column collation on MariaDB, keys included (design 11a as amended in c609f137; contract section 12). */
     static final String MARIADB_COLLATION = "utf8mb4_nopad_bin";
+
+    /**
+     * The columns design 11a makes {@code JSON} ("{@code JSON} for {@code jsonb} and for the list
+     * columns"): section 11's {@code jsonb} and {@code text[]} columns. They are no text columns, so
+     * the text column collation rule does not apply to them (on MariaDB a {@code JSON} column is a
+     * {@code LONGTEXT} with the server's {@code utf8mb4_bin}).
+     */
+    static final Set<String> JSON_COLUMNS = Set.of("payload", "parameters", "approver_changes", "approvers", "actions", "created_items",
+            "changed_items", "rerun_request_ids");
 
     /** The shipped DDL, a class path resource (design 11a; contract section 12). */
     static final String DDL_RESOURCE = "io/jenkins/plugins/batchcontrol/ops/sql/mysql/V1__tables.sql";
@@ -390,6 +399,23 @@ final class ExportMysqlFixtures {
             for (Map<String, String> row : query("information_schema",
                     "SELECT COLUMN_NAME AS c FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?", database, table)) {
                 out.add(row.get("c"));
+            }
+            return out;
+        }
+
+        /**
+         * Every column of {@code database} that has a collation (every character, text, enum and
+         * set column) except {@link #JSON_COLUMNS}, as {@code table.column} to its collation: the
+         * text columns of design 11a.
+         */
+        Map<String, String> textColumnCollations(String database) throws SQLException {
+            Map<String, String> out = new TreeMap<>();
+            for (Map<String, String> row : query("information_schema",
+                    "SELECT TABLE_NAME AS t, COLUMN_NAME AS c, COLLATION_NAME AS k FROM information_schema.COLUMNS"
+                            + " WHERE TABLE_SCHEMA = ? AND COLLATION_NAME IS NOT NULL", database)) {
+                if (!JSON_COLUMNS.contains(row.get("c"))) {
+                    out.put(row.get("t") + "." + row.get("c"), row.get("k"));
+                }
             }
             return out;
         }
