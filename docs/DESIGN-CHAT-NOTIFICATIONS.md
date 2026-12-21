@@ -313,18 +313,22 @@ webhook are unchanged.
 ```json
 {
   "text": "<fallback>",
-  "blocks": [ { "type": "section", "text": { "type": "mrkdwn", "text": "<!subteam^S…>" } } ],
+  "blocks": [ { "type": "header", "…": "…" }, { "type": "section", "text": { "type": "mrkdwn", "text": "<!subteam^S…>" } } ],
   "attachments": [ { "color": "<status colour>", "blocks": [ "…in the order below…" ] } ],
   "unfurl_links": false,
   "unfurl_media": false
 }
 ```
 
-- **Top-level `blocks`** is sent only when a user group is configured, and holds
-  only the mention, outside the attachment so that the mention notifies.
-- **`text`** (the notification line): `<channel title>: <job or scope>`, then
-  ` (by <decider or canceller>)` when there is one, otherwise
-  ` (requested by <requester>)`; escaped as before. The test message's is
+- **Top-level `blocks`** always holds the `header` (step 1 below) and, when a
+  user group is configured, the mention section after it, outside the
+  attachment so that the mention notifies. Top-level blocks must be present:
+  without them Slack shows the fallback `text` as a message line above the
+  attachment, which would repeat the header.
+- **`text`** (the notification line): `<channel title>: <request kind> <first
+  8 characters of the id>`, plugin words only, escaped as before (security
+  review 41 keeps user text out of it; the owner kept that on 2026-12-21, so a
+  notification does not name the job). The test message's is
   `Test message from Batch Control`.
 - **Status colour and symbol** (a Unicode character in plugin text; `emoji`
   stays `false`, which only stops `:shortcode:` conversion):
@@ -340,27 +344,32 @@ webhook are unchanged.
   | `INVALIDATED` | `#868686` | ⚠ U+26A0 | `View request` | none |
   | test message | `#868686` | 🧪 U+1F9EA | `Open Batch Control` | none |
 
-- **Attachment blocks, in order:**
+- **Blocks, in order** (1 is the first top-level block; 2 to 7 are the
+  attachment's blocks):
   1. `header`, `plain_text`: `<symbol> <channel title>: <job or scope>` (the
      test message: `🧪 Test message from Batch Control`), capped at 150.
   2. `rich_text` with one `rich_text_section`, the people line. With a decider
-     or canceller: `<actor label> ` (bold), `<actor>`, `  ·  `,
-     `Requested by ` (bold), `<requester>`. Otherwise: `Requested by ` (bold),
-     `<requester>`, `  ·  `, `Approvers ` (bold), `<approvers, comma-separated>`.
-     A part whose value is missing is left out with its separator. Each label
-     and each value is its own `text` element; the actor labels are the ones
-     the other formats use (`Approved by`, `Rejected by`, `Cancelled by`, `By`).
+     or canceller it starts with `<actor label> ` (bold), `<actor>`, `  ·  `.
+     Then, always: `Requested by ` (bold), `<requester>`, `  ·  `,
+     `Approvers ` (bold), `<approvers, joined with ", ">` (SPEC item 13 names
+     the designated approvers in every message). A part whose value is missing
+     is left out with its separator. Each label and each value is its own
+     `text` element; the actor labels are the ones the other formats use
+     (`Approved by`, `Rejected by`, `Cancelled by`, `By`).
   3. `context` with the D-38a notices as `plain_text` elements, when there are any.
   4. With `includeReason` and a reason: `rich_text` with one
      `rich_text_quote`: `Reason: ` (bold), `<reason>`.
   5. With `includeReason` and detail lines: a `section` with the lines as
      `plain_text`, as before.
   6. When a Jenkins URL is configured: `actions` with one `button`
-     (`text` `plain_text`, `url` the request page, `action_id`
-     `batch-control-open`, `style` per the table).
+     (`text` `plain_text`, `url` the request page, or `<Jenkins URL>batch-control/`
+     for the test message, `action_id` `batch-control-open`, `style` per the
+     table).
   7. `context`, `plain_text`: `<request kind> <first 8 characters of the id>`
-     (`Run request 47d93170`; the test message: `Run request TEST`). The full
-     id stays in the button's link.
+     (`Run request 47d93170`; the test message: `Run request TEST`). The
+     request kind is the label the other formats use (`Run request`,
+     `Change request`, `<ACTION> activation request`). The full id stays in
+     the button's link.
 
 User text in `rich_text` gets the same treatment as in `plain_text`:
 neutralised (links and bidirectional controls, below), `<` followed by U+2060,
