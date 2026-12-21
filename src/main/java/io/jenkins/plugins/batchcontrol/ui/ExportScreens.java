@@ -582,13 +582,13 @@ public final class ExportScreens {
         // ---------------------------------------------------------- the read-only table
 
         /**
-         * The kind in the read-only table: "Database" (PostgreSQL, as before the second database
-         * kind), "Database (MySQL / MariaDB)" or "Webhook". The kind only: the table never shows a
-         * host, a database, a credential or a failure text.
+         * The kind in the read-only table: "Database (PostgreSQL)", "Database (MySQL / MariaDB)" or
+         * "Webhook", so the two database kinds read as a pair. The kind only: the table never shows
+         * a host, a database, a credential or a failure text.
          */
         public String getKindLabel() {
             if (target instanceof DatabaseExportTarget) {
-                return "Database";
+                return "Database (PostgreSQL)";
             }
             if (target instanceof MysqlExportTarget) {
                 return "Database (MySQL / MariaDB)";
