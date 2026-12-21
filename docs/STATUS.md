@@ -13,6 +13,29 @@
 
 ---
 
+## 2026-12-21 — D-89 resumed: CI, e2e-24, security-42, spec-review-d89
+- Owner said "계속 진행해" (2026-12-20): resume after the screens.
+- core-dev ← abec8562: every export descriptor fill/check answers POST and Overall/Administer only (the open request above).
+- CI: fork PR YongGoose/batch-control-plugin#74 (feat/record-export).
+  - release-manager ← 3afa2af5: the `record export` shard group (`Export*Test`).
+  - T-14-28 failed on both JDKs (5.7 s against 4 s). test-author measured it: the web layer's cold start, the same with no target. The fix (c48a5fcd) warms the web layer with an untimed page view and keeps the bound.
+- e2e-tester ← 8705c215..cb53ce3d: unit `r32-export` (sections A to U, 141 checks; PostgreSQL 17 with TLS, six roles, a webhook receiver), report `docs/reports/e2e-24.md`, nine guide images.
+  - abec8562: 129 pass, 12 fail.
+  - 7a616185 (security-42): 138 pass, 3 fail.
+  - main: red at the first D-89 check.
+  - Defects F-2 (`bc_run` dropped a reused run id) and F-4/F-5 (the writer needs SELECT, which Test connection did not ask for). The design was amended (c2ac833c).
+- security-reviewer ← security-42: no blocker, 1 high (a NUL in a build parameter stopped every database target), 5 low, 3 info.
+  - Main session rulings: keep `verify-ca`; CONFIG_CHANGE names fields only; md5 stays accepted.
+  - test-author ← 1e97feaf (T-14-64..75). core-dev ← 6684a197..7a616185. ui-dev ← c7a34e04 (help).
+- spec-guardian ← spec-review-d89: BLOCKED on SG-D89-01 (the loopback proxy bypass also reached D-88 channels), 2 major, 11 minor.
+  - Rulings, so that SPEC need not change: the bypass is export only; run records are stored as before; export skips lines above 1 MiB as SPEC 4 says.
+  - Design amended in 2d09e8f7. test-author ← 6c683244 (T-13-133, T-14-76..95, note 412). core-dev fixing now.
+- This work is on `feat/record-export-sec` (worktree `rv`) and is merged into `feat/record-export` once it is green.
+- Waits for the human: D-89a in DECISIONS and ARCHITECTURE §2, §3, §5 (storage of `export/`), text proposed in scratchpad `human-proposals-d89.md` (from spec-review-d89 (e)).
+- Open requests:
+  - release-manager: USER-GUIDE "Record export" (with the e2e-24 images, GRANT SQL, scram-sha-256 roles), LIMITATIONS (crash window, cross-stream order, diff masking, disk growth while held, lost cursor resends, U+0000, driver 42.7.11, refused auth methods, lines above 1 MiB), README.
+  - UX notes from e2e-24 and ui-dev wait for the owner.
+
 ## 2026-12-19 — D-89 implementation started (record export, both kinds)
 - Owner request (after the design): build it, test it with Docker in many scenarios, and write a guide that makes it easy to use.
 - Frozen names for every agent: scratchpad `export-contract.md` (packages `ops.export` and `store.ExportingStore`, form and JCasC fields, the four web methods, `RecordExporter`/`ExportStatus`, the DDL path `ops/sql/postgresql/V1__tables.sql`, timing properties). Matrix rows `T-14-01..`, notes from 408.
