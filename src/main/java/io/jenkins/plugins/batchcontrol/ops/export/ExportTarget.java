@@ -48,6 +48,17 @@ public abstract class ExportTarget extends AbstractDescribableImpl<ExportTarget>
 
     private static final Pattern MONTH = Pattern.compile("[0-9]{4}-[0-9]{2}");
 
+    /**
+     * The name rule (design section 8, contract section 2, security-42 S-42-03): 1 to 64 ASCII
+     * letters, digits, {@code .}, {@code -} or {@code _}, not starting with {@code .}. With
+     * {@link #DEVICE_NAME} and case-insensitive uniqueness, a name is a safe file name on every
+     * platform, so it can name the cursor file.
+     */
+    private static final Pattern NAME = Pattern.compile("[A-Za-z0-9_-][A-Za-z0-9._-]{0," + (MAX_NAME_LENGTH - 1) + "}");
+
+    /** A Windows device name, in any case, before the first {@code .} of a name (CON, PRN, AUX, NUL, COM1-9, LPT1-9). */
+    private static final Pattern DEVICE_NAME = Pattern.compile("(?i)(con|prn|aux|nul|com[1-9]|lpt[1-9])");
+
     private final String name;
     private List<ExportCategory> categories = new ArrayList<>(EnumSet.allOf(ExportCategory.class));
     private boolean includeDiffs;
@@ -199,21 +210,28 @@ public abstract class ExportTarget extends AbstractDescribableImpl<ExportTarget>
 
     protected abstract String typeProblemField();
 
-    /** Why {@code name} cannot name a target, or {@code null}: required, ASCII printable, at most 64 characters. */
+    /**
+     * Why {@code name} cannot name a target, or {@code null} (security-42 S-42-03): required, 1 to
+     * 64 letters, digits, {@code .}, {@code -} or {@code _}, not starting with {@code .}, and not a
+     * Windows device name with or without an extension. Uniqueness without case is checked on the
+     * whole list.
+     */
     @CheckForNull
     public static String nameProblem(@CheckForNull String name) {
-        if (name == null || name.trim().isEmpty()) {
+        if (name == null || name.isEmpty()) {
             return "A record export target needs a name.";
         }
         if (name.length() > MAX_NAME_LENGTH) {
             return "A record export target name has at most " + MAX_NAME_LENGTH + " characters.";
         }
-        for (int i = 0; i < name.length(); i++) {
-            char c = name.charAt(i);
-            if (c < 0x20 || c > 0x7e) {
-                return "A record export target name uses printable ASCII characters only (letters, digits, punctuation"
-                        + " and spaces).";
-            }
+        if (!NAME.matcher(name).matches()) {
+            return "A record export target name uses letters, digits, '.', '-' and '_' only, without spaces, and does not"
+                    + " start with '.'.";
+        }
+        int dot = name.indexOf('.');
+        if (DEVICE_NAME.matcher(dot < 0 ? name : name.substring(0, dot)).matches()) {
+            return "A record export target name cannot be a Windows device name (CON, PRN, AUX, NUL, COM1 to COM9, LPT1 to"
+                    + " LPT9), with or without an extension.";
         }
         return null;
     }

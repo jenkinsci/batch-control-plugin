@@ -169,10 +169,25 @@ public final class RecordExporter {
      * The first save of new targets (design section 9, "Applied once"): each gets its first cursor,
      * at its start point. Called before the configuration that adds them is written, so a target
      * never exists without its cursor.
+     *
+     * <p>security-42 S-42-03: names are unique without letter case, so an added name that differs
+     * from a saved one only in case renames it, and on a file system that ignores case (Windows,
+     * macOS by default) both name one cursor file. The writer of the old name is stopped first, so
+     * it can no longer write that file, and its cursor is deleted before the new one is written.
+     * {@link #apply} then leaves the file alone.
      */
     public void writeFirstCursors(List<ExportTarget> added) {
         Path exportDir = store().exportDir();
         for (ExportTarget t : added) {
+            for (Worker w : takeWorkersRenamedTo(t.getName())) {
+                w.stopAndRelease();
+                try {
+                    ExportCursor.delete(exportDir, w.name);
+                } catch (IOException e) {
+                    LOGGER.log(Level.WARNING, "Could not delete the cursor of the renamed record export target {0}: {1}",
+                            new Object[] {w.name, e.getClass().getName()});
+                }
+            }
             try {
                 initialCursor(t).write(exportDir);
             } catch (IOException | RuntimeException e) {
@@ -182,27 +197,59 @@ public final class RecordExporter {
         }
     }
 
+    /** Removes and returns the running writers whose name differs from {@code name} in letter case only. */
+    private List<Worker> takeWorkersRenamedTo(String name) {
+        List<Worker> taken = new ArrayList<>();
+        synchronized (monitor) {
+            Session s = session();
+            for (String existing : new ArrayList<>(s.workers.keySet())) {
+                if (!existing.equals(name) && existing.equalsIgnoreCase(name)) {
+                    Worker w = s.workers.remove(existing);
+                    w.stop();
+                    taken.add(w);
+                }
+            }
+        }
+        return taken;
+    }
+
     /**
      * A save applied the target list: a removed target loses its cursor, which releases its
-     * retention hold; the others keep their cursors; the writers follow the list.
+     * retention hold; the others keep their cursors; the writers follow the list. The writer of a
+     * removed target is stopped before its cursor is deleted, so it cannot write it again. A
+     * removed name that a listed target spells in other letter case keeps the file: it is the
+     * listed target's cursor now ({@link #writeFirstCursors}, security-42 S-42-03).
      */
     public void apply(List<ExportTarget> targets, Set<String> removedNames) {
         Path exportDir = store().exportDir();
         store().setWriteListener(this::wakeAll);
+        List<Worker> stopped = new ArrayList<>();
         synchronized (monitor) {
             Session s = session();
             for (String removed : removedNames) {
                 Worker w = s.workers.remove(removed);
                 if (w != null) {
                     w.stop();
-                }
-                try {
-                    ExportCursor.delete(exportDir, removed);
-                } catch (IOException e) {
-                    LOGGER.log(Level.WARNING, "Could not delete the cursor of the removed record export target {0}: {1}",
-                            new Object[] {removed, e.getClass().getName()});
+                    stopped.add(w);
                 }
             }
+        }
+        for (Worker w : stopped) {
+            w.stopAndRelease();
+        }
+        for (String removed : removedNames) {
+            if (namesCaseInsensitively(targets, removed)) {
+                continue;
+            }
+            try {
+                ExportCursor.delete(exportDir, removed);
+            } catch (IOException e) {
+                LOGGER.log(Level.WARNING, "Could not delete the cursor of the removed record export target {0}: {1}",
+                        new Object[] {removed, e.getClass().getName()});
+            }
+        }
+        synchronized (monitor) {
+            Session s = session();
             s.applied = new ArrayList<>(targets);
             if (s.started) {
                 syncWorkers(s);
@@ -210,6 +257,31 @@ public final class RecordExporter {
         }
         store().targetsApplied(!targets.isEmpty());
         store().setHold(targets.isEmpty() ? null : hold);
+    }
+
+    /** Whether a target of {@code targets} has {@code name}, ignoring letter case. */
+    private static boolean namesCaseInsensitively(List<ExportTarget> targets, String name) {
+        for (ExportTarget t : targets) {
+            if (t.getName().equalsIgnoreCase(name)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The configuration that {@link #writeFirstCursors} prepared could not be written: the writers
+     * follow the applied list again. A writer that a case-only rename stopped starts again, and
+     * finds its position lost (its cursor was replaced), so it sends again from the oldest retained
+     * month rather than skip anything.
+     */
+    public void saveFailed() {
+        synchronized (monitor) {
+            Session s = session();
+            if (s.started) {
+                syncWorkers(s);
+            }
+        }
     }
 
     /** Starts, updates and stops workers to match the applied list. Called with {@link #monitor} held. */
@@ -910,6 +982,9 @@ public final class RecordExporter {
         private final Object wakeLock = new Object();
         private boolean woken;
 
+        /** Set under this worker's monitor, so a cursor write in progress has finished once it is set. */
+        private volatile boolean released;
+
         // guarded by this
         private ExportCursor cursor;
         private Batch pending;
@@ -950,6 +1025,19 @@ public final class RecordExporter {
             stopping = true;
             thread.interrupt();
             wake();
+        }
+
+        /**
+         * Stops the writer and returns once it can no longer write its cursor file, which then
+         * belongs to the save (a removal or a case-only rename): the cursor is written only under
+         * this worker's monitor and never once it is released, so a write in progress has finished
+         * when the monitor is taken here.
+         */
+        void stopAndRelease() {
+            stop();
+            synchronized (this) {
+                released = true;
+            }
         }
 
         void join() {
@@ -1000,7 +1088,11 @@ public final class RecordExporter {
             return lost;
         }
 
+        /** Writes the cursor, unless the file was released. Called with this worker's monitor held (or before it starts). */
         private void persist(ExportCursor c) {
+            if (released) {
+                return; // the cursor file belongs to the save that removed or renamed this target
+            }
             try {
                 c.write(store().exportDir());
             } catch (IOException | RuntimeException e) {

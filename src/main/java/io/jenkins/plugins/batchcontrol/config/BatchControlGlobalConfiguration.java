@@ -344,6 +344,7 @@ public class BatchControlGlobalConfiguration extends GlobalConfiguration {
         try {
             bound.writeConfigFile();
         } catch (IOException e) {
+            RecordExporter.get().saveFailed();
             LOGGER.log(Level.WARNING, "Failed to save the Batch Control configuration; nothing was applied", e);
             throw new FormException("The Batch Control configuration could not be saved, so no "
                     + "change was applied: " + e.getMessage(), e, "");

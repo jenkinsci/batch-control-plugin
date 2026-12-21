@@ -199,7 +199,9 @@ final class ExportCursor {
             if (!"exportCursor".equals(root.getTagName())) {
                 throw new Unreadable("is not a cursor");
             }
-            String name = text(root, "target");
+            // Compared exactly, without trimming (security-42 S-42-03): the name rule allows no
+            // white space, and a cursor must name its own target letter for letter.
+            String name = rawText(root, "target");
             if (!target.equals(name)) {
                 throw new Unreadable("names another target");
             }
@@ -243,11 +245,13 @@ final class ExportCursor {
 
     @CheckForNull
     private static String text(Element root, String tag) {
-        NodeList l = root.getElementsByTagName(tag);
-        if (l.getLength() == 0) {
-            return null;
-        }
-        String t = l.item(0).getTextContent();
+        String t = rawText(root, tag);
         return t == null ? null : t.trim();
+    }
+
+    @CheckForNull
+    private static String rawText(Element root, String tag) {
+        NodeList l = root.getElementsByTagName(tag);
+        return l.getLength() == 0 ? null : l.item(0).getTextContent();
     }
 }
