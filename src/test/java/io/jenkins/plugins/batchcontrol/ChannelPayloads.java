@@ -228,15 +228,21 @@ final class ChannelPayloads {
     }
 
     /**
-     * A people line of five text elements: a bold label, its value (not bold), the separator, a
-     * bold label, its value (not bold). Returns the five texts.
+     * A people line of label/value pairs joined by separator elements: five elements (two pairs)
+     * or eight (three); each label bold, each value not, each separator
+     * {@link #SLACK_SEPARATOR}. Returns the texts.
      */
     static List<String> slackPeopleLineShape(List<Map<String, Object>> people, String what) {
         List<String> t = texts(people);
-        assertEquals(5, people.size(), what + ": the people line is label, value, separator, label, value: " + t);
-        assertTrue(isBold(people.get(0)) && isBold(people.get(3)), what + ": the labels are bold: " + people);
-        assertFalse(isBold(people.get(1)) || isBold(people.get(4)), what + ": the values are not bold: " + people);
-        assertEquals(SLACK_SEPARATOR, t.get(2), what + ": the separator element is two spaces, a middle dot, two spaces");
+        assertTrue(people.size() == 5 || people.size() == 8, what + ": the people line is label, value, then separator, label, value"
+                + " once or twice: " + t);
+        for (int k = 0; k < people.size(); k += 3) {
+            assertTrue(isBold(people.get(k)), what + ": the label at " + k + " is bold: " + people);
+            assertFalse(isBold(people.get(k + 1)), what + ": the value at " + (k + 1) + " is not bold: " + people);
+            if (k + 2 < people.size()) {
+                assertEquals(SLACK_SEPARATOR, t.get(k + 2), what + ": the separator element is two spaces, a middle dot, two spaces");
+            }
+        }
         return t;
     }
 

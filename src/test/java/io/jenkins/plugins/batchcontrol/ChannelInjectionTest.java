@@ -129,8 +129,7 @@ public class ChannelInjectionTest {
      * fallback escapes {@code & < >}; the only link is the button; no {@code link_names} or
      * {@code parse}. Guard: a second Slack channel without a group has no mention section and no
      * {@code <!} at all. The premise that each message names the job, the requester and both
-     * approvers is checked after the injection checks, so the conflict of note 416 (the card's
-     * decided messages leave the approvers out) does not hide them.
+     * approvers is checked after the injection checks.
      */
     @Test
     public void t_13_57_slackRendersUserTextInert() throws Exception {

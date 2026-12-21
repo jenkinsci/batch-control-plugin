@@ -856,9 +856,8 @@ public class ChannelPayloadTest {
      * T-13-135: the administrator's Slack "Send test message" is a grey card: colour
      * {@code #868686}; header {@code <U+1F9EA> Test message from Batch Control} with {@code emoji}
      * false; fallback {@code Test message from Batch Control}; one button {@code Open Batch
-     * Control} without {@code style}, {@code action_id} {@code batch-control-open}, whose url is on
-     * the configured Jenkins URL and names {@code batch-control} but no request or grant page; id
-     * line {@code Run request TEST}.
+     * Control} without {@code style}, {@code action_id} {@code batch-control-open}, whose url is
+     * {@code <configured URL>batch-control/}; id line {@code Run request TEST}.
      */
     @Test
     public void t_13_135_slackTestMessageCard() throws Exception {
@@ -875,8 +874,7 @@ public class ChannelPayloadTest {
         assertFalse(button.containsKey("style"), what + ": the button has no style: " + button);
         assertEquals(SLACK_ACTION_ID, button.get("action_id"), what + ": the button's action_id");
         String url = String.valueOf(button.get("url"));
-        assertTrue(url.startsWith(CONFIGURED_URL) && url.contains("batch-control") && !url.contains("/requests/")
-                && !url.contains("/grants/"), what + ": the button opens the Batch Control page, not a request: " + url);
+        assertEquals(CONFIGURED_URL + "batch-control/", url, what + ": the button opens the Batch Control page");
         assertEquals("Run request TEST", slackIdContext(p, what), what + ": the id line");
     }
 
@@ -900,11 +898,12 @@ public class ChannelPayloadTest {
 
     /**
      * T-13-137: the people line (the first attachment block: a {@code rich_text} with one
-     * {@code rich_text_section}) is five {@code text} elements, the labels bold and the values not.
+     * {@code rich_text_section}) is {@code text} elements, the labels bold and the values not.
      * Without an actor (REQUEST_CREATED): {@code Requested by }, {@code Una Requester}, the
      * separator {@code "  <U+00B7>  "}, {@code Approvers }, and Alma Approver and Abel Approver
-     * comma-separated. Twin, with an actor (APPROVED by a2): {@code Approved by },
-     * {@code Abel Approver}, the separator, {@code Requested by }, {@code Una Requester}.
+     * joined with {@code ", "}. Twin, with an actor (APPROVED by a2): {@code Approved by },
+     * {@code Abel Approver}, the separator, then the same five elements (SPEC 13 names the
+     * designated approvers in every message).
      */
     @Test
     public void t_13_137_slackPeopleLineWithAndWithoutAnActor() throws Exception {
@@ -915,15 +914,17 @@ public class ChannelPayloadTest {
 
         String what = "Slack REQUEST_CREATED";
         List<String> created = slackPeopleLineShape(slackPeopleLine(slackMessage(id, 0), what), what);
+        assertEquals(5, created.size(), what + ": no actor, so two pairs: " + created);
         assertEquals(List.of("Requested by ", "Una Requester", SLACK_SEPARATOR, "Approvers "), created.subList(0, 4),
                 what + ": the people line without an actor");
-        List<String> approvers = Arrays.stream(created.get(4).split(",")).map(String::trim).collect(java.util.stream.Collectors.toList());
-        assertEquals(2, approvers.size(), what + ": two approvers, comma-separated: " + created.get(4));
-        assertEquals(Set.of("Alma Approver", "Abel Approver"), new HashSet<>(approvers), what + ": the designated approvers");
+        String approvers = created.get(4);
+        assertTrue(Set.of("Alma Approver, Abel Approver", "Abel Approver, Alma Approver").contains(approvers),
+                what + ": the designated approvers joined with \", \": " + approvers);
 
         what = "Slack APPROVED";
-        assertEquals(List.of("Approved by ", "Abel Approver", SLACK_SEPARATOR, "Requested by ", "Una Requester"),
-                slackPeopleLineShape(slackPeopleLine(slackMessage(id, 1), what), what), what + ": the people line with an actor");
+        assertEquals(List.of("Approved by ", "Abel Approver", SLACK_SEPARATOR, "Requested by ", "Una Requester", SLACK_SEPARATOR,
+                "Approvers ", approvers), slackPeopleLineShape(slackPeopleLine(slackMessage(id, 1), what), what),
+                what + ": the people line with an actor names the approvers too");
     }
 
     /**
