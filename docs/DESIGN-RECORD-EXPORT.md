@@ -151,7 +151,12 @@ saving. When capture starts, because the first target is added or a target is
 added again after a period with none, the map is set from the entity files as
 they are then. So a `from` is always the status at the last captured change or
 at the start of capture, never a status from before a period that was not
-captured, and only a real creation has no `from` (spec-review-d89 SG-D89-07). The append is forced to disk like the JSONL appends (#34).
+captured, and only a real creation has no `from` (spec-review-d89 SG-D89-07).
+The start of capture is written to the outbox as a marker line,
+`{"mark":"capture","at":"<instant>"}`, so that the startup rebuild forgets every
+status read before it. The marker has no entity or key: it is not an event, no
+target receives it, and it gets no event id, though it does take up an offset.
+The append is forced to disk like the JSONL appends (#34).
 
 **An outbox failure never fails the save.** If the append fails, the save still
 succeeds. The entity key is queued for reconciliation and a warning is logged
