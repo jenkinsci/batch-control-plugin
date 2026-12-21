@@ -50,6 +50,11 @@ import jenkins.model.Jenkins;
  * <p>The driver is reached only through {@link PostgresConnector}, after the PostgreSQL API plugin
  * was found. The connection properties are fixed keys set here; the password is never logged or
  * returned.
+ *
+ * <p>PostgreSQL {@code text} and {@code jsonb} cannot hold U+0000 (security-42 S-42-01). Every value
+ * bound here, every array element and every JSON text has it replaced by U+FFFD first
+ * ({@link #storable(Object)}), so one such character in a record already on disk never stops the
+ * target. The event id is left alone, so a resend is still a duplicate.
  */
 final class DatabaseWriter implements BatchWriter {
 
@@ -92,6 +97,12 @@ final class DatabaseWriter implements BatchWriter {
 
     private static final Map<String, String> REQUEST_KIND = Map.of("runRequest", "RUN", "grantRequest", "GRANT",
             "activationRequest", "ACTIVATION");
+
+    /** U+0000: PostgreSQL {@code text} and {@code jsonb} cannot hold it (security-42 S-42-01). */
+    private static final char NUL = (char) 0;
+
+    /** U+FFFD, the replacement character U+0000 becomes. */
+    private static final char REPLACEMENT = '\uFFFD';
 
     private final DatabaseExportTarget target;
     @CheckForNull
@@ -311,7 +322,8 @@ final class DatabaseWriter implements BatchWriter {
             ps.setObject(4, time(now));
             ps.executeUpdate();
         }
-        for (Map<String, Object> e : events) {
+        for (Map<String, Object> event : events) {
+            Map<String, Object> e = map(storable(event));
             if (!insertEvent(c, s, instance, e, now)) {
                 continue; // rule 1: a duplicate changes nothing
             }
@@ -351,8 +363,8 @@ final class DatabaseWriter implements BatchWriter {
                 + " stream_month, stream_offset, category, entity, entity_key, op, transition_from, transition_to, recovered,"
                 + " at, payload, written_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?)"
                 + " ON CONFLICT (instance_id, event_id) DO NOTHING")) {
-            ps.setString(1, instance);
-            ps.setString(2, text(e.get("eventId")));
+            setText(ps, 1, instance);
+            setText(ps, 2, e.get("eventId"));
             setText(ps, 3, position.get("stream"));
             setText(ps, 4, position.get("month"));
             if (position.get("offset") instanceof Number) {
@@ -368,7 +380,7 @@ final class DatabaseWriter implements BatchWriter {
             setText(ps, 11, transition.get("to"));
             ps.setBoolean(12, Boolean.TRUE.equals(e.get("recovered")));
             ps.setObject(13, time(e.get("at")));
-            ps.setString(14, ExportJson.write(e));
+            ps.setString(14, ExportJson.write(storable(e)));
             ps.setObject(15, time(now));
             return ps.executeUpdate() > 0;
         }
@@ -616,14 +628,14 @@ final class DatabaseWriter implements BatchWriter {
             if (v == null) {
                 ps.setNull(i, Types.VARCHAR);
             } else {
-                ps.setString(i, ExportJson.write(v));
+                ps.setString(i, ExportJson.write(storable(v)));
             }
         } else if (ARRAY_COLUMNS.contains(column)) {
             if (v instanceof List) {
                 List<?> list = (List<?>) v;
                 String[] items = new String[list.size()];
                 for (int k = 0; k < items.length; k++) {
-                    items[k] = list.get(k) == null ? null : String.valueOf(list.get(k));
+                    items[k] = list.get(k) == null ? null : storable(String.valueOf(list.get(k)));
                 }
                 Array array = c.createArrayOf("text", items);
                 ps.setArray(i, array);
@@ -649,7 +661,7 @@ final class DatabaseWriter implements BatchWriter {
                 ps.setNull(i, Types.BOOLEAN);
             }
         } else {
-            setText(ps, i, v instanceof Map || v instanceof List ? ExportJson.write(v) : v);
+            setText(ps, i, v instanceof Map || v instanceof List ? ExportJson.write(storable(v)) : v);
         }
     }
 
@@ -657,8 +669,40 @@ final class DatabaseWriter implements BatchWriter {
         if (v == null) {
             ps.setNull(i, Types.VARCHAR);
         } else {
-            ps.setString(i, String.valueOf(v));
+            ps.setString(i, storable(String.valueOf(v)));
         }
+    }
+
+    /** {@code text} with every U+0000 replaced by U+FFFD (S-42-01). */
+    static String storable(String text) {
+        return text.indexOf(NUL) < 0 ? text : text.replace(NUL, REPLACEMENT);
+    }
+
+    /**
+     * A copy of a JSON value (a map, list, string, number, boolean or {@code null}) whose strings,
+     * keys included, have every U+0000 replaced by U+FFFD (S-42-01). Other values are kept as they
+     * are; maps keep their key order.
+     */
+    @CheckForNull
+    static Object storable(@CheckForNull Object v) {
+        if (v instanceof String) {
+            return storable((String) v);
+        }
+        if (v instanceof Map) {
+            Map<String, Object> out = new LinkedHashMap<>();
+            for (Map.Entry<?, ?> entry : ((Map<?, ?>) v).entrySet()) {
+                out.put(storable(String.valueOf(entry.getKey())), storable(entry.getValue()));
+            }
+            return out;
+        }
+        if (v instanceof List) {
+            List<Object> out = new ArrayList<>(((List<?>) v).size());
+            for (Object element : (List<?>) v) {
+                out.add(storable(element));
+            }
+            return out;
+        }
+        return v;
     }
 
     @CheckForNull

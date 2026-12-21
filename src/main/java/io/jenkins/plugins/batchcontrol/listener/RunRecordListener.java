@@ -96,7 +96,10 @@ public class RunRecordListener extends RunListener<Run<?, ?>> {
         } else if (userCause != null) {
             record.setUser(userCause.getUserId());
         }
-        record.setParameters(IncidentService.maskedParameters(run));
+        // R1-01, security-42 S-42-01: the masked display text without the characters XML 1.0 cannot
+        // store (U+0000 among them), as an incident stores it; PostgreSQL refuses U+0000, so such a
+        // value would otherwise stop every database record export target.
+        record.setParameters(IncidentService.storableMaskedParameters(run));
         record.setAbortedBy(abortedBy(run));
         return record;
     }

@@ -104,7 +104,7 @@ public final class IncidentService {
         String runId = run.getParent().getFullName() + "#" + run.getNumber();
         Incident incident = new Incident(Ids.newId(), runId, run.getParent().getFullName(),
                 result, BatchClock.now());
-        incident.setParameters(storableParameters(maskedParameters(run)));
+        incident.setParameters(storableMaskedParameters(run));
         // D-72b (6): the build's own timestamp, so a rerun reuses the values of this build only.
         incident.setRunTimestampMillis(run.getTimeInMillis());
         incident.setLogTail(maskedLogTail(run));
@@ -363,6 +363,16 @@ public final class IncidentService {
     public static Map<String, String> maskedParameters(Run<?, ?> run) {
         ParametersAction action = run.getAction(ParametersAction.class);
         return ParameterDisplay.masked(action == null ? null : action.getParameters());
+    }
+
+    /**
+     * The build's masked parameters ({@link #maskedParameters}) as a record stores them: R1-01, the
+     * characters XML 1.0 cannot store are removed ({@link #storableParameters}). The run record
+     * stores them so too (security-42 S-42-01): a control character such as U+0000 submitted to a
+     * build directly would otherwise reach the record export targets, and PostgreSQL refuses it.
+     */
+    public static Map<String, String> storableMaskedParameters(Run<?, ?> run) {
+        return storableParameters(maskedParameters(run));
     }
 
     /**
