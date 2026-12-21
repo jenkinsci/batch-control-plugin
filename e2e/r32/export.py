@@ -297,7 +297,7 @@ def sec_A():
     lib.shoot(s, ".jenkins-dropdown", "R32-A-add-menu")
     if lib.DOC_IMAGES:
         menu = p.locator(".jenkins-dropdown:visible").first
-        lib.frame_and_write(p, "record-export-add-menu", [menu], [menu, entry.first], pad=(16, 24))
+        lib.frame_and_write(p, "record-export-add-menu", [menu], [menu, entry.first], pad=(110, 24))
     check("A", "[design 8] 'Add target' offers exactly the two kinds: Database (PostgreSQL) and Webhook",
           items == ["Database (PostgreSQL)", "Webhook"] and blocks0 == 0, items=items, blocks_before=blocks0)
     p.keyboard.press("Escape")
@@ -315,14 +315,17 @@ def sec_A():
                 "start": [r.get_attribute("value") for r in blk.locator("input[type=radio]").all() if r.is_checked()],
                 "months": [o for o in blk.locator("select[name='_.startMonth'] option").all_inner_texts()]}
     creds = blk.locator("select[name='_.credentialsId'] option").evaluate_all("os => os.map(o => o.value)")
+    actions = {b: blk.get_by_role("button", name=b).count() for b in ("Resend…", "Retry now", "Test connection")}
     check("A", "[design 8] the new block: title 'Database target (PostgreSQL)', status 'New target. Nothing is sent "
                "until you save.', defaults port 5432, schema batch_control, TLS verify-full, every category, diffs off, "
-               "enabled; the credential list offers the Username with password credentials (not Secret text)",
+               "enabled; the credential list offers the Username with password credentials (not Secret text); Test "
+               "connection but no Resend... (it acts on the saved target) and no Retry now",
           title.startswith("Database target (PostgreSQL)") and st_new == "New target. Nothing is sent until you save."
           and defaults["port"] == "5432" and defaults["schema"] == "batch_control" and defaults["tls"] == "VERIFY_FULL"
           and defaults["cats"] == ["RUN", "CHANGE", "REQUEST", "ENTITY"] and not defaults["diffs"] and defaults["enabled"]
-          and CRED["bc_owner"] in creds and not any(c.startswith("r32-hook") for c in creds),
-          title=title, status=st_new, defaults=defaults, credentials=creds)
+          and CRED["bc_owner"] in creds and not any(c.startswith("r32-hook") for c in creds)
+          and actions == {"Resend…": 0, "Retry now": 0, "Test connection": 1},
+          title=title, status=st_new, defaults=defaults, credentials=creds, buttons=actions)
     check("A", "[design 9] the Start month list offers the retained months M-2, M-1 and M",
           all(m in defaults["months"] for m in (mo["m2"], mo["m1"], mo["m"])), months=defaults["months"])
     lib.fill_db_block(blk, "audit-main", "bc_main", CRED["bc_owner"])
@@ -367,14 +370,19 @@ def sec_A():
     kind, text = lib.status_box(p, "audit-main")
     sentence = lib.chunk_of(p, "audit-main").inner_text()
     radios = lib.chunk_of(p, "audit-main").locator("input[type=radio]").count()
+    saved_actions = {b: lib.chunk_of(p, "audit-main").get_by_role("button", name=b).count()
+                     for b in ("Resend…", "Retry now", "Test connection")}
     html = p.content()
     lib.shoot(s, lib.chunk_of(p, "audit-main"), "R32-A-delivering")
     check("A", "[design 8, 9] the saved block: 'Delivering. Last delivered <time>. Nothing unsent.', no start point "
                "radios, the sentence 'Everything retained, chosen when the target was added. The start point cannot be "
-               "changed; use Resend to send an earlier month again.'",
+               "changed; use Resend to send an earlier month again.'; Test connection and Resend..., no Retry now "
+               "while delivering",
           kind == "DELIVERING" and re.match(r"^Delivering\. Last delivered .+\. Nothing unsent\.$", text) is not None
           and radios == 0 and "Everything retained, chosen when the target was added. The start point cannot be changed;"
-          " use Resend to send an earlier month again." in sentence, kind=kind, text=text, radios=radios, status=st)
+          " use Resend to send an earlier month again." in sentence
+          and saved_actions == {"Resend…": 1, "Retry now": 0, "Test connection": 1},
+          kind=kind, text=text, radios=radios, buttons=saved_actions, status=st)
     if lib.DOC_IMAGES:
         lib.frame_and_write(p, "record-export-entry", [p.locator("[data-batch-control-export-status]").first],
                             p.locator(".jenkins-form-item:has([data-batch-control-export-list])").first, pad=(16, 16))
@@ -721,6 +729,13 @@ def sec_F():
     before_now = rows_before("bc_f_now", {k: v for k, v in mark.items() if k in ("runs", "changes")})
     check("F", "[SPEC 14 D-89 #3] f-now has no run or change record appended before the Save was pressed",
           not before_now, rows=before_now[:8])
+    out_mark = {"entities": mark.get("entities", {})}
+    old_outbox = {sch: rows_before(sch, out_mark) for sch in ("bc_f_all", "bc_f_month", "bc_f_now")}
+    check("F", "[design 9 'The outbox cursor starts where the outbox stood when the target was created'] none of the "
+               "three has an event of an outbox line written before the Save (the entities' state came as snapshots), "
+               "though the outbox had such lines", sum(out_mark["entities"].values()) > 0
+          and not any(old_outbox.values()), outbox_before=out_mark["entities"],
+          rows={k: v[:5] for k, v in old_outbox.items()})
     ids = {"M-2 rejected": S["old"]["m2"]["rid"], "M-1 rejected": S["old"]["m1"]["rid"], "M rejected": S["rid_rej"],
            "M executed": S["rid_exec"], "open request": S["rid_open"]}
     have = {}
@@ -748,7 +763,7 @@ def sec_G():
     g = ["SET ROLE bc_owner;", "GRANT USAGE ON SCHEMA bc_g1 TO bc_noupdate;",
          "GRANT SELECT, INSERT ON ALL TABLES IN SCHEMA bc_g1 TO bc_noupdate;", "GRANT USAGE ON SCHEMA bc_writer TO bc_writer;"]
     g += [f"GRANT INSERT ON bc_writer.{t} TO bc_writer;" for t in HIST]
-    g += [f"GRANT INSERT, UPDATE ON bc_writer.{t} TO bc_writer;" for t in CUR]
+    g += [f"GRANT INSERT, UPDATE ON bc_writer.{t} TO bc_writer;" for t in CUR + ["bc_source"]]  # bc_source: "current"
     rc2, out2 = psql("\n".join(g))
     check("G", "precondition: the owner created the tables of bc_g1 and bc_writer from the shipped DDL; bc_noupdate has "
                "SELECT and INSERT (no UPDATE); bc_writer has exactly the privileges of design section 11",
