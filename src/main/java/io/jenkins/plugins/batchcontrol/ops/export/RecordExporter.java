@@ -489,16 +489,25 @@ public final class RecordExporter {
         w.resend(month);
     }
 
-    /** Whether any target is behind (three failures in a row, or an unsent event older than the limit). */
+    /**
+     * The targets that are behind: three failures in a row, a batch failing for longer than the
+     * limit, or a target a newer table version stopped (it makes no further attempt, so it would
+     * never reach three in a row).
+     */
     public List<ExportStatus> behind() {
+        List<Worker> workers;
+        synchronized (monitor) {
+            workers = new ArrayList<>(session().workers.values());
+        }
         List<ExportStatus> out = new ArrayList<>();
         Duration limit = Duration.ofMinutes(behindWarningMinutes());
-        for (ExportStatus st : statuses()) {
+        for (Worker w : workers) {
+            ExportStatus st = w.status();
             if (st.getKind() == ExportStatus.Kind.PAUSED || st.getKind() == ExportStatus.Kind.NEW) {
                 continue;
             }
             Duration age = st.getOldestUnsentAge();
-            if (st.getFailuresInARow() >= 3 || (age != null && age.compareTo(limit) > 0)) {
+            if (st.getFailuresInARow() >= 3 || (age != null && age.compareTo(limit) > 0) || w.isStopped()) {
                 out.add(st);
             }
         }
@@ -1004,6 +1013,12 @@ public final class RecordExporter {
         private BatchWriter writer;
         private String writerFor;
 
+        /**
+         * A newer table version stopped the target (design section 7, SG-D89-06): no attempt is made
+         * until Retry now ({@link #retryNow}), a configuration save ({@link #update}) or a restart.
+         */
+        private volatile boolean stopped;
+
         private volatile Instant lastDeliveredAt;
         private volatile Instant failingSince;
         private final java.util.concurrent.atomic.AtomicInteger failuresInARow = new java.util.concurrent.atomic.AtomicInteger();
@@ -1025,8 +1040,13 @@ public final class RecordExporter {
             thread.start();
         }
 
+        /** A configuration save: the target's settings, and a stopped target may try again. */
         void update(ExportTarget t) {
             this.target = t;
+            if (stopped) {
+                stopped = false;
+                nextAttemptNanos = 0;
+            }
             wake();
         }
 
@@ -1064,9 +1084,15 @@ public final class RecordExporter {
             }
         }
 
+        /** Retry now: the pending batch is sent at once, also by a stopped target, which makes exactly one attempt. */
         void retryNow() {
+            stopped = false;
             nextAttemptNanos = 0;
             wake();
+        }
+
+        boolean isStopped() {
+            return stopped;
         }
 
         private void sleep(long millis) throws InterruptedException {
@@ -1116,7 +1142,7 @@ public final class RecordExporter {
                 try {
                     store().reconcilePending();
                     ExportTarget t = target;
-                    if (!t.isEnabled()) {
+                    if (!t.isEnabled() || stopped) {
                         closeWriter();
                         sleep(pollMillis());
                         continue;
@@ -1189,7 +1215,14 @@ public final class RecordExporter {
 
         private void failed(BatchWriter.Result r) {
             int n = failuresInARow.incrementAndGet();
-            if (failingSince == null) {
+            if (r.fatal()) {
+                stopped = true;
+                LOGGER.log(Level.WARNING, "Record export target {0}: not delivered ({1}); the target is stopped until Retry"
+                        + " now, a configuration save or a restart", new Object[] {name, r.failure()});
+                if (failingSince == null) {
+                    failingSince = BatchClock.now();
+                }
+            } else if (failingSince == null) {
                 failingSince = BatchClock.now();
                 LOGGER.log(Level.WARNING, "Record export target {0}: not delivered ({1}); the batch is sent again",
                         new Object[] {name, r.failure()});

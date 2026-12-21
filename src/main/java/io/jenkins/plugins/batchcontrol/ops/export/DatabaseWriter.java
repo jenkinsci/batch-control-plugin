@@ -297,7 +297,8 @@ final class DatabaseWriter implements BatchWriter {
     @Override
     public Result deliver(List<Map<String, Object>> events) {
         if (!DatabaseExportTarget.isDriverAvailable()) {
-            return new Result(NO_DRIVER, null, true);
+            // Retried on the backoff: the PostgreSQL API plugin may be installed meanwhile.
+            return Result.failed(NO_DRIVER);
         }
         try {
             Connection c = connection();
@@ -312,6 +313,8 @@ final class DatabaseWriter implements BatchWriter {
             }
         } catch (VersionProblem e) {
             close();
+            // Design section 7 (SG-D89-06): a newer table version stops the target; it stays
+            // stopped until Retry now, a configuration save or a restart.
             return new Result(e.getMessage(), null, true);
         } catch (SetupProblem e) {
             close();
