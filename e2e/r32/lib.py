@@ -191,22 +191,25 @@ def hmac_ok(secret, d):
 
 
 # ---------------------------------------------------------------- credentials (arrangement, script console)
-def ensure_userpass(cid, username, password, description):
+def ensure_userpass(cid, username, password, description, scope="SYSTEM"):
+    """A Username with password credential of the system store. Scope System by default, as USER-GUIDE step 2 tells
+    the administrator (with Global, any job could read the password: security-42 S-42-05)."""
     return gv(f"""import com.cloudbees.plugins.credentials.*
 import com.cloudbees.plugins.credentials.impl.*
 def p = SystemCredentialsProvider.getInstance()
 p.getCredentials().removeAll {{ it.id == {json.dumps(cid)} }}
-p.getCredentials().add(new UsernamePasswordCredentialsImpl(CredentialsScope.GLOBAL, {json.dumps(cid)},
+p.getCredentials().add(new UsernamePasswordCredentialsImpl(CredentialsScope.{scope}, {json.dumps(cid)},
   {json.dumps(description)}, {json.dumps(username)}, {json.dumps(password)}))
 p.save(); return p.getCredentials()*.id.findAll {{ it.startsWith('r32-') }}.sort().join(',')""")
 
 
-def ensure_secret_text(cid, secret, description):
+def ensure_secret_text(cid, secret, description, scope="SYSTEM"):
+    """A Secret text credential of the system store, scope System by default (USER-GUIDE, webhook targets)."""
     return gv(f"""import com.cloudbees.plugins.credentials.*
 import org.jenkinsci.plugins.plaincredentials.impl.*
 def p = SystemCredentialsProvider.getInstance()
 p.getCredentials().removeAll {{ it.id == {json.dumps(cid)} }}
-p.getCredentials().add(new StringCredentialsImpl(CredentialsScope.GLOBAL, {json.dumps(cid)}, {json.dumps(description)},
+p.getCredentials().add(new StringCredentialsImpl(CredentialsScope.{scope}, {json.dumps(cid)}, {json.dumps(description)},
   hudson.util.Secret.fromString({json.dumps(secret)})))
 p.save(); return p.getCredentials()*.id.findAll {{ it.startsWith('r32-') }}.sort().join(',')""")
 
@@ -569,6 +572,22 @@ def button_answer(blk, page, button, needle_re, timeout=40):
             return hit[-1]
         page.wait_for_timeout(300)
     return ""
+
+
+def field_message(blk, field, page, want_re=None, timeout=10):
+    """The validation message under the block's field `field` (a select or input named _.<field>), as the page shows it
+    after the field's check ran. With `want_re`, waits until the message matches it (or `timeout` passes); without,
+    waits `timeout` / 5 seconds for the check to settle."""
+    item = blk.locator(f"[name='_.{field}']").first.locator("xpath=ancestor::div[contains(@class,'jenkins-form-item')][1]")
+    end = time.time() + (timeout if want_re else timeout / 5)
+    text = ""
+    while time.time() < end:
+        texts = [t.strip() for t in item.locator(".validation-error-area").all_inner_texts()]
+        text = " ".join(t for t in texts if t)
+        if want_re and re.search(want_re, text):
+            return text
+        page.wait_for_timeout(250)
+    return text
 
 
 def save_config(page):

@@ -17,14 +17,15 @@ A  arrangement: roles bc_owner (owns every schema), bc_writer (exactly the right
    after e2e-24 F-4/F-5, on tables made from the shipped DDL), bc_nosel (those without SELECT on bc_event), bc_nover
    (those without SELECT on bc_schema_version), bc_noupdate (SELECT and INSERT, no UPDATE), bc_nocreate (USAGE on the
    empty schema bc_g2), bc_k and bc_i (each owns its own schema), bc_clear (asked for its password in clear text by
-   pg_hba); their credentials; jobs r32-pay (approval required; DATE, SECRET password parameter) and r32-cfg;
-   in M-2 and M-1 an administrator's save of r32-cfg, a rejected run request and a run record. [no target: no outbox,
-   no connection]. Then, as the administrator in the browser: the "Record export" entry (Incidents and retention,
-   after Retention period), Add target lists exactly Database (PostgreSQL) and Webhook, the new block, Test connection
-   says TLS mode verify-full and "Tables: none yet" and writes nothing, Save: the 13 tables with bc_schema_version 1,
-   the CONFIG_CHANGE names the target and its start point, no password or JDBC URL in the record, the page or the
-   log, and no host, database or credential id in the record (design 8: field names only); every record in bc_main
-   exactly once; the connections used TLS.
+   pg_hba); their credentials (scope System, as USER-GUIDE step 2 says, and r32-pg-global of scope Global); jobs
+   r32-pay (approval required; DATE, SECRET password parameter) and r32-cfg; in M-2 and M-1 an administrator's save
+   of r32-cfg, a rejected run request and a run record. [no target: no outbox, no connection]. Then, as the
+   administrator in the browser: the "Record export" entry (Incidents and retention, after Retention period), Add
+   target lists exactly Database (PostgreSQL) and Webhook, the new block, the Credentials field warns about scope
+   Global and not about System, Test connection says TLS mode verify-full and "Tables: none yet" and writes nothing,
+   Save: the 13 tables with bc_schema_version 1, the CONFIG_CHANGE names the target and its start point, no password
+   or JDBC URL in the record, the page or the log, and no host, database or credential id in the record (design 8:
+   field names only); every record in bc_main exactly once; the connections used TLS.
 B  requester asks, approver-1 approves in the browser, the build runs: bc_run_request (decided_by, status EXECUTED),
    bc_request_transition (PENDING by requester, PENDING->APPROVED by approver-1, ...->EXECUTED), bc_run joined by
    run_request_id, "who approved run X" in SQL; a rejection; a window requested, approved and revoked (bc_grant). An
@@ -99,7 +100,11 @@ SCHEMAS = ["bc_main", "bc_diffs", "bc_f_all", "bc_f_month", "bc_f_now", "bc_g1",
            "bc_h", "bc_i", "bc_m", "bc_k", "bc_casc"]
 ROLES = ["bc_owner", "bc_writer", "bc_nosel", "bc_nover", "bc_noupdate", "bc_nocreate", "bc_k", "bc_i", "bc_clear"]
 OWN_SCHEMA = {"bc_k": "bc_k", "bc_i": "bc_i"}  # schemas owned by their target's own role; every other one by bc_owner
-CRED = {r: "r32-pg-" + r[3:] for r in ROLES}
+CRED = {r: "r32-pg-" + r[3:] for r in ROLES}  # scope System, as USER-GUIDE step 2 says
+GLOBAL_CRED = "r32-pg-global"
+DB_GLOBAL_WARNING = ("This credential has scope Global, so any job can read the database password and write to the copy "
+                     "as this role. Use a credential with scope System.")
+HOOK_GLOBAL_WARNING = "This credential has scope Global, so any job can read it. Use a credential with scope System."
 HIST = ["bc_event", "bc_run", "bc_change", "bc_request_transition", "bc_incident_transition"]
 CUR = ["bc_run_request", "bc_grant_request", "bc_activation_request", "bc_grant", "bc_activation_state", "bc_incident"]
 H_XML = {"Content-Type": "application/xml"}
@@ -299,6 +304,8 @@ def arrange():
     assert rc == 0, out
     for r in ROLES:
         lib.ensure_userpass(CRED[r], r, S["pw"][r], f"e2e-32 PostgreSQL role {r}")
+    # the same owner role in a credential of scope Global, which the field must warn about (security-42 S-42-05)
+    lib.ensure_userpass(GLOBAL_CRED, "bc_owner", S["pw"]["bc_owner"], "e2e-32 bc_owner, scope Global", scope="GLOBAL")
     # the jobs
     for job, xml in ((PAY, pay_xml()), (CFGJOB, lib.fs_xml(description="e2e-32 config target", shell="echo r32"))):
         lib.delete(job)
@@ -393,7 +400,15 @@ def sec_A():
           title=title, status=st_new, defaults=defaults, credentials=creds, buttons=actions)
     check("A", "[design 9] the Start month list offers the retained months M-2, M-1 and M",
           all(m in defaults["months"] for m in (mo["m2"], mo["m1"], mo["m"])), months=defaults["months"])
+    # the credential's scope (security-42 S-42-05; USER-GUIDE step 2): Global warns, System does not
+    lib.pick(blk, "credentialsId", GLOBAL_CRED)
+    w_global = lib.field_message(blk, "credentialsId", p, re.escape(DB_GLOBAL_WARNING))
     lib.fill_db_block(blk, "audit-main", "bc_main", CRED["bc_owner"])
+    w_system = lib.field_message(blk, "credentialsId", p)
+    check("A", "[security-42 S-42-05; USER-GUIDE step 2] the Credentials field warns about a credential of scope Global "
+               "('This credential has scope Global, so any job can read the database password and write to the copy as "
+               "this role. Use a credential with scope System.') and says nothing about one of scope System",
+          w_global == DB_GLOBAL_WARNING and w_system == "", global_scope=w_global, system_scope=w_system)
     radio = lib.start_radio(blk, "ALL_RETAINED")
     S["iso_A"] = lib.L30.docker_now_iso()
     answer = lib.button_answer(blk, p, "Test connection", r"Connected|Could not connect")
@@ -1256,6 +1271,16 @@ def sec_J():
     lib.ensure_secret_text("r32-hook-url", url, "e2e-32 webhook URL")
     lib.ensure_secret_text("r32-hook-secret", good, "e2e-32 webhook signing secret")
     lib.ensure_secret_text("r32-hook-plain", "http://export-receiver:8001/export/plain", "e2e-32 plain http URL")
+    lib.ensure_secret_text("r32-hook-global", url, "e2e-32 webhook URL, scope Global", scope="GLOBAL")
+    chk = {f"{m} {v}": lib.text_of(api("admin", f"/descriptorByName/{lib.EX}.WebhookExportTarget/{m}", "POST",
+                                        data={"value": v}).text).strip()
+           for m, v in (("checkCredentialsId", "r32-hook-global"), ("checkCredentialsId", "r32-hook-url"),
+                        ("checkSigningCredentialsId", "r32-hook-secret"))}
+    check("J", "[security-42 S-42-05] the webhook's credential fields warn about a credential of scope Global ('This "
+               "credential has scope Global, so any job can read it. Use a credential with scope System.') and accept "
+               "the URL and the signing secret of scope System without a word",
+          chk["checkCredentialsId r32-hook-global"] == HOOK_GLOBAL_WARNING and chk["checkCredentialsId r32-hook-url"] == ""
+          and chk["checkSigningCredentialsId r32-hook-secret"] == "", answers=chk)
     r1 = lib.put_target({"kind": "webhook", "name": "hook-nosig", "credentialsId": "r32-hook-url",
                          "signingCredentialsId": None})
     r2 = lib.put_target({"kind": "webhook", "name": "hook-plain", "credentialsId": "r32-hook-plain",
@@ -1501,7 +1526,7 @@ def sec_N():
           and ("f-now" not in names or byname.get("f-now", [None] * 7)[5] == "From now")
           and ("audit-diffs" not in names or byname.get("audit-diffs", [None] * 7)[4] == "Included")
           and hint in entry.first.inner_text() and inputs == 0 and not secrets_in(html)
-          and not any(c in html for c in list(CRED.values()) + ["r32-hook-url", "r32-hook-secret"]),
+          and not any(c in html for c in list(CRED.values()) + [GLOBAL_CRED, "r32-hook-url", "r32-hook-secret"]),
           headers=heads, rows=rows, inputs=inputs, secrets=secrets_in(html),
           hint_shown=hint in (entry.first.inner_text() if entry.count() else ""))
     s.done()
