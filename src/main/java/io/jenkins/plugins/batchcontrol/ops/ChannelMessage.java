@@ -142,21 +142,43 @@ final class ChannelMessage {
         Notification n = notification;
         List<Field> fields = new ArrayList<>();
         fields.add(new Field("Request", kindLabel(n) + " " + n.getRequestId()));
-        fields.add(new Field(subjectLabel(n), chatText(oneLine(nullToEmpty(n.getSubject())))));
-        if (n.getRequester() != null) {
-            fields.add(new Field("Requester", chatText(oneLine(name(n.getRequester())))));
+        fields.add(new Field(subjectLabel(n), subject()));
+        if (requester() != null) {
+            fields.add(new Field("Requester", requester()));
         }
         if (!n.getApprovers().isEmpty()) {
-            List<String> names = new ArrayList<>();
-            for (String id : n.getApprovers()) {
-                names.add(chatText(oneLine(name(id))));
-            }
-            fields.add(new Field("Approvers", String.join(", ", names)));
+            fields.add(new Field("Approvers", approvers()));
         }
-        if (n.getActor() != null) {
-            fields.add(new Field(actorLabel(event), chatText(oneLine(name(n.getActor())))));
+        if (actor() != null) {
+            fields.add(new Field(actorLabel(event), actor()));
         }
         return fields;
+    }
+
+    /** The job full name or the change request scope, one line, neutralised. */
+    String subject() {
+        return chatText(oneLine(nullToEmpty(notification.getSubject())));
+    }
+
+    /** The requester's name, one line, neutralised; {@code null} when there is none. */
+    @CheckForNull
+    String requester() {
+        return notification.getRequester() == null ? null : chatText(oneLine(name(notification.getRequester())));
+    }
+
+    /** The designated approvers' names joined with {@code ", "}, each one line and neutralised; empty when none. */
+    String approvers() {
+        List<String> names = new ArrayList<>();
+        for (String id : notification.getApprovers()) {
+            names.add(chatText(oneLine(name(id))));
+        }
+        return String.join(", ", names);
+    }
+
+    /** The decider's or canceller's name, one line, neutralised; {@code null} when there is none. */
+    @CheckForNull
+    String actor() {
+        return notification.getActor() == null ? null : chatText(oneLine(name(notification.getActor())));
     }
 
     /** The D-38a notices, one line each: the plugin's own wording, never user text, so not neutralised. */

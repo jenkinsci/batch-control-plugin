@@ -201,7 +201,10 @@ def received(kind=None):
             doc = None
         hdr = CaseInsensitiveDict({h[0]: h[1] for h in r["headers"]})
         strs = list(strings(doc)) if doc is not None else []
-        event = hdr.get("X-Batch-Control-Event") or next((e for e, t in TITLES.items() if t in strs), None)
+        # Slack (design 7, 2026-12-22): the title leads the header and the fallback ("<title>: <job>", "<title>: Run
+        # request <short id>"), so a Slack payload matches on the prefix; the other types hold the title as a string
+        event = hdr.get("X-Batch-Control-Event") or next(
+            (e for e, t in TITLES.items() if t in strs or (k == "slack" and any(x.startswith(t + ": ") for x in strs))), None)
         out.append(dict(kind=k, path=r["path"], t=r["t"], headers=hdr, body=body, text=text, doc=doc, event=event,
                         remote=r["remote"], method=r["method"], seq=r["seq"]))
     return out
@@ -919,7 +922,10 @@ def sec_D():
     g = by_kind["generic"][0] if by_kind["generic"] else None
     check("D", "[1] the receiver got one test sample per type, with the fixed sample data; the generic one is event TEST "
           "and signed (the guide's snippet verifies it)",
-          all(len(v) == 1 for v in by_kind.values()) and all("example/sample-job" in v[0]["text"] for v in by_kind.values())
+          all(len(v) == 1 for v in by_kind.values())
+          # the Slack card names no job on the test message (design 7), only the sample people and "Run request TEST"
+          and all(("sample-requester" in v[0]["text"] and "Run request TEST" in v[0]["text"]) if k == "slack"
+                  else "example/sample-job" in v[0]["text"] for k, v in by_kind.items())
           and g is not None and g["headers"].get("X-Batch-Control-Event") == "TEST"
           and verify(SIG_SECRET, g["headers"], g["body"]),
           counts={k: len(v) for k, v in by_kind.items()})
@@ -1257,7 +1263,10 @@ def content_checks(sec, ev, rid, found, requester_name, requester_id, actor=None
         if actor:
             label = {"APPROVED": "Approved by", "REJECTED": "Rejected by", "CANCELLED": "Cancelled by"}[ev]
             if kind == "slack":
-                actor_ok = any(x == f"{label}: {actor}" for x in strs)
+                # design 7 (owner decision 2026-12-21): the people line's bold label element and the actor's own element
+                actor_ok = any(o.get("type") == "rich_text_section"
+                               and [e.get("text") for e in o.get("elements", [])][:2] == [f"{label} ", actor]
+                               for o in objects(d))
             elif kind == "teams":
                 actor_ok = any(o.get("type") == "RichTextBlock" and [i.get("text") for i in o.get("inlines", [])]
                                == [f"{label}: ", actor] for o in objects(d))
@@ -1430,12 +1439,19 @@ def sec_G():
         if kind == "slack":
             holders = [o for o in objects(d) if isinstance(o.get("text"), str) and ("R31INJ" in o["text"] or "R31RSN" in o["text"])]
             mrk = [o for o in objects(d) if o.get("type") == "mrkdwn"]
-            ok = (holders and all(o.get("type") == "plain_text" for o in holders)
+            # design 7 (owner decision 2026-12-21): plain_text objects, or text elements of rich_text, which hold
+            # only type, text and style (a link or mention would be an element type of its own)
+            slots = all(o.get("type") == "plain_text" or (o.get("type") == "text" and set(o) <= {"type", "text", "style"})
+                        for o in holders)
+            rich_only_text = all(e.get("type") == "text" for o in objects(d) if o.get("type") in ("rich_text_section", "rich_text_quote")
+                                 for e in o.get("elements", []))
+            ok = (holders and slots and rich_only_text
                   and not any("R31INJ" in o.get("text", "") for o in mrk) and "R31INJ" not in d.get("text", "")
                   and d.get("unfurl_links") is False and d.get("unfurl_media") is False
                   and "<!channel>" not in json.dumps(d, ensure_ascii=False) and "R31RSN" not in txt)
-            check("G", "[4] Slack: user text only in plain_text objects (never mrkdwn or the fallback text), "
-                  "unfurl_links and unfurl_media false, no raw <!channel>; no reason (includeReason off)", ok,
+            check("G", "[4] Slack: user text only in plain_text objects and rich_text text elements (never mrkdwn or "
+                  "the fallback text), rich_text holds only text elements, unfurl_links and unfurl_media false, no raw "
+                  "<!channel>; no reason (includeReason off)", ok,
                   types=sorted({o.get("type") for o in holders}), unfurl=(d.get("unfurl_links"), d.get("unfurl_media")))
         elif kind == "teams":
             runs = [o.get("text", "") for o in objects(d) if o.get("type") == "TextRun"]

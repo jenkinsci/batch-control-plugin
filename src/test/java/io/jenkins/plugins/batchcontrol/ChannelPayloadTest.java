@@ -58,6 +58,22 @@ import static io.jenkins.plugins.batchcontrol.ChannelFixtures.strings;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.CHAT_FALLBACK_PREFIX;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.CHAT_PLATFORMS;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.GENERIC_KEYS;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.SLACK_ACTION_ID;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.SLACK_CHECK;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.SLACK_GREEN;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.SLACK_GREY;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.SLACK_HOURGLASS;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.SLACK_NO_ENTRY;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.SLACK_OPEN_BATCH_CONTROL;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.SLACK_RED;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.SLACK_REVIEW;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.SLACK_SEPARATOR;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.SLACK_TEST_TITLE;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.SLACK_TEST_TUBE;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.SLACK_VIEW;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.SLACK_WHITE_CIRCLE;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.SLACK_YELLOW;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.assertSlackFallback;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.chatCard;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.chatDecoratedTexts;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.chatFallbackText;
@@ -66,19 +82,36 @@ import static io.jenkins.plugins.batchcontrol.ChannelPayloads.chatNoRawLineBreak
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.chatOnlyInDecoratedText;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.chatOpenLinks;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.inUserText;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.isBold;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.occurrences;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.showBreaks;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.slackAttachment;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.slackButton;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.slackButtonLabel;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.slackButtonUrls;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.slackButtons;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.slackCardTypes;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.slackColor;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.slackFallbackEscaped;
-import static io.jenkins.plugins.batchcontrol.ChannelPayloads.slackLinks;
-import static io.jenkins.plugins.batchcontrol.ChannelPayloads.slackMrkdwnClean;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.slackFallbackHoldsNoUserText;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.slackHeader;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.slackHeaderText;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.slackIdContext;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.slackMention;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.slackNoBroadcast;
-import static io.jenkins.plugins.batchcontrol.ChannelPayloads.slackOnlyInPlainText;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.slackOnlyInTextSlots;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.slackOnlyLinkIsTheButton;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.slackPeopleLine;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.slackPeopleLineShape;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.slackReasonQuote;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.slackRichTextOnlyText;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.slackStructure;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.teamsCard;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.teamsContentUrlNull;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.teamsOnlyInTextRuns;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.teamsOpenUrls;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.textValues;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.texts;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -95,7 +128,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * T-13-51 .. T-13-56 (note 397). The payload conformance rows T-13-127 .. T-13-132 (note 406) pin
  * the published formats: the Teams {@code contentUrl} null (PC-1), the Google Chat
  * {@code fallbackText} of plugin strings only (PC-2) and {@code <br>} for line breaks in card text,
- * after the escaping (PC-3).
+ * after the escaping (PC-3). The Slack card rows T-13-134 .. T-13-140 (note 419) pin the layout the
+ * owner chose on 2026-12-21 (design 7, "Slack message layout").
  *
  * <p>Users have display names that differ from their ids ({@code u1} "Una Requester", {@code a1}
  * "Alma Approver", {@code a2} "Abel Approver", {@code nb} "Nora NoBuild"), so a row can tell a
@@ -169,11 +203,13 @@ public class ChannelPayloadTest {
     // ================================================================== golden structure
 
     /**
-     * T-13-28: Slack receives a POST of JSON {@code {"text": <fallback>, "blocks": [...]}} without
-     * {@code link_names} or {@code parse}; the job, requester and approvers are named only in
-     * {@code plain_text} objects; mrkdwn holds no user text; no {@code <!} anywhere (no group
-     * configured); the fallback is escaped; the link is the mrkdwn {@code <url|Open request>}
-     * built on the configured Jenkins URL.
+     * T-13-28: Slack receives a POST of JSON in the card layout of design 7 (note 419): a top-level
+     * {@code text} fallback, top-level {@code blocks} starting with the header, one attachment with
+     * a colour and its blocks; no {@code link_names} or {@code parse}. The job, requester and
+     * approvers are named only in {@code plain_text} objects and rich_text {@code text} elements,
+     * never in the fallback; rich_text holds only text elements; no mrkdwn and no {@code <!}
+     * anywhere (no group configured); the fallback is escaped; the link is the one button, whose
+     * {@code url} is built on the configured Jenkins URL, and no other string carries a URL.
      */
     @Test
     public void t_13_28_slackPayloadStructure() throws Exception {
@@ -184,14 +220,18 @@ public class ChannelPayloadTest {
         Map<String, Object> p = hit.json();
         slackStructure(p, "Slack");
         for (String name : NAMES) {
-            slackOnlyInPlainText(p, name, "Slack");
+            slackOnlyInTextSlots(p, name, "Slack");
         }
-        slackMrkdwnClean(p, NAMES, null, "Slack");
+        slackFallbackHoldsNoUserText(p, NAMES, "Slack");
+        slackRichTextOnlyText(p, "Slack");
+        slackMention(p, null, "Slack");
         slackNoBroadcast(p, null, "Slack");
-        slackFallbackEscaped(p, null, "Slack");
-        List<String> links = slackLinks(p);
-        assertTrue(links.stream().anyMatch(l -> l.contains("<" + CONFIGURED_URL) && l.contains("batch-control/requests/" + id)),
-                "Slack: the link is a mrkdwn <url|Open request> on the configured Jenkins URL; links: " + links);
+        slackFallbackEscaped(p, "Slack");
+        slackOnlyLinkIsTheButton(p, "Slack");
+        List<String> links = slackButtonUrls(p);
+        assertEquals(1, links.size(), "Slack: one button carries the link; buttons: " + slackButtons(p));
+        assertTrue(links.get(0).startsWith(CONFIGURED_URL + "batch-control/requests/" + id),
+                "Slack: the button's url is the request page on the configured Jenkins URL: " + links);
     }
 
     /**
@@ -352,7 +392,7 @@ public class ChannelPayloadTest {
         Map<String, Object> teams = receiver.awaitWhere(mTeams, h -> h.body().contains(approved), 2).get(1).json();
         Map<String, Object> chat = receiver.awaitWhere(mChat, h -> h.body().contains(approved), 2).get(1).json();
         for (String name : NAMES) {
-            slackOnlyInPlainText(slack, name, "Slack APPROVED");
+            slackOnlyInTextSlots(slack, name, "Slack APPROVED");
             teamsOnlyInTextRuns(teams, name, "Teams APPROVED");
             chatOnlyInDecoratedText(chat, name, "Google Chat APPROVED");
         }
@@ -361,7 +401,8 @@ public class ChannelPayloadTest {
     /**
      * T-13-52 (D-38a): a request by {@code nb}, who lacks Item/Build, carries the notice "The
      * requester does not have Build permission on this job." in the generic {@code notices} and in
-     * a Slack plain_text. Twin: u1's request (u1 holds Build) carries no notice.
+     * a Slack plain_text (the notices context, design 7). Twin: u1's request (u1 holds Build)
+     * carries no notice.
      */
     @Test
     public void t_13_52_noticesAreCarried() throws Exception {
@@ -372,7 +413,7 @@ public class ChannelPayloadTest {
         Map<String, Object> generic = receiver.await(mGeneric, withNotice).json();
         List<?> notices = at(generic, "notices", List.class, "generic");
         assertTrue(notices.stream().anyMatch(n -> String.valueOf(n).contains(BUILD_NOTICE)), "generic notices must carry the D-38a notice: " + notices);
-        slackOnlyInPlainText(receiver.await(mSlack, withNotice).json(), BUILD_NOTICE, "Slack");
+        slackOnlyInTextSlots(receiver.await(mSlack, withNotice).json(), BUILD_NOTICE, "Slack");
 
         Map<String, Object> genericTwin = receiver.await(mGeneric, without).json();
         assertTrue(at(genericTwin, "notices", List.class, "generic").isEmpty(), "twin: no notice for a requester with Build");
@@ -381,7 +422,7 @@ public class ChannelPayloadTest {
 
     /**
      * T-13-53: with a configured Jenkins URL every platform links to the request on that URL
-     * (Slack mrkdwn, Teams Action.OpenUrl, Google Chat openLink, generic {@code url}); a change
+     * (Slack button, Teams Action.OpenUrl, Google Chat openLink, generic {@code url}); a change
      * request links to {@code batch-control/grants/<id>}.
      */
     @Test
@@ -390,7 +431,7 @@ public class ChannelPayloadTest {
                 new GoogleChatChannel("ops-chat", "chat-hook"), new GenericWebhookChannel("ops-generic", "generic-hook"));
         String id = submitRunOk(j, "u1", job, "month-end close", "a1");
         String link = CONFIGURED_URL + "batch-control/requests/" + id;
-        assertTrue(slackLinks(receiver.await(mSlack, id).json()).stream().anyMatch(l -> l.contains("<" + link)), "Slack link to " + link);
+        assertTrue(slackButtonUrls(receiver.await(mSlack, id).json()).stream().anyMatch(u -> u.startsWith(link)), "Slack link to " + link);
         assertTrue(teamsOpenUrls(receiver.await(mTeams, id).json()).stream().anyMatch(a -> String.valueOf(a.get("url")).startsWith(link)),
                 "Teams link to " + link);
         assertTrue(chatOpenLinks(receiver.await(mChat, id).json()).stream().anyMatch(u -> u.startsWith(link)), "Google Chat link to " + link);
@@ -406,8 +447,11 @@ public class ChannelPayloadTest {
 
     /**
      * T-13-54: without a configured Jenkins URL no platform carries a link: no string of any
-     * payload holds "://" (Teams' $schema excepted), Slack has no Open request, Teams no
-     * Action.OpenUrl, Google Chat no openLink, and the generic {@code url} is null.
+     * payload holds "://" (Teams' $schema excepted), Slack has no button and no actions block,
+     * Teams no Action.OpenUrl, Google Chat no openLink, and the generic {@code url} is null. The
+     * Slack card keeps the full request id only in its button's url (design 7, note 419), so
+     * without a URL its message is found by the id's first 8 characters, which its id context
+     * names.
      */
     @Test
     public void t_13_54_noLinkWithoutAConfiguredUrl() throws Exception {
@@ -415,13 +459,17 @@ public class ChannelPayloadTest {
         install(new SlackChannel("ops-slack", "slack-hook"), new TeamsChannel("ops-teams", "teams-hook"),
                 new GoogleChatChannel("ops-chat", "chat-hook"), new GenericWebhookChannel("ops-generic", "generic-hook"));
         String id = submitRunOk(j, "u1", job, "month-end close", "a1");
+        String shortId = id.substring(0, 8);
         for (String m : new String[] {mSlack, mTeams, mChat, mGeneric}) {
-            Map<String, Object> p = receiver.await(m, id).json();
+            Map<String, Object> p = receiver.await(m, m.equals(mSlack) ? shortId : id).json();
             for (String v : textValues(p)) {
                 assertFalse(v.contains("://"), "without a configured Jenkins URL the link is left out; found " + v);
             }
         }
-        assertTrue(slackLinks(receiver.await(mSlack, id).json()).isEmpty(), "Slack: no Open request link");
+        Map<String, Object> slack = receiver.await(mSlack, shortId).json();
+        assertTrue(slackIdContext(slack, "Slack").endsWith(" " + shortId), "Slack: premise: the message is the request's (its id context)");
+        assertTrue(slackButtons(slack).isEmpty(), "Slack: no button");
+        assertFalse(slackCardTypes(slack, "Slack").contains("actions"), "Slack: no actions block: " + slackCardTypes(slack, "Slack"));
         assertTrue(teamsOpenUrls(receiver.await(mTeams, id).json()).isEmpty(), "Teams: no Action.OpenUrl");
         assertTrue(chatOpenLinks(receiver.await(mChat, id).json()).isEmpty(), "Google Chat: no openLink");
         Map<String, Object> generic = receiver.await(mGeneric, id).json();
@@ -773,7 +821,241 @@ public class ChannelPayloadTest {
         chatNoRawLineBreaks(p, what);
     }
 
+    // ================================================================== the Slack card (design 7, owner decision 2026-12-21; note 419)
+
+    /**
+     * T-13-134: each Slack card carries its event's status colour, its symbol before the channel
+     * title in the header ({@code <symbol> <channel title>: batch-x}, plain_text with
+     * {@code emoji} false) and one button with {@code action_id} {@code batch-control-open} that
+     * opens the request page: REQUEST_CREATED {@code #ECB22E} U+23F3 with {@code Review request}
+     * and {@code style} {@code primary}; APPROVED {@code #2EB67D} U+2705, REJECTED
+     * {@code #E01E5A} U+26D4 and CANCELLED (an end event) {@code #868686} U+26AA, each with
+     * {@code View request} and no {@code style} key. The second Slack message of a request is its
+     * decision (one queue per channel, as T-13-51).
+     */
+    @Test
+    public void t_13_134_slackColourSymbolAndButtonPerEvent() throws Exception {
+        install(new SlackChannel("ops-slack", "slack-hook"));
+        String approved = submitRunOk(j, "u1", job, "first batch", "a1", "a2");
+        assertSuccess(decideRun(j, "a2", approved, "approve", "ok"), "fixture: a2 approves");
+        j.waitUntilNoActivity();
+        String rejected = submitRunOk(j, "u1", job, "second batch", "a1", "a2");
+        assertSuccess(decideRun(j, "a1", rejected, "reject", "no"), "fixture: a1 rejects");
+        String cancelled = submitRunOk(j, "u1", job, "third batch", "a1");
+        cancelRunRequest("u1", cancelled);
+
+        assertSlackCard(slackMessage(approved, 0), NotificationEvent.REQUEST_CREATED, SLACK_YELLOW, SLACK_HOURGLASS, SLACK_REVIEW,
+                "primary", approved);
+        assertSlackCard(slackMessage(approved, 1), NotificationEvent.APPROVED, SLACK_GREEN, SLACK_CHECK, SLACK_VIEW, null, approved);
+        assertSlackCard(slackMessage(rejected, 1), NotificationEvent.REJECTED, SLACK_RED, SLACK_NO_ENTRY, SLACK_VIEW, null, rejected);
+        assertSlackCard(slackMessage(cancelled, 1), NotificationEvent.CANCELLED, SLACK_GREY, SLACK_WHITE_CIRCLE, SLACK_VIEW, null,
+                cancelled);
+    }
+
+    /**
+     * T-13-135: the administrator's Slack "Send test message" is a grey card: colour
+     * {@code #868686}; header {@code <U+1F9EA> Test message from Batch Control} with {@code emoji}
+     * false; fallback {@code Test message from Batch Control}; one button {@code Open Batch
+     * Control} without {@code style}, {@code action_id} {@code batch-control-open}, whose url is
+     * {@code <configured URL>batch-control/}; id line {@code Run request TEST}.
+     */
+    @Test
+    public void t_13_135_slackTestMessageCard() throws Exception {
+        String what = "Slack test message";
+        Map<String, Object> p = testMessage(ChannelFixtures.SLACK_TYPE, mSlack, "slack-hook");
+        slackStructure(p, what);
+        assertEquals(SLACK_GREY, slackColor(p, what), what + ": the status colour");
+        Map<String, Object> header = slackHeaderText(p, what);
+        assertEquals(SLACK_TEST_TUBE + " " + SLACK_TEST_TITLE, header.get("text"), what + ": the header");
+        assertEquals(Boolean.FALSE, header.get("emoji"), what + ": the header keeps emoji false");
+        assertSlackFallback(p, null, null, null, what);
+        Map<String, Object> button = slackButton(p, what);
+        assertEquals(SLACK_OPEN_BATCH_CONTROL, slackButtonLabel(button), what + ": the button's label");
+        assertFalse(button.containsKey("style"), what + ": the button has no style: " + button);
+        assertEquals(SLACK_ACTION_ID, button.get("action_id"), what + ": the button's action_id");
+        String url = String.valueOf(button.get("url"));
+        assertEquals(CONFIGURED_URL + "batch-control/", url, what + ": the button opens the Batch Control page");
+        assertEquals("Run request TEST", slackIdContext(p, what), what + ": the id line");
+    }
+
+    /**
+     * T-13-136: the last attachment block is a {@code context} with one plain_text
+     * {@code Run request <first 8 characters of the id>}. Guard: the full id occurs in one string
+     * only, the button's url, so the id line is the short form and not a copy of the id.
+     */
+    @Test
+    public void t_13_136_slackIdLineShowsTheShortId() throws Exception {
+        install(new SlackChannel("ops-slack", "slack-hook"));
+        String id = submitRunOk(j, "u1", job, "month-end close", "a1");
+        Map<String, Object> p = receiver.await(mSlack, id).json();
+        assertEquals("Run request " + id.substring(0, 8), slackIdContext(p, "Slack"), "Slack: the id line");
+        List<ChannelFixtures.Str> full = containing(strings(p), id);
+        assertEquals(1, full.size(), "Slack: guard: the full id occurs once: " + full);
+        ChannelFixtures.Str s = full.get(0);
+        assertTrue("url".equals(s.key) && s.parent() != null && "button".equals(s.parent().get("type")),
+                "Slack: guard: the full id is only in the button's url: " + s);
+    }
+
+    /**
+     * T-13-137: the people line (the first attachment block: a {@code rich_text} with one
+     * {@code rich_text_section}) is {@code text} elements, the labels bold and the values not.
+     * Without an actor (REQUEST_CREATED): {@code Requested by }, {@code Una Requester}, the
+     * separator {@code "\n"} (each pair on its own line), {@code Approvers }, and Alma Approver and Abel Approver
+     * joined with {@code ", "}. Twin, with an actor (APPROVED by a2): {@code Approved by },
+     * {@code Abel Approver}, the separator, then the same five elements (SPEC 13 names the
+     * designated approvers in every message).
+     */
+    @Test
+    public void t_13_137_slackPeopleLineWithAndWithoutAnActor() throws Exception {
+        install(new SlackChannel("ops-slack", "slack-hook"));
+        String id = submitRunOk(j, "u1", job, "month-end close", "a1", "a2");
+        assertSuccess(decideRun(j, "a2", id, "approve", "ok"), "fixture: a2 approves");
+        j.waitUntilNoActivity();
+
+        String what = "Slack REQUEST_CREATED";
+        List<String> created = slackPeopleLineShape(slackPeopleLine(slackMessage(id, 0), what), what);
+        assertEquals(5, created.size(), what + ": no actor, so two pairs: " + created);
+        assertEquals(List.of("Requested by ", "Una Requester", SLACK_SEPARATOR, "Approvers "), created.subList(0, 4),
+                what + ": the people line without an actor");
+        String approvers = created.get(4);
+        assertTrue(Set.of("Alma Approver, Abel Approver", "Abel Approver, Alma Approver").contains(approvers),
+                what + ": the designated approvers joined with \", \": " + approvers);
+
+        what = "Slack APPROVED";
+        assertEquals(List.of("Approved by ", "Abel Approver", SLACK_SEPARATOR, "Requested by ", "Una Requester", SLACK_SEPARATOR,
+                "Approvers ", approvers), slackPeopleLineShape(slackPeopleLine(slackMessage(id, 1), what), what),
+                what + ": the people line with an actor names the approvers too");
+    }
+
+    /**
+     * T-13-138: with {@code includeReason} the attachment's blocks are {@code rich_text} (people),
+     * {@code rich_text} (the reason), {@code actions}, {@code context}, the second holding one
+     * {@code rich_text_quote} of {@code Reason: } (bold) and the reason (not bold). Twin: a channel
+     * without includeReason on the same request sends {@code rich_text}, {@code actions},
+     * {@code context}, no {@code rich_text_quote}, and the reason nowhere.
+     */
+    @Test
+    public void t_13_138_slackReasonQuoteOnlyWithIncludeReason() throws Exception {
+        String mPlain = marker("plain");
+        secretText("plain-hook", receiver.url(mPlain));
+        SlackChannel reasoned = new SlackChannel("ops-slack", "slack-hook");
+        reasoned.setIncludeReason(true);
+        install(reasoned, new SlackChannel("ops-plain", "plain-hook"));
+        String reason = "RSNQUOTE month-end close";
+        String id = submitRunOk(j, "u1", job, reason, "a1");
+
+        String what = "Slack with includeReason";
+        Map<String, Object> with = receiver.await(mSlack, id).json();
+        assertEquals(List.of("rich_text", "rich_text", "actions", "context"), slackCardTypes(with, what), what + ": the blocks");
+        List<Map<String, Object>> quote = slackReasonQuote(with, what);
+        assertNotNull(quote, what + ": the reason is quoted");
+        assertEquals(List.of("Reason: ", reason), texts(quote), what + ": the quote is the label and the reason");
+        assertTrue(isBold(quote.get(0)) && !isBold(quote.get(1)), what + ": the label is bold, the reason not: " + quote);
+
+        what = "Slack without includeReason";
+        Map<String, Object> without = receiver.await(mPlain, id).json();
+        assertEquals(List.of("rich_text", "actions", "context"), slackCardTypes(without, what), what + ": twin: no reason block");
+        assertNull(slackReasonQuote(without, what), what + ": twin: no rich_text_quote");
+        assertTrue(containing(strings(without), "RSNQUOTE").isEmpty(), what + ": twin: the reason is nowhere");
+    }
+
+    /**
+     * T-13-139: the header is the first top-level block and the attachment holds none; with
+     * {@code mentionGroupId} S0614TZR7 the top-level blocks are exactly the header and a
+     * {@code section} whose mrkdwn {@code text} is {@code <!subteam^S0614TZR7>}, the payload's
+     * only mrkdwn. Twin: a channel without a group, on the same request, has only the header at
+     * the top, no mrkdwn and no {@code <!}. Guard: the two attachments are equal, so the mention
+     * changes nothing else.
+     */
+    @Test
+    public void t_13_139_slackHeaderOnTopAndMentionOnlyWhenConfigured() throws Exception {
+        String mPlain = marker("plain");
+        secretText("plain-hook", receiver.url(mPlain));
+        SlackChannel mentioned = new SlackChannel("ops-slack", "slack-hook");
+        mentioned.setMentionGroupId("S0614TZR7");
+        install(mentioned, new SlackChannel("ops-plain", "plain-hook"));
+        String id = submitRunOk(j, "u1", job, "month-end close", "a1");
+        Map<String, Object> with = receiver.await(mSlack, id).json();
+        Map<String, Object> without = receiver.await(mPlain, id).json();
+
+        for (Map.Entry<String, Map<String, Object>> e : Map.of("Slack with a group", with, "Slack without a group", without).entrySet()) {
+            slackStructure(e.getValue(), e.getKey());
+            assertTrue(slackHeader(e.getValue(), e.getKey()).endsWith(": batch-x"), e.getKey() + ": the top-level header names the job");
+            assertEquals(1, ChannelFixtures.objects(e.getValue()).stream().filter(o -> "header".equals(o.get("type"))).count(),
+                    e.getKey() + ": one header in the whole payload (moved out of the attachment, not copied)");
+        }
+        slackMention(with, "S0614TZR7", "Slack with a group");
+        slackMention(without, null, "Slack without a group");
+        slackNoBroadcast(without, null, "Slack without a group");
+        assertEquals(slackAttachment(without, "Slack without a group"), slackAttachment(with, "Slack with a group"),
+                "guard: the mention leaves the attachment as it is");
+    }
+
+    /**
+     * T-13-140 (owner decision 2026-12-21; security-41): the top-level {@code text} is plugin words
+     * only, {@code <channel title>: Run request <first 8 characters of the id>}: REQUEST_CREATED
+     * {@code New request awaiting a decision: Run request <8>}, APPROVED with its channel title.
+     * Guard: the job, the requester, the approvers, the decider and the reason are in neither
+     * fallback, raw or escaped, while each card names the requester and REQUEST_CREATED quotes the
+     * reason (includeReason), so the user text was there to leak. The wording is stated in
+     * {@code ChannelPayloads.expectedSlackFallback} only.
+     */
+    @Test
+    public void t_13_140_slackFallbackHoldsPluginWordsOnly() throws Exception {
+        SlackChannel slack = new SlackChannel("ops-slack", "slack-hook");
+        slack.setIncludeReason(true);
+        install(slack);
+        String reason = "RSNFALLBACK month-end close";
+        String id = submitRunOk(j, "u1", job, reason, "a1", "a2");
+        assertSuccess(decideRun(j, "a2", id, "approve", "ok"), "fixture: a2 approves");
+        j.waitUntilNoActivity();
+        Map<String, Object> created = slackMessage(id, 0);
+        Map<String, Object> approved = slackMessage(id, 1);
+
+        assertSlackFallback(created, ChannelUxTest.CHANNEL_REQUEST_CREATED, "Run request", id, "Slack REQUEST_CREATED");
+        assertSlackFallback(approved, NotificationEvent.APPROVED.getChannelTitle(), "Run request", id, "Slack APPROVED");
+        List<String> userText = new java.util.ArrayList<>(NAMES);
+        userText.add("RSNFALLBACK");
+        for (Map.Entry<String, Map<String, Object>> e : Map.of("Slack REQUEST_CREATED", created, "Slack APPROVED", approved).entrySet()) {
+            slackFallbackHoldsNoUserText(e.getValue(), userText, e.getKey());
+            slackFallbackEscaped(e.getValue(), e.getKey());
+            slackOnlyInTextSlots(e.getValue(), "Una Requester", e.getKey() + " (premise: the card names the requester)");
+        }
+        slackOnlyInTextSlots(created, "RSNFALLBACK", "Slack REQUEST_CREATED (premise: the card quotes the reason)");
+    }
+
     // ---------------------------------------------------------------- helpers
+
+    /** The {@code k}-th Slack message for request {@code id} (0: REQUEST_CREATED; one queue per channel keeps the order). */
+    private Map<String, Object> slackMessage(String id, int k) throws Exception {
+        return receiver.awaitWhere(mSlack, h -> h.body().contains(id), k + 1).get(k).json();
+    }
+
+    /**
+     * The Slack card of {@code event} on batch-x: the colour; the header {@code <symbol> <channel
+     * title>: batch-x}, plain_text with {@code emoji} false; one button with {@code label}, the
+     * action id, the {@code style} (null: no style key) and the request page of {@code id} as url.
+     */
+    private static void assertSlackCard(Map<String, Object> p, NotificationEvent event, String colour, String symbol, String label,
+            String style, String id) {
+        String what = "Slack " + event;
+        slackStructure(p, what);
+        assertEquals(colour, slackColor(p, what), what + ": the status colour (design 7)");
+        Map<String, Object> header = slackHeaderText(p, what);
+        assertEquals(symbol + " " + event.getChannelTitle() + ": batch-x", header.get("text"), what + ": the header is the symbol,"
+                + " the channel title and the job");
+        assertEquals(Boolean.FALSE, header.get("emoji"), what + ": the header keeps emoji false (design 7)");
+        Map<String, Object> button = slackButton(p, what);
+        assertEquals(label, slackButtonLabel(button), what + ": the button's label");
+        assertEquals(SLACK_ACTION_ID, button.get("action_id"), what + ": the button's action_id");
+        if (style == null) {
+            assertFalse(button.containsKey("style"), what + ": the button has no style: " + button);
+        } else {
+            assertEquals(style, button.get("style"), what + ": the button's style");
+        }
+        assertTrue(String.valueOf(button.get("url")).startsWith(CONFIGURED_URL + "batch-control/requests/" + id),
+                what + ": the button opens the request page: " + button.get("url"));
+    }
 
     /** User-controlled text of the PC-2 row: a mention that would ping everyone, then a URL (its last segment follows). */
     private static final String PC_HOSTILE = " <users/all> https://evil.example/";
