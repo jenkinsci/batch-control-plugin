@@ -62,7 +62,7 @@ CI 서버가 아니라 **배치 실행 관리 도구**로 운영되는 Jenkins �
 
 **관리자:** 실행 통제와 변경 통제 중 하나 또는 둘 다를 켜고 결재자 목록을 적습니다.
 
-![Manage Jenkins → System의 Batch Control 섹션. 테두리 하나는 둘 다 체크된 Enable run control과 Enable change control 체크박스를, 다른 하나는 approver-1, approver-2, admin이 적힌 Approvers 목록을 둘러싸고 있습니다. 그 아래로 Send e-mail notifications까지 나머지 설정이 이어집니다.](docs/images/global-config.png)
+![Manage Jenkins → System의 Batch Control 섹션으로, 설정이 Switches, Approval, Permission windows, Incidents and retention, Notifications and strategy의 다섯 묶음으로 나뉘어 있습니다. Switches 아래에서 테두리 하나는 둘 다 체크된 Enable run control과 Enable change control 체크박스를, Approval 아래에서 다른 하나는 approver-1, approver-2, admin이 적힌 Approvers 목록을 둘러싸고 있습니다. 그 아래로 Send e-mail notifications와 Add channel 버튼이 있는 Chat and webhook notifications까지 나머지 설정이 이어집니다.](docs/images/global-config.png)
 
 ### 2. 보호된 잡 실행(실행 통제)
 
@@ -73,12 +73,12 @@ CI 서버가 아니라 **배치 실행 관리 도구**로 운영되는 Jenkins �
 
 **결재자:** 사유와 파라미터를 읽고 **Approve**(승인) 또는 **Reject**(반려)를 고릅니다.
 
-![결재자가 보는 batch/daily-settlement의 대기 중인 실행 요청. 상태 PENDING, 요청자, 결재자, 사유, 파라미터 값 세 개, 잡의 최근 실행 두 건이 표시됩니다. Decision 아래에서 테두리 하나는 Approve 버튼을, 다른 하나는 Reject 버튼을 둘러싸고 있습니다.](docs/images/approval.png)
+![결재자가 보는 대기 중인 실행 요청(화면 제목은 Run request: batch/daily-settlement). 상태 Pending, 요청자, 결재자, 요청 ID, 사유, 파라미터 값 세 개가 표시됩니다. Decision 아래에는 코멘트 입력란 하나가 있고, 나란히 놓인 Approve와 Reject 버튼을 테두리 하나가 함께 둘러싸고 있습니다. 그 아래에 잡의 최근 실행 두 건이 이어집니다.](docs/images/approval.png)
 
 **`BatchControl/ViewHistory` 권한이 있는 사람:** **History**(이력)에서 그 요청을 찾아 누가
 요청하고 누가 결정했는지, 그리고 실행되었다는 것을 확인합니다.
 
-![실행 요청 8건을 잡, 요청자, 결재자, 결정한 사람, 상태, 생성 시각, 결정 시각과 함께 나열하는 Batch Control History 화면의 Requests 보기. 테두리는 첫 번째 행(batch/daily-settlement, 요청자 requester, 결정한 사람 approver-1, EXECUTED)을 둘러싸고 있습니다. 나머지 7건 중 4건은 EXECUTED, 1건은 PENDING, 1건은 CANCELLED, 1건은 REJECTED입니다.](docs/images/history.png)
+![실행 요청 8건을 잡, 요청자, 결재자, 결정한 사람, 상태, 생성 시각, 결정 시각과 함께 나열하는 Batch Control History 화면의 Requests 보기. 테두리는 첫 번째 행(batch/daily-settlement, 요청자 requester, 결정한 사람 approver-1, Executed)을 둘러싸고 있습니다. 나머지 7건 중 4건은 Executed, 1건은 Pending, 1건은 Cancelled, 1건은 Rejected입니다.](docs/images/history.png)
 
 ### 3. 안전한 잡 변경(변경 통제)
 
@@ -89,7 +89,7 @@ CI 서버가 아니라 **배치 실행 관리 도구**로 운영되는 Jenkins �
 **결재자:** 요청 내용을 읽고 **Approve** 또는 **Reject**를 고릅니다. 승인된 창은 시간이 다 되면
 스스로 닫힙니다.
 
-![결재자가 보는 대기 중인 권한 창 요청(화면 제목은 Grant Request). Freestyle project batch/nightly-load, 동작 CONFIGURE, 60 minutes, 상태 PENDING, 요청자, 결재자, 사유가 표시되고, 이 창으로는 이름을 바꿀 수 없다는 안내와 빌드가 실행되는 계정에 대한 경고가 있습니다. Decision 아래에서 테두리 하나는 Approve 버튼을, 다른 하나는 Reject 버튼을 둘러싸고 있습니다.](docs/images/permission-window-approval.png)
+![결재자가 보는 대기 중인 권한 창 요청(화면 제목은 Grant request: batch/nightly-load). Freestyle project batch/nightly-load, 동작 CONFIGURE, 60 minutes, 상태 Pending, 요청자, 결재자, 사유가 표시되고, 이 창으로는 이름을 바꿀 수 없다는 안내와 빌드가 실행되는 계정에 대한 경고가 있습니다. Decision 아래에서 테두리 하나는 Approve 버튼을, 다른 하나는 Reject 버튼을 둘러싸고 있습니다.](docs/images/permission-window-approval.png)
 
 ## 요구 사항
 

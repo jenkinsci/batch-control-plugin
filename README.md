@@ -74,7 +74,7 @@ The frames drawn on each screenshot mark where to look.
 **Administrator:** turns on run control, change control or both, and lists the
 approvers.
 
-![Batch Control section of Manage Jenkins → System. One frame surrounds the Enable run control and Enable change control checkboxes, both checked; another surrounds the Approvers list, which holds approver-1, approver-2 and admin. The other settings follow, down to Send e-mail notifications.](docs/images/global-config.png)
+![Batch Control section of Manage Jenkins → System, its settings in five groups: Switches, Approval, Permission windows, Incidents and retention, and Notifications and strategy. Under Switches, one frame surrounds the Enable run control and Enable change control checkboxes, both checked; under Approval, another surrounds the Approvers list, which holds approver-1, approver-2 and admin. The other settings follow, down to Send e-mail notifications and Chat and webhook notifications with its Add channel button.](docs/images/global-config.png)
 
 ### 2. Run a protected job (run control)
 
@@ -86,12 +86,12 @@ reason and picks the approvers.
 **Approver:** reads the reason and the parameters, then chooses **Approve** or
 **Reject**.
 
-![Pending run request for batch/daily-settlement as its approver sees it: status PENDING, the requester, the approver, the reason, the three parameter values and the job's two recent runs. Under Decision, one frame surrounds the Approve button and another the Reject button.](docs/images/approval.png)
+![Pending run request titled Run request: batch/daily-settlement, as its approver sees it: status Pending, the requester, the approver, the request ID, the reason and the three parameter values. Under Decision, one comment box and, framed together, the Approve and Reject buttons side by side. The job's two recent runs follow below.](docs/images/approval.png)
 
 **Anyone with the `BatchControl/ViewHistory` permission:** finds that request in
 **History** and sees who asked, who decided and that it ran.
 
-![Batch Control History page in its Requests view, listing eight run requests with their job, requester, approvers, who decided, status, and created and decided times. A frame surrounds the first row: batch/daily-settlement, requested by requester, decided by approver-1, EXECUTED. Of the other seven, four are EXECUTED, one is PENDING, one CANCELLED and one REJECTED.](docs/images/history.png)
+![Batch Control History page in its Requests view, listing eight run requests with their job, requester, approvers, who decided, status, and created and decided times. A frame surrounds the first row: batch/daily-settlement, requested by requester, decided by approver-1, Executed. Of the other seven, four are Executed, one is Pending, one Cancelled and one Rejected.](docs/images/history.png)
 
 ### 3. Change a job safely (change control)
 
@@ -103,7 +103,7 @@ minutes, and gives a reason.
 **Approver:** reads the request, then chooses **Approve** or **Reject**. An
 approved window closes by itself when the time is up.
 
-![Pending permission window request, titled Grant Request, as its approver sees it: Freestyle project batch/nightly-load, action CONFIGURE, 60 minutes, status PENDING, the requester, the approvers and the reason, with a note that the window does not allow renaming and a warning about the account builds run as. Under Decision, one frame surrounds the Approve button and another the Reject button.](docs/images/permission-window-approval.png)
+![Pending permission window request titled Grant request: batch/nightly-load, as its approver sees it: Freestyle project batch/nightly-load, action CONFIGURE, 60 minutes, status Pending, the requester, the approvers and the reason, with a note that the window does not allow renaming and a warning about the account builds run as. Under Decision, one frame surrounds the Approve button and another the Reject button.](docs/images/permission-window-approval.png)
 
 ## Requirements
 
