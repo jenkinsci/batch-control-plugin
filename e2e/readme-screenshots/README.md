@@ -8,8 +8,8 @@ account that does the step:
 |---|---|---|---|---|
 | 1. Set it up | `global-config.png` | `admin` | Manage Jenkins → System, the Batch Control section down to its last setting | the two switches; the Approvers list |
 | 2. Run a protected job | `request-run.png` | `requester` | Request Run of `batch/daily-settlement` | Reason and Approvers (one frame) |
-| | `approval.png` | `approver-1` | that run request, pending | Approve; Reject |
-| | `history.png` | `approver-1` | History, Requests view | the row of that request, now EXECUTED |
+| | `approval.png` | `approver-1` | that run request, pending | Approve and Reject (one frame) |
+| | `history.png` | `approver-1` | History, Requests view | the row of that request, now Executed |
 | 3. Change a job safely | `permission-window.png` | `requester` | Request Change Permission for `batch/nightly-load` | Actions with Duration; Reason |
 | | `permission-window-approval.png` | `approver-1` | that permission window request, pending | Approve; Reject |
 
@@ -20,8 +20,8 @@ History shows who asked, who decided and that it ran.
 Every image is 1280 px wide. The highlight is a rounded frame in one accent colour (`ACCENT` in `capture.py`) that
 the script draws on the page right before the capture: at most two frames per image, and the script stops if a
 frame's line would cross text or a control. No image is edited by hand. `global-config.png` ends below the last
-setting of the section; the "Batch Control strategy" entry under it (the red "Revert to the plain strategy" button)
-is not in the picture.
+setting of the section, "Chat and webhook notifications"; the Advanced button under it, which holds the "Batch Control
+strategy" entry (the red "Revert to the plain strategy" button), is not in the picture.
 
 Run it against a fresh e2e stack after UI changes (Python >= 3.10):
 
