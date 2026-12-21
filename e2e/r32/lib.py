@@ -114,6 +114,27 @@ def pg_log(since_iso):
     return docker("logs", "--since", since_iso, DB, timeout=60)[1]
 
 
+def pg_clock():
+    """PostgreSQL's own clock now, written as its log lines write it (log_line_prefix %m in log_timezone), so a log
+    line can be compared with it without the host's and the container's clocks having to agree."""
+    return q1("SELECT to_char(clock_timestamp() AT TIME ZONE current_setting('log_timezone'),"
+              " 'YYYY-MM-DD HH24:MI:SS.MS') AS t")
+
+
+_AUTH = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}) \S+ \[\d+\] LOG:\s+connection authorized: user=(\S+)")
+
+
+def pg_logins(role, since_clock, until_clock=None):
+    """The server log's 'connection authorized' lines of `role` stamped at or after `since_clock` (and before
+    `until_clock`), both pg_clock() values: one line per connection the role opened (log_connections is on)."""
+    out = []
+    for line in pg_log("2000-01-01T00:00:00Z").splitlines():
+        m = _AUTH.match(line)
+        if m and m.group(2) == role and m.group(1) >= since_clock and (until_clock is None or m.group(1) < until_clock):
+            out.append(line)
+    return out
+
+
 def shipped_ddl(schema):
     """The shipped DDL (V1__tables.sql) as the plugin in the controller carries it (its own class loader), with the
     schema put in for ${schema} as the file's header tells a database administrator to do."""
@@ -265,15 +286,21 @@ def remove_target(name):
 
 
 def status(name):
-    """The exporter's status of target `name` (ExportStatus) as a dict, read through the script console."""
+    """The exporter's status of target `name` (ExportStatus) as a dict, read through the script console. `failingFor`:
+    how long the batch now being retried has been failing (spec-review-d89 SG-D89-10; before it, the getter was named
+    oldestUnsentAge); `stopped`/`stopReason`: a target that makes no attempt until Retry now, a save or a restart
+    (SG-D89-06; None on a build without it)."""
     return facts(f"""def x = jenkins.model.Jenkins.get().pluginManager.uberClassLoader.loadClass('{EX}.RecordExporter').get()
 def s = x.status({json.dumps(name)})
 if (s == null) return groovy.json.JsonOutput.toJson([exists: false])
+def failing = s.metaClass.respondsTo(s, 'getFailingFor') ? s.failingFor : s.oldestUnsentAge
+def stopped = s.metaClass.respondsTo(s, 'isStopped') ? s.stopped : null
+def reason = s.metaClass.respondsTo(s, 'getStopReason') ? s.stopReason?.name() : null
 return groovy.json.JsonOutput.toJson([exists: true, kind: s.kind?.name(), lastDeliveredAt: s.lastDeliveredAt?.toString(),
   failingSince: s.failingSince?.toString(), failures: s.failuresInARow, lastFailure: s.lastFailure,
-  oldestUnsent: s.oldestUnsentAge?.toMillis(), held: s.heldMonths*.toString(), backfill: s.backfillMonth?.toString(),
-  snapshotDone: s.snapshotDone, snapshotTotal: s.snapshotTotal, lost: s.positionLostFrom?.toString(),
-  caughtUp: s.caughtUp])""")
+  failingFor: failing?.toMillis(), stopped: stopped, stopReason: reason, held: s.heldMonths*.toString(),
+  backfill: s.backfillMonth?.toString(), snapshotDone: s.snapshotDone, snapshotTotal: s.snapshotTotal,
+  lost: s.positionLostFrom?.toString(), caughtUp: s.caughtUp])""")
 
 
 def caught_up(name, timeout=120):
@@ -367,7 +394,8 @@ def compare(sec, label, schema, scope, timeout=150, cats=None):
        (the stream lines are read once; lines the shared stack's timers append meanwhile are read again at the end);
     2. then reads the files again: every stream event row of bc_event is a line of the files (no row without a line,
        none at a position the files do not have), and no (stream, month, offset) has two rows;
-    3. bc_run holds one row per distinct runId of the run lines in scope, bc_change one per change id;
+    3. bc_run holds a row for every run line in scope under the line's event id (design 11 as amended: keyed by
+       event, so a run id used twice has two rows), bc_change one per change id;
     4. every entity of the store in `cats` whose state the target must have (scope["entities"]: "all" or "open") has
        its current row, not deleted, with the same status (requests, incidents), revoked state (grants) or
        activated state (activation states).
@@ -418,18 +446,24 @@ def compare(sec, label, schema, scope, timeout=150, cats=None):
     dup = [v for v in pos.values() if len(v) > 1]
     run_keys = {l["key"] for l in want.values() if l["stream"] == "runs"}
     change_keys = {l["key"] for l in want.values() if l["stream"] == "changes"}
-    db_runs = {r["k"] for r in qj(f"SELECT run_id AS k FROM {schema}.bc_run")} if "RUN" in cats else set()
+    run_rows = qj(f"SELECT run_id AS k, event_id AS e FROM {schema}.bc_run") if "RUN" in cats else []
+    db_runs = {r["k"] for r in run_rows}
     db_changes = {r["k"] for r in qj(f"SELECT change_id AS k FROM {schema}.bc_change")} if "CHANGE" in cats else set()
     run_missing = sorted(run_keys - db_runs)[:10]
     change_missing = sorted(change_keys - db_changes)[:10]
-    ok_streams = not missing and not foreign and not dup and not run_missing and not change_missing
+    # design 11 as amended (e2e-24 F-2): bc_run is keyed by (instance_id, event_id), one row per run record, so every
+    # run line in scope has its own row, also when a job created again reused its run id
+    run_events = {r["e"] for r in run_rows}
+    run_event_missing = sorted(i for i, l in want.items() if l["stream"] == "runs" and i not in run_events)[:10]
+    ok_streams = not missing and not foreign and not dup and not run_missing and not change_missing \
+        and not run_event_missing
     check(sec, f"{label}: every record of Jenkins' stream files in scope is in {schema}.bc_event exactly once (by the "
-               "event id of design section 6), no row without a line, no position twice; bc_run and bc_change hold every "
-               "runId and change id", ok_streams, schema=schema, lines_in_scope=len(want), rows=len(stream_rows),
-          waited_s=waited, missing=missing[:8], foreign=foreign[:8], rows_of_deleted_months=len(gone), dup=dup[:5],
-          run_missing=run_missing,
-          change_missing=change_missing, by_stream={s: sum(1 for l in want.values() if l["stream"] == s)
-                                                     for s in ("runs", "changes", "entities")})
+               "event id of design section 6), no row without a line, no position twice; bc_run has a row for every run "
+               "line (by its event id) and bc_change every change id", ok_streams, schema=schema,
+          lines_in_scope=len(want), rows=len(stream_rows), waited_s=waited, missing=missing[:8], foreign=foreign[:8],
+          rows_of_deleted_months=len(gone), dup=dup[:5], run_missing=run_missing,
+          run_event_missing=run_event_missing, change_missing=change_missing,
+          by_stream={s: sum(1 for l in want.values() if l["stream"] == s) for s in ("runs", "changes", "entities")})
     ent_mode = scope.get("entities")
     ent_bad = []
     ent_n = 0

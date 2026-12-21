@@ -13,11 +13,11 @@ records of two earlier months (the plugin clock fixed in that month, as r30/rete
 browser does not add (as a script or JCasC would), the retention period and the daily retention work started at once
 (r30/retention.py). Months: M (now, plugin clock zone), M-1, M-2.
 
-A  arrangement: roles bc_owner (owns every schema), bc_writer (exactly the privileges of design section 11 on tables
-   made from the shipped DDL), bc_least (those plus SELECT on bc_schema_version and the current tables: what Test
-   connection asks for since security-42), bc_lean (those plus SELECT on bc_event and bc_request_transition),
-   bc_noupdate (SELECT and INSERT, no UPDATE), bc_nocreate (USAGE on the empty schema bc_g2), bc_k, bc_clear (asked
-   for its password in clear text by pg_hba); their credentials; jobs r32-pay (approval required; DATE, SECRET password parameter) and r32-cfg;
+A  arrangement: roles bc_owner (owns every schema), bc_writer (exactly the rights of design section 11 as amended
+   after e2e-24 F-4/F-5, on tables made from the shipped DDL), bc_nosel (those without SELECT on bc_event), bc_nover
+   (those without SELECT on bc_schema_version), bc_noupdate (SELECT and INSERT, no UPDATE), bc_nocreate (USAGE on the
+   empty schema bc_g2), bc_k and bc_i (each owns its own schema), bc_clear (asked for its password in clear text by
+   pg_hba); their credentials; jobs r32-pay (approval required; DATE, SECRET password parameter) and r32-cfg;
    in M-2 and M-1 an administrator's save of r32-cfg, a rejected run request and a run record. [no target: no outbox,
    no connection]. Then, as the administrator in the browser: the "Record export" entry (Incidents and retention,
    after Retention period), Add target lists exactly Database (PostgreSQL) and Webhook, the new block, Test connection
@@ -29,24 +29,29 @@ B  requester asks, approver-1 approves in the browser, the build runs: bc_run_re
    bc_request_transition (PENDING by requester, PENDING->APPROVED by approver-1, ...->EXECUTED), bc_run joined by
    run_request_id, "who approved run X" in SQL; a rejection; a window requested, approved and revoked (bc_grant). An
    open request and an active window stay for F. A job deleted and created again: both runs "#1" in bc_event and
-   bc_run.
+   bc_run, each under its own event id (bc_run is keyed by event since e2e-24 F-2).
 C  an administrator's CONFIGURE of r32-cfg with a password parameter: bc_main has has_diff true, diff NULL, no logTail;
    the second target audit-diffs (includeDiffs) has the masked diff and the incidents' log tails; the database dump
    holds no password parameter value, no encrypted secret, no database password.
-D  docker stop of PostgreSQL: "Not delivered" with a fixed failure kind, three failed batches, the behind monitor; a
-   save and a run request as fast as with the database up; a decision runs; docker start, Retry now in the browser:
-   caught up, every record exactly once.
+D  docker stop of PostgreSQL: "Not delivered" with a fixed failure kind, three failed batches, "Failing for <length>",
+   not stopped, the behind monitor; a save and a run request as fast as with the database up; a decision runs; docker
+   start, Retry now in the browser: caught up, every record exactly once.
 F  three blocks added in one save (Everything retained / From M / From now), schemas bc_f_*: exactly the records
    each must have; the open request and window in all three; the radios gone, the sentence names the start point.
-G  Test connection with the owner of the tables (warns: DELETE, TRUNCATE), a role without UPDATE and one without
-   CREATE on an empty schema; the latter saved: "Not delivered" (SQL state 42501), nothing lost; the DBA grants
-   CREATE, Retry now: caught up. bc_writer (design 11's list), bc_least (what Test connection asks for) and bc_lean
-   (what the writer reads): Test connection and delivery of each.
+G  Test connection with the owner of the tables (warns: DELETE and TRUNCATE on every table, UPDATE on bc_event and
+   the history tables), a role without UPDATE (each table named) and one without CREATE on an empty schema; the latter
+   saved: "Not delivered" (SQL state 42501), nothing lost; the DBA grants CREATE, Retry now: caught up. bc_writer
+   (design 11's list): Test connection says it may write, and it delivers exactly once (F-4, F-5). bc_nover: Test
+   connection names SELECT on bc_schema_version. bc_nosel: Test connection names SELECT on bc_event; saved, "Not
+   delivered" (42501); the DBA grants it, Test connection says it may write, Retry now: caught up exactly once.
 H  verify-full to export-db-alias (not in the certificate): SQL state 08006, "Not delivered"; require and verify-ca
    to it work; a server asking for a clear-text password gets none (08004, no authorised connection); disable to a
    non-loopback host is refused on Save with the reason shown, nothing stored.
-I  bc_schema_version 2 in bc_main: the target stops, the status names both versions, nothing written; back to 1,
-   Retry now: caught up.
+I  the target i-newer (its own role bc_i, so the server log tells its connections apart): bc_schema_version 2 in
+   bc_i: the target stops at once, the status names both versions and says it is stopped until Retry now, a save or a
+   restart, the behind monitor lists it before three failures, nothing written; it opens no connection while stopped
+   (server log, pg_stat_activity); Retry now in the browser makes exactly one attempt and it is stopped again; back to
+   1, Retry now: caught up exactly once.
 J  webhook target: refusals (no signing secret, http to a non-loopback host; names with a space, a leading '.', a
    Windows device name or another target's name in other case); the receiver with a wrong secret:
    401, sent again, "Not delivered"; the right secret: 204, the body of design section 6, the signature verified
@@ -67,8 +72,9 @@ K  (restart) Jenkins stopped, export/targets/k-lost.xml deleted, its role unable
 E  (SIGKILL) a burst of run requests while the targets deliver, docker kill -s KILL, docker start: every target
    caught up, every record exactly once, every entity in its current state, every request Jenkins accepted is in the
    database; casc-db's start point is not applied again (cursor createdAt kept, no new CONFIG_CHANGE).
-U  U+0000 in a build parameter: not in the stored run record, the targets deliver it; a line already on disk with it
-   reaches PostgreSQL with U+FFFD (last: before security-42 it stops every database target).
+U  U+0000 in a build parameter: the stored run record keeps it (stored as before D-89, SG-D89-04), every database
+   target delivers it with U+FFFD in its place (design 11 rule 6) under the event id of the line as stored (last:
+   before security-42 it stops every database target).
 Z  cleanup: retention 24, the plugin clock reset, pending r32 requests cancelled, open r32 windows revoked, the JCasC
    file removed, the targets and the r32 credentials removed (a dev stack keeps working).
 """
@@ -86,14 +92,17 @@ from lib import api, check, note, J, Session, psql, qj, q1, gv, facts  # noqa: E
 lib.LOGNAME[0] = "export"
 R, A1, MGR = "requester", "approver-1", "manager"
 PAY, CFGJOB, OLD, AGAIN = "r32-pay", "r32-cfg", "r32-old", "r32-again"
-SCHEMAS = ["bc_main", "bc_diffs", "bc_f_all", "bc_f_month", "bc_f_now", "bc_g1", "bc_g2", "bc_writer", "bc_least",
-           "bc_lean", "bc_h", "bc_m", "bc_k", "bc_casc"]
-ROLES = ["bc_owner", "bc_writer", "bc_least", "bc_lean", "bc_noupdate", "bc_nocreate", "bc_k", "bc_clear"]
+SCHEMAS = ["bc_main", "bc_diffs", "bc_f_all", "bc_f_month", "bc_f_now", "bc_g1", "bc_g2", "bc_writer", "bc_nosel",
+           "bc_h", "bc_i", "bc_m", "bc_k", "bc_casc"]
+ROLES = ["bc_owner", "bc_writer", "bc_nosel", "bc_nover", "bc_noupdate", "bc_nocreate", "bc_k", "bc_i", "bc_clear"]
+OWN_SCHEMA = {"bc_k": "bc_k", "bc_i": "bc_i"}  # schemas owned by their target's own role; every other one by bc_owner
 CRED = {r: "r32-pg-" + r[3:] for r in ROLES}
 HIST = ["bc_event", "bc_run", "bc_change", "bc_request_transition", "bc_incident_transition"]
 CUR = ["bc_run_request", "bc_grant_request", "bc_activation_request", "bc_grant", "bc_activation_state", "bc_incident"]
 H_XML = {"Content-Type": "application/xml"}
 FIXED_KIND = re.compile(r"^(SQL state [0-9A-Z]{5}|cannot connect)$")
+# a length as Jenkins' Util.getTimeSpanString writes it (ui.Dates.span): "33 sec", "0.26 sec", "3 hr 12 min"
+SPAN = r"\d+(\.\d+)? (ms|sec|min|hr|days?|mo|yr)( \d+ (ms|sec|min|hr|days?|mo))?"
 CASC_FILE = "/var/jenkins_export_casc/export.yaml"
 S = {"pw": {}, "secrets": []}
 
@@ -280,7 +289,7 @@ def arrange():
         sql.append(f"DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '{r}') THEN CREATE ROLE {r} LOGIN;"
                    f" END IF; END $$;\nALTER ROLE {r} LOGIN PASSWORD '{pw}';")
     for s in SCHEMAS:
-        owner = "bc_k" if s == "bc_k" else "bc_owner"
+        owner = OWN_SCHEMA.get(s, "bc_owner")
         sql.append(f"DROP SCHEMA IF EXISTS {s} CASCADE;\nCREATE SCHEMA {s} AUTHORIZATION {owner};")
     sql.append("GRANT USAGE ON SCHEMA bc_g2 TO bc_nocreate;")
     rc, out = psql("\n".join(sql))
@@ -521,13 +530,18 @@ def sec_B():
     lib.caught_up("audit-main")
     ev = qj(f"SELECT event_id, (payload->'data'->>'startedAt') AS started FROM bc_main.bc_event WHERE entity = 'runRecord'"
             f" AND entity_key = '{AGAIN}#1' ORDER BY stream_offset")
-    rows = qj(f"SELECT run_id, (extract(epoch FROM started_at) * 1000)::bigint AS started FROM bc_main.bc_run"
+    rows = qj(f"SELECT run_id, event_id, (extract(epoch FROM started_at) * 1000)::bigint AS started FROM bc_main.bc_run"
               f" WHERE run_id = '{AGAIN}#1'")
-    check("B", "[design 11 table 'bc_run: one row per run record', rule 2 'APPEND inserts a bc_run row'] a job deleted "
-               "and created again under the same name: both runs '#1' arrive as events (bc_event), and bc_run has a row "
-               "for each (the second run's start time is in bc_run)",
-          len(ev) >= 2 and set(starts) <= {r["started"] for r in rows},
-          events=ev, bc_run=rows, jenkins_starts=starts)
+    pk = q1("SELECT string_agg(a.attname, ',' ORDER BY array_position(i.indkey::int2[], a.attnum)) FROM pg_index i"
+            " JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey)"
+            " WHERE i.indrelid = 'bc_main.bc_run'::regclass AND i.indisprimary")
+    check("B", "[design 11 as amended (e2e-24 F-2): bc_run keyed by (instance_id, event_id), one row per run record; "
+               "rule 2 'APPEND inserts a bc_run row'] a job deleted and created again under the same name: both runs "
+               "'#1' arrive as events (bc_event), and bc_run has one row per event, each with its own event id and start "
+               "time (both runs' start times are in bc_run)",
+          len(ev) >= 2 and len(rows) == len(ev) and {r["event_id"] for r in rows} == {e["event_id"] for e in ev}
+          and set(starts) <= {r["started"] for r in rows} and pk == "instance_id,event_id",
+          events=ev, bc_run=rows, jenkins_starts=starts, bc_run_primary_key=pk)
     # a rejection
     st, rid2, _ = timed_request("r32 to be rejected")
     d = lib.decide(A1, "requests", rid2, "reject", "r32 not today")
@@ -679,11 +693,15 @@ def sec_D():
     if lib.DOC_IMAGES and mon.count():
         lib.frame_and_write(s.page, "record-export-monitor-behind", [mon.first.get_by_text("Target audit-main")], mon.first,
                             pad=(16, 16))
-    check("D", "[design 7] Manage Jenkins warns: the behind monitor names audit-main, 'not delivered since', the batches "
-               "in a row and the failure kind, with 'Review record export'; no secret",
-          "Target audit-main: not delivered since" in mtext and "batches in a row" in mtext
-          and f"Last failure: {st.get('lastFailure')}" in mtext and "Review record export" in mtext and not secrets_in(mtext),
-          monitor=mtext[:600])
+    line_m = re.search(r"Target audit-main: (not delivered since [^\n]*)", mtext)
+    check("D", "[design 7 as amended (SG-D89-10)] Manage Jenkins warns: the behind monitor's line 'Target audit-main: not "
+               "delivered since <time> (N batches in a row). Last failure: <kind>. Failing for <length>.', not stopped, "
+               "with 'Review record export'; no secret",
+          line_m is not None and re.match(r"^not delivered since .+ \(\d+ batches in a row\)\. Last failure: "
+                                          + re.escape(st.get("lastFailure") or "?") + r"\. Failing for " + SPAN + r"\.$",
+                                          line_m.group(1).strip()) is not None
+          and "stopped" not in line_m.group(1) and "Review record export" in mtext and not secrets_in(mtext),
+          line=line_m.group(1) if line_m else None, monitor=mtext[:600])
     s.go(lib.CONFIG)
     p = s.page
     kind, text = lib.status_box(p, "audit-main")
@@ -692,11 +710,15 @@ def sec_D():
     if lib.DOC_IMAGES:
         lib.frame_and_write(p, "record-export-not-delivered", [p.locator("[data-batch-control-export-status]").first,
                                                                retry], lib.chunk_of(p, "audit-main"), pad=(16, 16))
-    check("D", "[design 8] the block says 'Not delivered since <time> (N batches in a row). Last failure: <kind>. "
-               "Oldest unsent record: <age>.' and offers Retry now", kind == "NOT_DELIVERED"
+    check("D", "[design 7, 8 as amended (SG-D89-10)] the block says 'Not delivered since <time> (N batches in a row). "
+               "Last failure: <kind>. Failing for <length>.' (how long the batch now retried has been failing), no "
+               "word of a stopped target (a database that is down is retried), and offers Retry now",
+          kind == "NOT_DELIVERED"
           and re.match(r"^Not delivered since .+ \(\d+ batches in a row\)\. Last failure: (SQL state [0-9A-Z]{5}|cannot connect)\."
-                       r" Oldest unsent record: .+\.$", text) is not None and retry.count() == 1 and not secrets_in(text),
-          kind=kind, text=text, retry=retry.count())
+                       r" Failing for " + SPAN + r"\.$", text) is not None
+          and "Oldest unsent" not in text and "stopped" not in text and st.get("stopped") is False
+          and retry.count() == 1 and not secrets_in(text),
+          kind=kind, text=text, retry=retry.count(), stopped=st.get("stopped"))
     lib.docker("start", lib.DB)
     lib.wait_db()
     t_up = time.time()
@@ -815,20 +837,23 @@ def sec_F():
 
 
 # ---------------------------------------------------------------- G: privileges
-def writer_grants(schema, role, select_on=()):
-    """Design section 11's list for `role` on `schema`: USAGE, INSERT on bc_event and the history tables, INSERT and
-    UPDATE on the current tables (bc_source among them: "current" in the table of tables), plus SELECT on `select_on`."""
+def writer_grants(schema, role, without=()):
+    """Design section 11's list as amended after e2e-24 F-4/F-5, for `role` on `schema`: USAGE on the schema, SELECT on
+    every bc_* table, INSERT on every bc_* table except bc_schema_version, UPDATE on the current tables (bc_source among
+    them), and nothing else; `without`: (right, table) pairs left out."""
     g = [f"GRANT USAGE ON SCHEMA {schema} TO {role};"]
-    g += [f"GRANT INSERT ON {schema}.{t} TO {role};" for t in HIST]
-    g += [f"GRANT INSERT, UPDATE ON {schema}.{t} TO {role};" for t in CUR + ["bc_source"]]
-    g += [f"GRANT SELECT ON {schema}.{t} TO {role};" for t in select_on]
+    for t in lib.TABLES:
+        rights = ["SELECT"] + (["INSERT"] if t != "bc_schema_version" else []) + (["UPDATE"] if t in UPDATED else [])
+        rights = [r for r in rights if (r, t) not in without]
+        if rights:
+            g.append(f"GRANT {', '.join(rights)} ON {schema}.{t} TO {role};")
     return g
 
 
-# What Test connection asks of a writing role besides design 11's list (security-42 S-42-05): SELECT on the version table
-# and on the tables it updates. LEAN_SELECT adds what this stack found the writer also reads (e2e-24 F-4).
-LEAST_SELECT = ["bc_schema_version"] + CUR + ["bc_source"]
-LEAN_SELECT = LEAST_SELECT + ["bc_event", "bc_request_transition"]
+# the tables whose rows are updated in place: the current tables of design section 11, bc_source among them
+UPDATED = CUR + ["bc_source"]
+MAY_WRITE = ("Connected (TLS mode verify-full). Tables: version 1; this role may insert and update them, and may not "
+             "delete or change past rows.")
 
 
 def test_connection(schema, role, host="export-db", tls="VERIFY_FULL"):
@@ -839,10 +864,20 @@ def test_connection(schema, role, host="export-db", tls="VERIFY_FULL"):
 
 
 def writes_ok(answer):
-    """Test connection's answer for a role that may write and may not change past rows, in either wording (before
-    security-42: '...; this role may insert and update them.'; after: '..., and may not delete or change past rows.')."""
+    """Test connection's answer for a role that may write and may not change past rows."""
     return answer.startswith("Connected (") and "this role may insert and update them" in answer \
         and "lacks" not in answer and "may also" not in answer and "check failed" not in answer
+
+
+def rights_named(answer, lead):
+    """The rights a Test connection answer names after `lead` ("This role lacks " or "This role may also "), as
+    {right: set of tables}: "This role lacks SELECT on bc_event; UPDATE on bc_grant, bc_source, which ..."."""
+    m = re.search(re.escape(lead) + r"(.+?), (?:which the plugin needs|so past rows)", answer)
+    out = {}
+    for part in (m.group(1).split("; ") if m else []):
+        right, _, tables = part.partition(" on ")
+        out[right] = set(tables.split(", "))
+    return out
 
 
 def settle(name, timeout=60):
@@ -871,27 +906,39 @@ def denied_since(since_iso, schema):
     return [o for o in out if schema in o[1] or not o[1]][:6]
 
 
+def role_rights(role):
+    return {r["table_name"]: r["p"] for r in qj(
+        "SELECT table_name, string_agg(privilege_type, ',' ORDER BY privilege_type) AS p FROM "
+        f"information_schema.role_table_grants WHERE grantee = '{role}' GROUP BY 1 ORDER BY 1")}
+
+
 def sec_G():
     ddl, sql_g1 = lib.shipped_ddl("bc_g1")
-    sqls = "".join(lib.shipped_ddl(sch)[1] for sch in ("bc_writer", "bc_least", "bc_lean"))
+    sqls = "".join(lib.shipped_ddl(sch)[1] for sch in ("bc_writer", "bc_nosel"))
     rc, out = psql("SET ROLE bc_owner;\n" + sql_g1 + sqls)
     g = ["SET ROLE bc_owner;", "GRANT USAGE ON SCHEMA bc_g1 TO bc_noupdate;",
          "GRANT SELECT, INSERT ON ALL TABLES IN SCHEMA bc_g1 TO bc_noupdate;"]
-    g += writer_grants("bc_writer", "bc_writer") + writer_grants("bc_least", "bc_least", LEAST_SELECT)
-    g += writer_grants("bc_lean", "bc_lean", LEAN_SELECT)
+    g += writer_grants("bc_writer", "bc_writer")
+    g += writer_grants("bc_nosel", "bc_nosel", without={("SELECT", "bc_event")})
+    g += writer_grants("bc_nosel", "bc_nover", without={("SELECT", "bc_schema_version")})
     rc2, out2 = psql("\n".join(g))
-    check("G", "precondition: the owner created the tables of bc_g1, bc_writer, bc_least and bc_lean from the shipped "
-               "DDL; bc_noupdate has SELECT and INSERT (no UPDATE); bc_writer has exactly the privileges of design "
-               "section 11, bc_least those plus SELECT on bc_schema_version and the current tables, bc_lean those plus "
-               "SELECT on bc_event and bc_request_transition",
-          rc == 0 and rc2 == 0 and all(len(lib.tables_of(x)) == 13 for x in ("bc_g1", "bc_writer", "bc_least", "bc_lean")),
-          ddl_error=out[:300], grant_error=out2[:300])
+    check("G", "precondition: the owner created the tables of bc_g1, bc_writer and bc_nosel from the shipped DDL; "
+               "bc_noupdate has SELECT and INSERT on bc_g1 (no UPDATE); bc_writer has exactly the rights of design "
+               "section 11 as amended (USAGE; SELECT on every table; INSERT on every table but bc_schema_version; "
+               "UPDATE on the current tables); bc_nosel those without SELECT on bc_event, bc_nover those without SELECT "
+               "on bc_schema_version (both on bc_nosel)",
+          rc == 0 and rc2 == 0 and all(len(lib.tables_of(x)) == 13 for x in ("bc_g1", "bc_writer", "bc_nosel")),
+          ddl_error=out[:300], grant_error=out2[:300], bc_writer=role_rights("bc_writer"))
     # the owner of the tables (security-42 S-42-05): it may delete and truncate, so it should not be the writing role
     st_o, a_o = test_connection("bc_g1", "bc_owner")
-    check("G", "[design 12, security-42 S-42-05] Test connection with the role that owns the tables warns that it may "
-               "also DELETE and TRUNCATE (past rows could be changed through it), instead of saying it may write",
-          st_o == 200 and a_o.startswith("Connected (") and "may also" in a_o and "DELETE" in a_o and "TRUNCATE" in a_o
-          and not writes_ok(a_o), answer=a_o)
+    excess = rights_named(a_o, "This role may also ")
+    check("G", "[design 11 'Privileges', 12; security-42 S-42-05] Test connection with the role that owns the tables "
+               "warns that it may also DELETE and TRUNCATE every bc_* table and UPDATE bc_event and the history tables "
+               "(past rows could be changed through it), and asks for them to be revoked, instead of saying it may write",
+          st_o == 200 and a_o.startswith("Connected (TLS mode verify-full). Tables: version 1.")
+          and excess == {"DELETE": set(lib.TABLES), "TRUNCATE": set(lib.TABLES), "UPDATE": set(HIST)}
+          and "ask a database administrator to revoke these rights." in a_o and "lacks" not in a_o and not writes_ok(a_o),
+          answer=a_o, named=excess)
     s = Session("admin", fresh=True)
     s.go(lib.CONFIG)
     p = s.page
@@ -899,10 +946,12 @@ def sec_G():
     lib.fill_db_block(blk, "g-nocreate", "bc_g1", CRED["bc_noupdate"])
     a1 = lib.button_answer(blk, p, "Test connection", r"Connected|Could not connect")
     lib.shoot(s, blk, "R32-G-noupdate")
-    check("G", "[design 8, 11] Test connection with a role that has INSERT but no UPDATE on the current tables warns "
-               "that it lacks UPDATE", "lacks" in a1 and "UPDATE" in a1 and "may insert and update" not in a1, answer=a1,
-          privileges=qj("SELECT has_table_privilege('bc_noupdate', 'bc_g1.bc_run_request', 'UPDATE') AS upd,"
-                        " has_table_privilege('bc_noupdate', 'bc_g1.bc_run_request', 'INSERT') AS ins"))
+    check("G", "[design 8, 11 as amended] Test connection with a role that has SELECT and INSERT but no UPDATE names "
+               "UPDATE on each of the seven current tables, and nothing else: 'Connected (TLS mode verify-full). Tables: "
+               "version 1. This role lacks UPDATE on bc_run_request, ..., bc_source, which the plugin needs to write.'",
+          a1.startswith("Connected (TLS mode verify-full). Tables: version 1. This role lacks UPDATE on ")
+          and a1.endswith(", which the plugin needs to write.") and rights_named(a1, "This role lacks ") == {"UPDATE": set(UPDATED)}
+          and "may also" not in a1, answer=a1, named=rights_named(a1, "This role lacks "))
     blk.locator("input[name='_.schema']").fill("bc_g2")
     lib.pick(blk, "credentialsId", CRED["bc_nocreate"])
     a2 = lib.button_answer(blk, p, "Test connection", r"Connected|Could not connect")
@@ -934,44 +983,67 @@ def sec_G():
     check("G", "[design 7] once the DBA grants CREATE on the schema, Retry now: the tables are created and the target "
                "catches up", rc == 0 and st2.get("caughtUp") and len(lib.tables_of("bc_g2")) == 13, status=st2)
     lib.compare("G", "g-nocreate", "bc_g2", scope_all(mark))
-    # design section 11's list, the list Test connection asks for, and the list this stack found the writer needs
+    # e2e-24 F-4 and F-5: the role with exactly design section 11's list (as amended) is the one Test connection calls
+    # able to write, and it delivers
     st_w, a_w = test_connection("bc_writer", "bc_writer")
-    check("G", "[design 8 'reports ... whether the role may write'] Test connection with a role that has exactly the "
-               "privileges design section 11 names does not say the role may write (it cannot: F-4)",
-          st_w == 200 and a_w.startswith("Connected (") and not writes_ok(a_w)
-          and ("lacks" in a_w or "SQL state 42501" in a_w), answer=a_w)
+    check("G", "[design 8, 11 as amended; e2e-24 F-5] Test connection with bc_writer, exactly the rights design section "
+               "11 names, answers 'Connected (TLS mode verify-full). Tables: version 1; this role may insert and update "
+               "them, and may not delete or change past rows.'", st_w == 200 and a_w == MAY_WRITE, answer=a_w)
     since_w = lib.L30.docker_now_iso()
+    mark_w = outbox_mark()
     lib.put_target({"name": "g-writer", "schema": "bc_writer", "credentialsId": CRED["bc_writer"]})
-    st3 = settle("g-writer")
-    n = q1("SELECT count(*) FROM bc_writer.bc_event")
-    check("G", "[design 11 'Privileges'] the role with exactly the privileges design section 11 names (INSERT on bc_event "
-               "and the history tables, INSERT and UPDATE on the current tables) delivers: the target catches up and "
-               "bc_writer has the events", st3.get("kind") == "DELIVERING" and st3.get("caughtUp") and n,
-          status=st3, events=n, refused=denied_since(since_w, "bc_writer"))
-    lib.remove_target("g-writer")  # it must not hold retention for M
-    st_l, a_l = test_connection("bc_least", "bc_least")
-    check("G", "[design 8, security-42 S-42-05] Test connection with bc_least (design 11's list plus SELECT on "
-               "bc_schema_version and the current tables) says the role may write and may not change past rows",
-          st_l == 200 and writes_ok(a_l), answer=a_l)
-    since_l = lib.L30.docker_now_iso()
-    lib.put_target({"name": "g-least", "schema": "bc_least", "credentialsId": CRED["bc_least"]})
-    st4 = settle("g-least")
-    n4 = q1("SELECT count(*) FROM bc_least.bc_event")
-    check("G", "[design 8] a role that Test connection calls able to write (bc_least) delivers: the target catches up "
-               "and bc_least has the events", st4.get("kind") == "DELIVERING" and st4.get("caughtUp") and n4,
-          status=st4, events=n4, refused=denied_since(since_l, "bc_least"))
-    lib.remove_target("g-least")
-    st_n, a_n = test_connection("bc_lean", "bc_lean")
-    mark_l = outbox_mark()
-    lib.put_target({"name": "g-lean", "schema": "bc_lean", "credentialsId": CRED["bc_lean"]})
-    st5 = lib.caught_up("g-lean", 120)
-    check("G", "[design 11] bc_lean (bc_least plus SELECT on bc_event and bc_request_transition, still no DELETE, no "
-               "TRUNCATE and no UPDATE on bc_event or a history table) delivers, and Test connection says it may write",
-          st_n == 200 and writes_ok(a_n) and st5.get("caughtUp"), answer=a_n, status=st5,
-          rights=qj("SELECT table_name, string_agg(privilege_type, ',' ORDER BY privilege_type) AS p FROM "
-                    "information_schema.role_table_grants WHERE grantee = 'bc_lean' GROUP BY 1 ORDER BY 1"))
-    lib.compare("G", "g-lean", "bc_lean", scope_all(mark_l))
-    lib.remove_target("g-lean")
+    try:
+        st3 = settle("g-writer", 90)
+        n = q1("SELECT count(*) FROM bc_writer.bc_event")
+        check("G", "[design 11 'Privileges' as amended; e2e-24 F-4] the role with exactly design section 11's rights "
+                   "delivers: the target catches up and bc_writer has the events", st3.get("kind") == "DELIVERING"
+              and st3.get("caughtUp") and n, status=st3, events=n, refused=denied_since(since_w, "bc_writer"))
+        if st3.get("caughtUp"):
+            lib.compare("G", "g-writer (bc_writer)", "bc_writer", scope_all(mark_w))
+    finally:
+        lib.remove_target("g-writer")  # it must not hold retention for M
+    # a role without SELECT on the version table: named, not "the check failed: SQL state 42501" (e2e-24 UX-4)
+    st_v, a_v = test_connection("bc_nosel", "bc_nover")
+    check("G", "[design 8, 11 as amended; e2e-24 UX-4] Test connection with a role that lacks only SELECT on "
+               "bc_schema_version names it: 'Connected (TLS mode verify-full). Tables: present, version not readable. "
+               "This role lacks SELECT on bc_schema_version, which the plugin needs to write.'",
+          st_v == 200 and a_v == "Connected (TLS mode verify-full). Tables: present, version not readable. This role "
+                                 "lacks SELECT on bc_schema_version, which the plugin needs to write.", answer=a_v)
+    # a role without SELECT on bc_event: named by Test connection, not delivered, caught up after the DBA's grant
+    st_n, a_n = test_connection("bc_nosel", "bc_nosel")
+    check("G", "[design 8, 11 as amended; e2e-24 F-5] Test connection with a role that lacks only SELECT on bc_event "
+               "names it: 'Connected (TLS mode verify-full). Tables: version 1. This role lacks SELECT on bc_event, "
+               "which the plugin needs to write.'",
+          st_n == 200 and a_n == "Connected (TLS mode verify-full). Tables: version 1. This role lacks SELECT on "
+                                 "bc_event, which the plugin needs to write.", answer=a_n)
+    since_n = lib.L30.docker_now_iso()
+    mark_n = outbox_mark()
+    lib.put_target({"name": "g-nosel", "schema": "bc_nosel", "credentialsId": CRED["bc_nosel"]})
+    try:
+        st4 = {}
+
+        def nosel_failing():
+            nonlocal st4
+            st4 = lib.status("g-nosel")
+            return st4.get("kind") == "NOT_DELIVERED"
+        lib.poll(nosel_failing, timeout=60, interval=1, what="g-nosel not delivered")
+        kind4, text4 = lib.page_status("g-nosel")[0]
+        n4 = q1("SELECT count(*) FROM bc_nosel.bc_event")
+        check("G", "[design 7, 11] saved with that role, the target is 'Not delivered' with SQL state 42501 and writes no "
+                   "event; retention holds what it has not received",
+              st4.get("lastFailure") == "SQL state 42501" and kind4 == "NOT_DELIVERED" and "Last failure: SQL state 42501."
+              in text4 and n4 == 0 and S["mo"]["m"] in (st4.get("held") or []), status=st4, page=text4, events=n4,
+              refused=denied_since(since_n, "bc_nosel"))
+        rc5, out5 = psql("GRANT SELECT ON bc_nosel.bc_event TO bc_nosel;")
+        st_n2, a_n2 = test_connection("bc_nosel", "bc_nosel")
+        lib.retry_now("g-nosel")
+        st5 = lib.caught_up("g-nosel", 120)
+        check("G", "[design 7, 8; e2e-24 F-5] once the DBA grants SELECT on bc_event, Test connection says the role may "
+                   "write, and Retry now: the target catches up",
+              rc5 == 0 and a_n2 == MAY_WRITE and st5.get("caughtUp"), answer=a_n2, status=st5)
+        lib.compare("G", "g-nosel (after the grant)", "bc_nosel", scope_all(mark_n))
+    finally:
+        lib.remove_target("g-nosel")
 
 
 # ---------------------------------------------------------------- H: TLS
@@ -1050,45 +1122,127 @@ def sec_H():
 
 
 # ---------------------------------------------------------------- I: newer tables
+STOPPED = ("The target is stopped: it makes no further attempt until Retry now, a configuration save or a restart of "
+           "Jenkins.")
+NEWER = "tables are version 2; this plugin knows 1"
+
+
 def sec_I():
-    lib.caught_up("audit-main")
-    psql("INSERT INTO bc_main.bc_schema_version VALUES (2);\n"
-         "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'bc_owner' AND application_name = 'Jenkins Batch Control';")
-    # counted after the open connections are gone: a batch committed before (the shared stack's timers append records
-    # at any time) is not what the version check is about; every connection after this one meets version 2
-    time.sleep(1)
-    n0 = counts0 = lib.counts("bc_main")
-    save_job(CFGJOB, "e2e-32 I: a record while the tables are version 2")
-    st = {}
-
-    seen = []
-
-    def stopped():
-        # the batch on the terminated connection fails first (SQL state 08006); the next attempt connects again and
-        # meets the version check
-        nonlocal st
-        st = lib.status("audit-main")
-        if st.get("lastFailure") and st["lastFailure"] not in seen:
-            seen.append(st["lastFailure"])
-        return st.get("lastFailure") == "tables are version 2; this plugin knows 1"
+    """Design section 7 as amended (spec-review-d89 SG-D89-06): a newer bc_schema_version stops the target; it makes no
+    further attempt until Retry now, a configuration save or a restart. The target i-newer writes with its own role
+    bc_i, so the server log's 'connection authorized: user=bc_i' lines are its attempts and nobody else's: the writer
+    opens a connection per attempt after a failure (DatabaseWriter closes it on every failure)."""
+    mark = outbox_mark()
+    lib.put_target({"name": "i-newer", "schema": "bc_i", "credentialsId": CRED["bc_i"]})
     try:
-        lib.poll(stopped, timeout=90, interval=1, what="audit-main names the table versions")
-    except Exception:  # noqa: the check below says what was seen
-        pass
-    kind, text = lib.page_status("audit-main")[0]
-    n1 = lib.counts("bc_main")
-    check("I", "[SPEC 14 D-89 #9, design 7] tables of version 2: the target stops, the status names both versions "
-               "('tables are version 2; this plugin knows 1'), nothing is written (every table but the version row the "
-               "test added keeps its row count)",
-          st.get("lastFailure") == "tables are version 2; this plugin knows 1"
-          and "Last failure: tables are version 2; this plugin knows 1." in text
-          and {k: v for k, v in n1.items() if k != "bc_schema_version"} == {k: v for k, v in counts0.items() if k != "bc_schema_version"},
-          status=st, page=text, failures_seen=seen, counts_before=n0, counts_after=n1)
-    psql("DELETE FROM bc_main.bc_schema_version WHERE version = 2;")
-    lib.retry_now("audit-main")
-    st2 = lib.caught_up("audit-main", 60)
-    check("I", "back to version 1, Retry now: the target delivers again", st2.get("caughtUp"), status=st2)
-    lib.compare("I", "audit-main", "bc_main", scope_all(S["mark_A"]))
+        lib.caught_up("i-newer", 180)
+        psql("INSERT INTO bc_i.bc_schema_version VALUES (2);\n"
+             "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'bc_i';")
+        # counted after the open connection is gone: every connection after it meets version 2
+        time.sleep(1)
+        counts0 = lib.counts("bc_i")
+        save_job(CFGJOB, "e2e-32 I: a record while the tables are version 2")
+        st = {}
+        seen = []
+
+        def stopped():
+            # the batch on the terminated connection fails first (SQL state 08006 or 57P01); the next attempt connects
+            # again and meets the version check
+            nonlocal st
+            st = lib.status("i-newer")
+            if st.get("lastFailure") and st["lastFailure"] not in seen:
+                seen.append(st["lastFailure"])
+            return st.get("lastFailure") == NEWER and st.get("stopped")
+        try:
+            lib.poll(stopped, timeout=90, interval=0.5, what="i-newer stopped on the table version")
+        except Exception:  # noqa: the checks below say what was seen
+            pass
+        clock0 = lib.pg_clock()
+        failures0 = st.get("failures")
+        s = Session("admin", fresh=True)
+        s.go(lib.CONFIG)
+        p = s.page
+        kind, text = lib.status_box(p, "i-newer")
+        stop_line = lib.chunk_of(p, "i-newer").locator("[data-batch-control-export-stopped]")
+        stop_text = stop_line.first.inner_text().strip() if stop_line.count() else ""
+        lib.shoot(s, lib.chunk_of(p, "i-newer"), "R32-I-stopped")
+        n1 = lib.counts("bc_i")
+        check("I", "[SPEC 14 D-89 #9, design 7 as amended (SG-D89-06)] tables of version 2: the target stops; its block "
+                   "says 'Not delivered ... Last failure: tables are version 2; this plugin knows 1.' and, on its own line, "
+                   "'The target is stopped: it makes no further attempt until Retry now, a configuration save or a restart "
+                   "of Jenkins. Update Batch Control to a version that knows these tables.'; nothing is written (every "
+                   "table but the version row the test added keeps its row count)",
+              st.get("stopped") is True and st.get("stopReason") == "NEWER_TABLES" and st.get("lastFailure") == NEWER
+              and kind == "NOT_DELIVERED" and f"Last failure: {NEWER}." in text
+              and stop_text == STOPPED + " Update Batch Control to a version that knows these tables."
+              and {k: v for k, v in n1.items() if k != "bc_schema_version"} == {k: v for k, v in counts0.items() if k != "bc_schema_version"},
+              status=st, page=text, stopped_line=stop_text, failures_seen=seen, counts_before=counts0, counts_after=n1)
+        s.go("/manage/")
+        mon = s.page.locator(".jenkins-alert, .alert").filter(has_text="these record export targets are behind")
+        items = [" ".join(t.split()) for t in mon.first.locator("li").all_inner_texts()] if mon.count() else []
+        mine = [t for t in items if t.startswith("Target i-newer:")]
+        lib.shoot(s, mon.first if mon.count() else "#main-panel", "R32-I-monitor-stopped")
+        check("I", "[design 7 'Warning' as amended (SG-D89-06)] the behind warning lists the stopped target at once, before "
+                   "three batches fail in a row: 'Target i-newer: not delivered since <time> (N batches in a row). Last "
+                   "failure: tables are version 2; this plugin knows 1. Failing for <length>. The target is stopped: ...'",
+              (failures0 or 0) < 3 and len(mine) == 1
+              and re.match(r"^Target i-newer: not delivered since .+ \((1 batch failed|\d+ batches in a row)\)\. Last failure: "
+                           + re.escape(NEWER) + r"\.( Failing for " + SPAN + r"\.)? " + re.escape(STOPPED) + "$", mine[0])
+              is not None, failures=failures0, line=mine[0] if mine else None, items=items)
+        # no attempt while stopped: a writer that only backed off would try again within 2 s (after one failure) or 10 s
+        # (after two), and within 1 min after three; the window covers the next step with room to spare
+        window = 30 if (failures0 or 0) <= 2 else 75
+        time.sleep(window)
+        clock1 = lib.pg_clock()
+        logins = lib.pg_logins("bc_i", clock0, clock1)
+        act = qj("SELECT pid, state FROM pg_stat_activity WHERE usename = 'bc_i'")
+        st1 = lib.status("i-newer")
+        check("I", f"[design 7 as amended (SG-D89-06)] while stopped the target makes no attempt: in {window} s after it "
+                   "stopped the server authorised no connection of bc_i (its log), bc_i has no open connection "
+                   "(pg_stat_activity), and the status still counts the same failures",
+              not logins and not act and st1.get("stopped") is True and st1.get("failures") == failures0,
+              window_s=window, logins=logins[:3], activity=act, failures_before=failures0, failures_after=st1.get("failures"),
+              clock=[clock0, clock1])
+        # Retry now in the browser: exactly one attempt, then stopped again
+        s.go(lib.CONFIG)
+        p = s.page
+        retry = lib.chunk_of(p, "i-newer").get_by_role("button", name="Retry now")
+        clock2 = lib.pg_clock()
+        with p.expect_navigation(timeout=30000):
+            retry.click()
+        p.wait_for_load_state("load")
+        st2 = {}
+
+        def again():
+            nonlocal st2
+            st2 = lib.status("i-newer")
+            return st2.get("stopped") and (st2.get("failures") or 0) > (failures0 or 0)
+        try:
+            lib.poll(again, timeout=30, interval=0.5, what="i-newer stopped again after Retry now")
+        except Exception:  # noqa: the check below says what was seen
+            pass
+        time.sleep(15)
+        clock3 = lib.pg_clock()
+        logins2 = lib.pg_logins("bc_i", clock2, clock3)
+        st3 = lib.status("i-newer")
+        kind3, text3 = lib.page_status("i-newer")[0]
+        check("I", "[design 7 as amended (SG-D89-06)] Retry now in the browser makes exactly one attempt: the server "
+                   "authorised exactly one connection of bc_i from the press until 15 s after the target stopped again, the "
+                   "failures in a row went up by one, and the target is stopped again with the same sentence",
+              len(logins2) == 1 and st3.get("stopped") is True and st3.get("failures") == (failures0 or 0) + 1
+              and st3.get("lastFailure") == NEWER and STOPPED in text3,
+              logins=logins2[:3], failures_before=failures0, status=st3, page=text3, clock=[clock2, clock3])
+        s.done()
+        psql("DELETE FROM bc_i.bc_schema_version WHERE version = 2;")
+        lib.retry_now("i-newer")
+        st4 = lib.caught_up("i-newer", 60)
+        kind4, text4 = lib.page_status("i-newer")[0]
+        check("I", "back to version 1, Retry now: the target delivers again and no longer says it is stopped",
+              st4.get("caughtUp") and not st4.get("stopped") and kind4 == "DELIVERING" and "stopped" not in text4,
+              status=st4, page=text4)
+        lib.compare("I", "i-newer (after)", "bc_i", scope_all(mark))
+    finally:
+        lib.remove_target("i-newer")
 
 
 # ---------------------------------------------------------------- J: webhook
@@ -1419,17 +1573,20 @@ def sec_M():
     s.go("/manage/")
     mon = s.page.locator(".jenkins-alert, .alert").filter(has_text="retention is keeping records")
     mtext = mon.first.inner_text() if mon.count() else ""
+    items = [" ".join(t.split()) for t in mon.first.locator("li").all_inner_texts()] if mon.count() else []
     lib.shoot(s, mon.first if mon.count() else "#main-panel", "R32-M-monitor-held")
     if lib.DOC_IMAGES and mon.count():
-        lib.frame_and_write(s.page, "record-export-monitor-held", [mon.first.get_by_text(f"{mo['m2']}: held for")],
+        lib.frame_and_write(s.page, "record-export-monitor-held",
+                            [mon.first.locator("li").filter(has_text=f"Retention is keeping {mo['m2']}")],
                             mon.first, pad=(16, 16))
     s.done()
-    check("M", "[SPEC 14 D-89 #6, design 10] with retention 1 month: the line under 'Retention period' says 'Retention "
-               "is keeping M-2 for record export target m-held, which has not received it yet.' and Manage Jenkins "
-               "names M-2 and m-held (and only m-held)",
-          ltext == f"Retention is keeping {mo['m2']} for record export target m-held, which has not received it yet."
-          and f"{mo['m2']}: held for target m-held." in mtext and "To accept the gap, remove the target." in mtext
-          and not any(f"target {n}" in mtext for n in others), line=ltext, monitor=mtext[:600])
+    sentence = f"Retention is keeping {mo['m2']} for record export target m-held, which has not received it yet."
+    check("M", "[SPEC 14 D-89 #6, design 10; the warning's sentences as amended (SG-D89-11)] with retention 1 month: the "
+               "line under 'Retention period' and the retention-held warning on Manage Jenkins say the same sentence, "
+               "'Retention is keeping M-2 for record export target m-held, which has not received it yet.', the warning "
+               "has exactly that item and 'To accept the gap, remove the target.', and names no other target",
+          ltext == sentence and items == [sentence] and "To accept the gap, remove the target." in mtext
+          and not any(f"target {n}" in mtext for n in others), line=ltext, items=items, monitor=mtext[:600])
     since = lib.now_ms()
     run_retention()
     files = lib.stream_sizes()
@@ -1670,9 +1827,10 @@ def sec_E():
 
 # ---------------------------------------------------------------- U: U+0000 in a build parameter
 def sec_U():
-    """security-42 S-42-01: PostgreSQL's text and jsonb cannot hold U+0000. One such character in a run record must not
-    stop the database targets: a build's parameter loses it in the stored run record, and a line already on disk with
-    it reaches PostgreSQL with U+FFFD in its place. Last, because before the fix it stops every database target."""
+    """security-42 S-42-01 and spec-review-d89 SG-D89-04: PostgreSQL's text and jsonb cannot hold U+0000. Run records
+    are stored exactly as before D-89, so a build parameter holding U+0000 keeps it in the stored run record; only the
+    database writer writes U+FFFD in its place (design 11 rule 6), and the event id stays that of the line as stored.
+    Last, because before security-42 one such line stops every database target (e2e-24 F-9)."""
     job = "r32-nul"
     lib.delete(job)
     params = ("<hudson.model.StringParameterDefinition><name>P</name><defaultValue>x</defaultValue>"
@@ -1681,8 +1839,9 @@ def sec_U():
     xml = re.sub(r"<builders>.*</builders>", "<builders/>", lib.fs_xml(description="e2e-32 U", params=params))
     created = lib.create(job, xml)
     lib.set_property(job, approval=False, timer=False, upstream=False)
-    dbs = [t["name"] for t in lib.targets() if t["kind"] == "DatabaseExportTarget" and t["enabled"]]
-    pre = all_caught_up(dbs)
+    dbs = {t["name"]: t["schema"] for t in lib.targets() if t["kind"] == "DatabaseExportTarget" and t["enabled"]}
+    pre = all_caught_up(list(dbs))
+    hooks0 = len(lib.deliveries())
     b = api("admin", J(job) + "/buildWithParameters", "POST", data={"P": "r32\x00nul"}).status_code
     res, _ = lib.wait_build(job, 1, timeout=120)
     held = api("admin", J(job) + "/1/api/json?tree=actions[parameters[name,value]]").json()
@@ -1692,22 +1851,33 @@ def sec_U():
                "(as Jenkins keeps it)", created == 200 and all(v[1] for v in pre.values()) and res == "SUCCESS"
           and vals == ["r32\x00nul"], targets=pre, build=b, result=res, values=vals)
     line = raw_run_line(f"{job}#1")
-    check("U", "[security-42 S-42-01] the run record Jenkins stored for it has no U+0000 (the character is removed, as an "
-               "incident stores parameters)", line and "\\u0000" not in line and "r32" in line, line=line[:300])
-    ups = all_caught_up(dbs, timeout=90)
-    row = qj(f"SELECT parameters->>'P' AS p FROM bc_main.bc_run WHERE run_id = '{job}#1'")
-    check("U", "[SPEC 14 D-89 #1, #4; security-42 S-42-01] every database target caught up past that run, and bc_main has "
-               "its row with P without U+0000", all(v[1] for v in ups.values()) and len(row) == 1
-          and "\x00" not in (row[0]["p"] or "") and "r32" in (row[0]["p"] or ""), targets=ups, rows=row)
-    # a line already on disk with U+0000 (written through the store, as a build before the fix did)
-    ap = append_run(job, 2, lib.now_ms(), param_groovy="'r32' + ((char) 0) + 'disk'")
-    line2 = raw_run_line(f"{job}#2")
-    ups2 = all_caught_up(dbs, timeout=90)
-    row2 = qj(f"SELECT parameters->>'P' AS p, event_id FROM bc_main.bc_run WHERE run_id = '{job}#2'")
-    check("U", "[security-42 S-42-01] a run record line already on disk with U+0000 (precondition: the line holds "
-               "\\u0000) does not stop the targets: every database target caught up, and bc_main has the row with U+FFFD "
-               "in its place", "\\u0000" in (line2 or "") and all(v[1] for v in ups2.values()) and len(row2) == 1
-          and row2[0]["p"] == "r32\ufffddisk", appended=ap, line=(line2 or "")[:300], targets=ups2, rows=row2)
+    check("U", "[SPEC 4; spec-review-d89 SG-D89-04: run records are stored exactly as before D-89] the run record "
+               "Jenkins stored for it keeps the U+0000 (the line holds \"P\":\"r32\\u0000nul\")",
+          '"P":"r32\\u0000nul"' in (line or ""), line=(line or "")[:300])
+    ids = [l["id"] for l in lib.stream_lines() if l["stream"] == "runs" and l["key"] == f"{job}#1"]
+    eid = ids[0] if len(ids) == 1 else None
+    ups = all_caught_up(list(dbs), timeout=120)
+    rows = {n: qj(f"SELECT r.event_id, r.parameters->>'P' AS p, e.payload->'data'->'parameters'->>'P' AS ep"
+                  f" FROM {sch}.bc_run r LEFT JOIN {sch}.bc_event e ON e.instance_id = r.instance_id"
+                  f" AND e.event_id = r.event_id WHERE r.run_id = '{job}#1'") for n, sch in dbs.items()}
+    want = [{"event_id": eid, "p": "r32�nul", "ep": "r32�nul"}]
+    bad = {n: r for n, r in rows.items() if r != want}
+    check("U", "[SPEC 14 D-89 #1, #4; design 11 rule 6 (security-42 S-42-01)] the line does not stop any database "
+               "target: every one caught up past it, and each has the run in bc_run and bc_event under the event id of "
+               "the line as stored, with U+FFFD in place of the U+0000 in both",
+          eid is not None and all(v[1] for v in ups.values()) and not bad, event_id=eid, targets=ups,
+          wrong=bad, rows_main=rows.get("audit-main"))
+    # what the webhook target received for the same run (design 11 rule 6 says a receiver that writes these tables does
+    # the same replacement, so the batch itself may carry U+0000): evidence for the report, no verdict
+    try:
+        lib.poll(lambda: [e for x in lib.deliveries()[hooks0:] if x["body"] for e in x["body"].get("events", [])
+                          if e.get("key") == f"{job}#1"], timeout=60, interval=2, what="the webhook got the run")
+        got = [e for x in lib.deliveries()[hooks0:] if x["body"] for e in x["body"].get("events", [])
+               if e.get("key") == f"{job}#1"]
+        note("U", "the webhook target 'hook' received the run (not judged)", event_id=got[0].get("eventId"),
+             p=repr(((got[0].get("data") or {}).get("parameters") or {}).get("P")))
+    except Exception as e:  # noqa: evidence only
+        note("U", "the webhook target 'hook' did not show the run within 60 s (not judged)", error=repr(e)[:200])
     lib.compare("U", "audit-main", "bc_main", scope_all(S["mark_A"]), timeout=90)
 
 
