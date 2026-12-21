@@ -194,7 +194,7 @@ them in this body:
       "key": "etl/nightly#42", "op": "APPEND", "at": "2026-12-19T01:02:03Z",
       "data": { "...": "the run record, parameters masked" } },
     { "eventId": "entities/2026-12/000000009120-7b02d4e1", "category": "REQUEST", "entity": "runRequest",
-      "key": "20261219-010000-ab12cd", "op": "UPSERT",
+      "key": "3f2b8c1e-7d4a-4e2b-9c61-0a5d2e8f4b17", "op": "UPSERT",
       "transition": { "from": "PENDING", "to": "APPROVED" },
       "at": "2026-12-19T01:00:41Z", "data": { "...": "the request after the change" } }
   ]
@@ -299,8 +299,11 @@ lines skipped (SG-D89-09).
   the proxy, so a batch to a local receiver never leaves the controller
   (security-42 S-42-06). D-88 channels keep the proxy for every URL.
 - Headers: `X-Batch-Control-Event: export`, `X-Batch-Control-Delivery: <uuid>`,
-  `X-Batch-Control-Timestamp`, and
+  `X-Batch-Control-Timestamp` (Unix seconds), and
   `X-Batch-Control-Signature: sha256=<HMAC-SHA256(secret, timestamp + "." + body)>`.
+  Every attempt is signed afresh, with a new timestamp and delivery id, so a
+  receiver's replay window holds for retries; unlike D-88, a receiver
+  deduplicates by `instanceId` and `eventId`, never by the delivery id.
 - Any 2xx is the acknowledgement: the receiver promises that every event in the
   batch is stored. A 429 honours `Retry-After`, up to the backoff cap.
 - What the receiver does with the events is up to it. A receiver that wants the
@@ -496,8 +499,10 @@ same tables applies the same rules.
 **What is fixed:**
 
 - **DDL.** PostgreSQL first. The plugin carries the scripts (core-dev's
-  `ops/sql/` resources) and applies them; USER-GUIDE prints them for a database
-  administrator who creates the tables by hand. Another database gets its own
+  `ops/sql/` resources) and applies them; USER-GUIDE says where to find them
+  (in the repository and inside the plugin) and how to apply them for a
+  database administrator who creates the tables by hand, so the guide and the
+  scripts cannot drift. Tested with PostgreSQL 15 (JUnit) and 17 (e2e-24). Another database gets its own
   scripts later, with the same tables and columns.
 - **Version.** `bc_schema_version` holds the table version, starting at 1. Each
   change ships a migration script. Within event `schema` 1 a change only adds
