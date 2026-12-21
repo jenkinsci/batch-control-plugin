@@ -371,7 +371,7 @@ public final class RecordExporter {
         for (ExportTarget t : configured()) {
             if (t.getName().equals(targetName)) {
                 return new ExportStatus(targetName, ExportStatus.Kind.NEW, null, null, 0, null, null, List.of(), null, 0, 0,
-                        null, false, 0);
+                        null, false, 0, null);
             }
         }
         return null;
@@ -569,9 +569,11 @@ public final class RecordExporter {
     }
 
     /**
-     * The targets that are behind: three failures in a row, a batch failing for longer than the
-     * limit, or a target a newer table version stopped (it makes no further attempt, so it would
-     * never reach three in a row).
+     * The targets that are behind (design section 7 "Warning"): three failures in a row; the batch
+     * now being retried failing for longer than the limit, counted from its first failed attempt
+     * and kept in memory, so a restart counts again ({@link ExportStatus#getFailingFor()},
+     * SG-D89-10); or a target a newer table version stopped (it makes no further attempt, so it
+     * would never reach three in a row; {@link ExportStatus#isStopped()}, SG-D89-06).
      */
     public List<ExportStatus> behind() {
         List<Worker> workers;
@@ -585,8 +587,8 @@ public final class RecordExporter {
             if (st.getKind() == ExportStatus.Kind.PAUSED || st.getKind() == ExportStatus.Kind.NEW) {
                 continue;
             }
-            Duration age = st.getOldestUnsentAge();
-            if (st.getFailuresInARow() >= 3 || (age != null && age.compareTo(limit) > 0) || w.isStopped()) {
+            Duration failing = st.getFailingFor();
+            if (st.getFailuresInARow() >= 3 || (failing != null && failing.compareTo(limit) > 0) || st.isStopped()) {
                 out.add(st);
             }
         }
@@ -1193,16 +1195,22 @@ public final class RecordExporter {
         private String writerFor;
 
         /**
-         * A newer table version stopped the target (design section 7, SG-D89-06): no attempt is made
-         * until Retry now ({@link #retryNow}), a configuration save ({@link #update}) or a restart.
+         * Why the target is stopped, or {@code null}: a newer table version (design section 7,
+         * SG-D89-06). No attempt is made until Retry now ({@link #retryNow}), a configuration save
+         * ({@link #update}) or a restart.
          */
-        private volatile boolean stopped;
+        private volatile ExportStatus.StopReason stopReason;
 
         private volatile Instant lastDeliveredAt;
         private volatile Instant failingSince;
         private final java.util.concurrent.atomic.AtomicInteger failuresInARow = new java.util.concurrent.atomic.AtomicInteger();
         private volatile String lastFailure;
-        private volatile long pendingSinceNanos;
+        /**
+         * {@link System#nanoTime()} at the first failed attempt of the batch now pending, or 0 while
+         * it has not failed (design section 7 "Warning", SG-D89-10). Memory only: a restart counts
+         * again. Written by this worker's thread only.
+         */
+        private volatile long batchFailingSinceNanos;
         private volatile long nextAttemptNanos;
         private volatile int snapshotDone;
         private volatile int snapshotTotal;
@@ -1224,8 +1232,8 @@ public final class RecordExporter {
         /** A configuration save: the target's settings, and a stopped target may try again. */
         void update(ExportTarget t) {
             this.target = t;
-            if (stopped) {
-                stopped = false;
+            if (stopReason != null) {
+                stopReason = null;
                 nextAttemptNanos = 0;
             }
             wake();
@@ -1267,13 +1275,9 @@ public final class RecordExporter {
 
         /** Retry now: the pending batch is sent at once, also by a stopped target, which makes exactly one attempt. */
         void retryNow() {
-            stopped = false;
+            stopReason = null;
             nextAttemptNanos = 0;
             wake();
-        }
-
-        boolean isStopped() {
-            return stopped;
         }
 
         private void sleep(long millis) throws InterruptedException {
@@ -1323,7 +1327,7 @@ public final class RecordExporter {
                 try {
                     store().reconcilePending();
                     ExportTarget t = target;
-                    if (!t.isEnabled() || stopped) {
+                    if (!t.isEnabled() || stopReason != null) {
                         closeWriter();
                         sleep(pollMillis());
                         continue;
@@ -1337,7 +1341,7 @@ public final class RecordExporter {
                     synchronized (this) {
                         if (pending == null) {
                             pending = assemble(t);
-                            pendingSinceNanos = System.nanoTime();
+                            batchFailingSinceNanos = 0;
                         }
                         b = pending;
                     }
@@ -1396,8 +1400,11 @@ public final class RecordExporter {
 
         private void failed(BatchWriter.Result r) {
             int n = failuresInARow.incrementAndGet();
+            if (batchFailingSinceNanos == 0) {
+                batchFailingSinceNanos = System.nanoTime();
+            }
             if (r.fatal()) {
-                stopped = true;
+                stopReason = r.stop();
                 LOGGER.log(Level.WARNING, "Record export target {0}: not delivered ({1}); the target is stopped until Retry"
                         + " now, a configuration save or a restart", new Object[] {name, r.failure()});
                 if (failingSince == null) {
@@ -1449,6 +1456,7 @@ public final class RecordExporter {
                 }
                 failuresInARow.set(0);
                 failingSince = null;
+                batchFailingSinceNanos = 0;
                 lastFailure = null;
             }
             clearLostWhenCaughtUp();
@@ -1842,11 +1850,12 @@ public final class RecordExporter {
             } else {
                 kind = ExportStatus.Kind.DELIVERING;
             }
-            Duration age = failures > 0 && pendingSinceNanos != 0
-                    ? Duration.ofNanos(Math.max(0, System.nanoTime() - pendingSinceNanos)) : null;
-            return new ExportStatus(name, kind, lastDeliveredAt, failingSince, failures, lastFailure, age, held,
+            long since = batchFailingSinceNanos;
+            Duration failingFor = failures > 0 && since != 0
+                    ? Duration.ofNanos(Math.max(0, System.nanoTime() - since)) : null;
+            return new ExportStatus(name, kind, lastDeliveredAt, failingSince, failures, lastFailure, failingFor, held,
                     kind == ExportStatus.Kind.SENDING_PAST ? (backfill != null ? backfill : lost) : null,
-                    snapshotDone, snapshotTotal, lost, caughtUp && t.isEnabled(), skippedLines.get());
+                    snapshotDone, snapshotTotal, lost, caughtUp && t.isEnabled(), skippedLines.get(), stopReason);
         }
     }
 

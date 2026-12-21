@@ -30,6 +30,18 @@ public final class ExportStatus {
         PAUSED
     }
 
+    /**
+     * Why a target is stopped ({@link #getStopReason()}): it makes no attempt until Retry now, a
+     * configuration save or a restart of Jenkins (design section 7, SG-D89-06).
+     */
+    public enum StopReason {
+        /**
+         * The database's {@code bc_schema_version} is newer than this plugin knows; the last
+         * failure names both versions ("tables are version 2; this plugin knows 1").
+         */
+        NEWER_TABLES
+    }
+
     private final String name;
     private final Kind kind;
     @CheckForNull
@@ -40,7 +52,7 @@ public final class ExportStatus {
     @CheckForNull
     private final String lastFailure;
     @CheckForNull
-    private final Duration oldestUnsentAge;
+    private final Duration failingFor;
     private final List<YearMonth> heldMonths;
     @CheckForNull
     private final YearMonth backfillMonth;
@@ -50,19 +62,22 @@ public final class ExportStatus {
     private final YearMonth positionLostFrom;
     private final boolean caughtUp;
     private final long skippedLines;
+    @CheckForNull
+    private final StopReason stopReason;
 
     @SuppressWarnings("checkstyle:ParameterNumber")
     ExportStatus(String name, Kind kind, @CheckForNull Instant lastDeliveredAt, @CheckForNull Instant failingSince,
-                 int failuresInARow, @CheckForNull String lastFailure, @CheckForNull Duration oldestUnsentAge,
+                 int failuresInARow, @CheckForNull String lastFailure, @CheckForNull Duration failingFor,
                  List<YearMonth> heldMonths, @CheckForNull YearMonth backfillMonth, int snapshotDone, int snapshotTotal,
-                 @CheckForNull YearMonth positionLostFrom, boolean caughtUp, long skippedLines) {
+                 @CheckForNull YearMonth positionLostFrom, boolean caughtUp, long skippedLines,
+                 @CheckForNull StopReason stopReason) {
         this.name = name;
         this.kind = kind;
         this.lastDeliveredAt = lastDeliveredAt;
         this.failingSince = failingSince;
         this.failuresInARow = failuresInARow;
         this.lastFailure = lastFailure;
-        this.oldestUnsentAge = oldestUnsentAge;
+        this.failingFor = failingFor;
         this.heldMonths = List.copyOf(heldMonths);
         this.backfillMonth = backfillMonth;
         this.snapshotDone = snapshotDone;
@@ -70,6 +85,7 @@ public final class ExportStatus {
         this.positionLostFrom = positionLostFrom;
         this.caughtUp = caughtUp;
         this.skippedLines = skippedLines;
+        this.stopReason = stopReason;
     }
 
     /** The target's name. */
@@ -104,10 +120,30 @@ public final class ExportStatus {
         return lastFailure;
     }
 
-    /** The age of the oldest unsent event while batches fail, or {@code null}. */
+    /**
+     * How long the batch now being retried has been failing, counted from its first failed attempt
+     * (docs/DESIGN-RECORD-EXPORT.md sections 7 "Warning" and 8 "Status" as amended, SG-D89-10);
+     * {@code null} while no batch fails, and while the batch now pending has not failed yet (a
+     * resend replaced the failing one). It is kept in memory only, so a restart of Jenkins counts
+     * again from the first failure after the start. It is not the age of a record: a backfill
+     * sending old records that does not fail has none. {@link ExportBehindMonitor} names the
+     * target once it is longer than the limit (one hour by default).
+     */
+    @CheckForNull
+    public Duration getFailingFor() {
+        return failingFor;
+    }
+
+    /**
+     * The former name of {@link #getFailingFor()}, which it returns. It was never the age of the
+     * oldest unsent event (SG-D89-10).
+     *
+     * @deprecated use {@link #getFailingFor()}
+     */
+    @Deprecated
     @CheckForNull
     public Duration getOldestUnsentAge() {
-        return oldestUnsentAge;
+        return getFailingFor();
     }
 
     /** The months the target keeps from retention, oldest first. */
@@ -151,9 +187,28 @@ public final class ExportStatus {
         return skippedLines;
     }
 
+    /**
+     * Whether the target is stopped by a fatal result, today only a database whose
+     * {@code bc_schema_version} is newer than this plugin knows (design section 7, SG-D89-06): it
+     * makes no attempt until Retry now, a configuration save or a restart of Jenkins. While Retry
+     * now's single attempt runs it is {@code false}; it is {@code true} again if that attempt meets
+     * the same tables. Such a target is {@link Kind#NOT_DELIVERED} and is named by
+     * {@link ExportBehindMonitor} at once.
+     */
+    public boolean isStopped() {
+        return stopReason != null;
+    }
+
+    /** Why the target is stopped ({@link #isStopped()}), or {@code null} when it is not. */
+    @CheckForNull
+    public StopReason getStopReason() {
+        return stopReason;
+    }
+
     /** One line for logs and tests: never a URL or a secret. */
     @Override
     public String toString() {
-        return name + ": " + kind + (lastFailure == null ? "" : " (" + lastFailure + ", " + failuresInARow + " in a row)");
+        return name + ": " + kind + (lastFailure == null ? "" : " (" + lastFailure + ", " + failuresInARow + " in a row)")
+                + (stopReason == null ? "" : ", stopped: " + stopReason);
     }
 }

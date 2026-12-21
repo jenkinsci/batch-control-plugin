@@ -8,19 +8,30 @@ import java.util.Map;
 interface BatchWriter extends AutoCloseable {
 
     /**
-     * What one attempt came to. {@code fatal} stops the target: no further attempt is made until
-     * Retry now, a configuration save or a restart (a newer table version, design section 7).
+     * What one attempt came to. A {@code stop} reason stops the target: no further attempt is made
+     * until Retry now, a configuration save or a restart (a newer table version, design section 7,
+     * SG-D89-06).
      */
-    record Result(@CheckForNull String failure, @CheckForNull Long retryAfterMillis, boolean fatal) {
+    record Result(@CheckForNull String failure, @CheckForNull Long retryAfterMillis,
+                  @CheckForNull ExportStatus.StopReason stop) {
 
-        static final Result OK = new Result(null, null, false);
+        static final Result OK = new Result(null, null, null);
 
         static Result failed(String failure) {
-            return new Result(failure, null, false);
+            return new Result(failure, null, null);
+        }
+
+        /** A failure that stops the target until Retry now, a configuration save or a restart. */
+        static Result stopped(String failure, ExportStatus.StopReason reason) {
+            return new Result(failure, null, reason);
         }
 
         boolean ok() {
             return failure == null;
+        }
+
+        boolean fatal() {
+            return stop != null;
         }
     }
 

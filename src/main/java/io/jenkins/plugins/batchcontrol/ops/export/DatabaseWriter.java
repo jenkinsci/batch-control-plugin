@@ -315,7 +315,7 @@ final class DatabaseWriter implements BatchWriter {
             close();
             // Design section 7 (SG-D89-06): a newer table version stops the target; it stays
             // stopped until Retry now, a configuration save or a restart.
-            return new Result(e.getMessage(), null, true);
+            return Result.stopped(e.getMessage(), ExportStatus.StopReason.NEWER_TABLES);
         } catch (SetupProblem e) {
             close();
             return Result.failed(e.getMessage());

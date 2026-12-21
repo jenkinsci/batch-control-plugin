@@ -64,7 +64,7 @@ final class WebhookWriter implements BatchWriter {
     static Result send(String targetName, @CheckForNull String urlCredentialsId, @CheckForNull String signingCredentialsId,
                        List<Map<String, Object>> events, String eventKind) {
         Sent sent = post(targetName, urlCredentialsId, signingCredentialsId, events, eventKind);
-        return sent.ok() ? Result.OK : new Result(sent.description(), sent.retryAfterMillis(), false);
+        return sent.ok() ? Result.OK : new Result(sent.description(), sent.retryAfterMillis(), null);
     }
 
     static Sent post(String targetName, @CheckForNull String urlCredentialsId, @CheckForNull String signingCredentialsId,
