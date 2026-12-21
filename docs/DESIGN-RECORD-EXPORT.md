@@ -301,7 +301,9 @@ offers the two kinds.
 
 **Every target has:**
 
-- **Name:** unique, ASCII. It names the cursor file.
+- **Name:** unique regardless of letter case, 1 to 64 letters, digits, `.`, `-`
+  or `_`, not starting with `.` and not a Windows device name (`CON`, `NUL`,
+  `COM1`, ...). It names the cursor file (security-42 S-42-03).
 - **Categories:** runs, changes, requests, other entities. All are on by
   default.
 - **Include diffs and console tails:** off by default.
@@ -320,7 +322,10 @@ offers the two kinds.
   `verify` modes check the server certificate against the Java trust store of
   the Jenkins controller, as every other `https` connection of Jenkins does, not
   against a file in the home directory of the Jenkins user (the driver's own
-  default). `require` encrypts without checking the certificate.
+  default). `require` encrypts without checking the certificate, and
+  `verify-ca` checks the issuer but not the host name, so both belong only on
+  a network the administrator trusts; the plugin never sends the password in
+  clear text, whatever the mode (security-42 S-42-02).
 - **Credential:** a Username with password credential.
 - The kind is offered only while the PostgreSQL API plugin, which carries the
   driver, is installed. It is an optional dependency, as in Pipeline Maven
