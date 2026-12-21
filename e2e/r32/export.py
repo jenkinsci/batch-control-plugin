@@ -1052,9 +1052,12 @@ def sec_H():
 # ---------------------------------------------------------------- I: newer tables
 def sec_I():
     lib.caught_up("audit-main")
-    n0 = counts0 = lib.counts("bc_main")
     psql("INSERT INTO bc_main.bc_schema_version VALUES (2);\n"
          "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'bc_owner' AND application_name = 'Jenkins Batch Control';")
+    # counted after the open connections are gone: a batch committed before (the shared stack's timers append records
+    # at any time) is not what the version check is about; every connection after this one meets version 2
+    time.sleep(1)
+    n0 = counts0 = lib.counts("bc_main")
     save_job(CFGJOB, "e2e-32 I: a record while the tables are version 2")
     st = {}
 
