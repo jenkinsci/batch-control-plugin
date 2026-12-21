@@ -321,7 +321,8 @@ lines skipped (SG-D89-09).
 of the Batch Control configuration, apart from the notification channels. The
 configuration keeps its five groups (#18, owner decision 2026-10-15). Targets
 are a list of blocks, one per target, like the D-88 channels. "Add target"
-offers the two kinds.
+offers the kinds: Database (PostgreSQL), Database (MySQL / MariaDB) (section
+11a) and Webhook.
 
 **Every target has:**
 
@@ -348,8 +349,10 @@ offers the two kinds.
   against a file in the home directory of the Jenkins user (the driver's own
   default). `require` encrypts without checking the certificate, and
   `verify-ca` checks the issuer but not the host name, so both belong only on
-  a network the administrator trusts; the plugin never sends the password in
-  clear text, whatever the mode (security-42 S-42-02).
+  a network the administrator trusts. A PostgreSQL target never sends the
+  password in clear text, whatever the mode (security-42 S-42-02); a MySQL /
+  MariaDB target sends it only inside TLS to a server whose identity was
+  checked, or to a loopback address (section 11a).
 - **Credential:** a Username with password credential.
 - The kind is offered only while the PostgreSQL API plugin, which carries the
   driver, is installed. It is an optional dependency, as in Pipeline Maven
@@ -597,6 +600,97 @@ role has any of these (security-42 S-42-05). Creating or migrating tables needs 
 that a database administrator does that with a separate owner role, so the
 writing role keeps only these rights. A reviewer who doubts a current row reads
 the `bc_event` rows behind it.
+
+## 11a. MySQL and MariaDB (D-89b, issue #220)
+
+A third kind, **Database (MySQL / MariaDB)**, writes the same 13 tables, with
+the same names, columns and mapping rules as section 11, to a MySQL or MariaDB
+server. It shares everything before the SQL: capture, events, cursors,
+delivery, retry, start points, resend, retention, monitors and the status line.
+Only the SQL that differs lives behind a **dialect**: one for PostgreSQL (the
+existing writer) and one for MySQL / MariaDB. A later database (SQL Server has
+a driver plugin, `sqlserver-api`) is one more dialect and one more kind.
+
+**Driver.** From the optional MariaDB API plugin (`mariadb-api`), which
+carries MariaDB Connector/J. That driver supports MySQL servers too and has an
+allow-list of authentication methods. The MySQL API plugin (`mysql-api`) is not
+used: its Connector/J has open CVEs and only a deny-list. The plugin compiles
+against the version the plugin BOM manages and checks the driver at run time:
+below 4.0.0, which is the first version that checks certificates only against
+the Java trust store, it makes no connection and says so in the status
+(like pgjdbc below 42.7.11). Without the plugin the kind is not offered. Only
+one class links `org.mariadb`.
+
+**Connection.** The plugin builds `jdbc:mariadb://<host>:<port>/<database>`
+itself; the database is a validated identifier (`[A-Za-z_][A-Za-z0-9_]{0,63}`),
+since MySQL has no schemas: the database holds the tables. Driver properties
+are fixed keys only:
+
+| Property | Value |
+|---|---|
+| `sslMode` | `verify-full`, `verify-ca`, `trust` (our `require`) or `disable` (loopback only) |
+| `fallbackToSystemTrustStore` | `true`: the Java trust store, as for PostgreSQL |
+| `fallbackToSystemKeyStore` | `false`: never present a client certificate |
+| `deferCertificateValidation` | `false`: a certificate the trust store rejects is refused at the handshake |
+| `permitRedirect` | `false` |
+| `restrictedAuth` | see below |
+| `allowPublicKeyRetrieval` | `false` |
+| `allowLocalInfile` | `false`: the server can never read a controller file |
+| `allowMultiQueries`, `useServerPrepStmts`, `transactionReplay` | `false` |
+| `useAffectedRows` | `true` (a duplicate then counts 0 rows) |
+| `connectTimeout` / `socketTimeout` | 10 s / 60 s; statements are limited to 30 s by the session |
+
+No trust store, key store, socket factory, credential plugin, session variable
+or initial SQL is ever set, and the URL carries no parameter (the driver lets a
+URL parameter override a property).
+
+**Passwords.** MySQL's default method, `caching_sha2_password`, sends the
+password in clear text inside TLS when the server asks for its full
+authentication, and a server can always ask. So `restrictedAuth` is
+`mysql_native_password,client_ed25519,parsec` in every mode, plus
+`caching_sha2_password` only in `verify-full` and to a loopback address. With
+`verify-ca` or `require` to another host, a MySQL account using
+`caching_sha2_password` is refused, and Test connection says why. Kerberos,
+GSSAPI, PAM and Windows logins are never offered.
+
+**SQL differences.** The dialect writes:
+
+- `DATETIME(6)` in UTC for `timestamptz`, `JSON` for `jsonb` and for the list
+  columns (MySQL has no arrays), `LONGTEXT` for long text;
+- key columns in a binary NO PAD collation (`utf8mb4_0900_bin` on MySQL,
+  `utf8mb4_nopad_bin` on MariaDB), since the server defaults ignore case and
+  trailing spaces;
+- a key value that may exceed MySQL's key length (an event id or job name of a
+  very long job path) keys on a SHA-256 column of that value, and the value
+  keeps its own column, so no event is refused for its length;
+- "a duplicate changes nothing" as `INSERT ... ON DUPLICATE KEY UPDATE
+  instance_id = instance_id`, never `INSERT IGNORE` (which hides errors);
+- "write the current row only for a newer event" as an insert of a missing row,
+  then an `UPDATE ... WHERE` the stored event is older, in one transaction
+  (`READ COMMITTED`); a deadlock is retried like any failed batch;
+- the session: strict SQL mode, time zone UTC, a 30 s statement limit
+  (`max_execution_time` on MySQL, `max_statement_time` on MariaDB);
+- U+0000 as U+FFFD, as for PostgreSQL, so both kinds give the same rows.
+
+MySQL commits DDL at once, so creating or migrating the tables takes a named
+lock, creates each missing table, and writes the version row last; a crash in
+between is completed by the next connection. The scripts are
+`ops/sql/mysql/V1__tables.sql`, with the flavour's collation filled in.
+
+**Privileges.** The same rights as section 11 (`SELECT` on every table, `INSERT`
+on every table but `bc_schema_version`, `UPDATE` on the current tables, never
+`DELETE` or `UPDATE` on the history tables), granted per table or on the
+database. Test connection checks them with `EXPLAIN` probes, which honour roles
+and write nothing, and warns about the rights the role should not have.
+
+**Servers.** Tested with MySQL 8.4 and MariaDB 11.4 in full (e2e), and MySQL
+9.7, MariaDB 10.11 and 11.8 by a shorter run. The JUnit suite runs the dialect
+against an embedded MariaDB (MariaDB4j) on Linux, macOS and Windows; MySQL
+itself runs only in the Docker e2e.
+
+**What stays the same.** PostgreSQL targets, their tables and rows do not
+change. With no MySQL / MariaDB target, nothing is loaded from the driver and no
+connection is made.
 
 ## 12. Points for the security review
 
