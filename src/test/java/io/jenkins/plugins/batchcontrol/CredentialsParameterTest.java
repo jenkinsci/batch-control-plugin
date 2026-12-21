@@ -221,30 +221,24 @@ public class CredentialsParameterTest {
     }
 
     /**
-     * Waits until the CRED list is filled and offers {@code id} (up to 30 s), picks it, and
-     * re-checks the pick after letting the page settle: the list is filled asynchronously
-     * by the credentials plugin's page script, and a blind wait can return while the fill
-     * is still pending (issue #173, one Windows failure out of 1585 tests). Waiting for no
-     * background JavaScript at all cannot work here — these pages always keep at least one
-     * timer scheduled — so the wait is on the condition the test actually needs. A refill
-     * after the pick would silently restore the parameter's default, so the pick is checked
-     * again after the settle and immediately before the submit. Fails as a fixture error
-     * when the list never offers the id.
+     * Picks {@code id} in CRED's credentials list after the page has settled, and checks the pick
+     * again after the page has settled once more. The credentials plugin's page script fills the
+     * list asynchronously, and a refill after the pick would silently restore the parameter's
+     * default (issues #173 and #195). A time-based wait cannot rule that out, so the helper waits
+     * for a state instead ({@link PageScriptFixtures#settle}): the first settle runs every pending
+     * fill to the end, so the list offers {@code id} when it is read; the second runs to the end
+     * whatever the pick itself started (its change handler). When a settle returns, no background
+     * job is queued or running, and only a script that the test thread itself starts can add one,
+     * so no fill can run between the last settle and the re-check. The pick is checked once more
+     * immediately before the submit ({@link #assertCredentialsStillSelected}). Fails as a fixture
+     * error when the list does not offer the id once it has settled, or when the page does not
+     * settle.
      */
     private static void waitForCredentialsListAndChoose(HtmlForm form, String id) {
         WebClient wc = ((HtmlPage) form.getPage()).getWebClient();
-        long deadline = System.currentTimeMillis() + 30_000;
-        boolean offered = credentialsSelect(form).getOptions().stream()
-                .map(HtmlOption::getValueAttribute).anyMatch(id::equals);
-        while (!offered && System.currentTimeMillis() < deadline) {
-            wc.waitForBackgroundJavaScript(1000);
-            offered = credentialsSelect(form).getOptions().stream()
-                    .map(HtmlOption::getValueAttribute).anyMatch(id::equals);
-        }
-        assertTrue(offered, "fixture: the credentials list must offer " + id + " within 30 s: "
-                + UsabilityFixtures.excerpt(credentialsSelect(form).asXml()));
+        PageScriptFixtures.settle(wc);
         chooseCredentials(form, id);
-        wc.waitForBackgroundJavaScript(1000);
+        PageScriptFixtures.settle(wc);
         assertCredentialsStillSelected(form, id);
     }
 
