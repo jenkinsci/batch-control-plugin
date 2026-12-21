@@ -13,6 +13,21 @@
 
 ---
 
+## 2026-12-21 — D-89 merged (#221); MySQL / MariaDB (#220) ready for review
+- #221 merged on 78 of 78 green after the owner approved D-89a and the ARCHITECTURE text (e039cd6f). Its first run on that head failed two ways, and neither was a D-89 defect:
+  - the e2e casc-db compare read the stream files before the rows, fixed in a47a7143;
+  - `RequestBodyCapTest` T-05-64 failed on Windows, the second sighting of #107 (recorded there).
+- README refresh merged (#222). Contributor PR #201 merged (#195 closed); #197 assigned to its contributor as promised.
+- #220 on `feat/export-mysql`, merged with main:
+  - JUnit T-14-97..129 green; Docker e2e 61 of 61 (e2e-24, MySQL 8.4/9.7, MariaDB 10.11/11.4/11.8);
+  - USER-GUIDE steps run verbatim 39 of 39 (`r32/guide.py`, guide fixes e13cb8c6 and 5bd02ce3);
+  - security-43: no blocker, both LOW fixed (S-43-01 with T-14-129, S-43-02);
+  - F-10: MySQL needs verify-full to a remote host; MariaDB works in every mode.
+- e2e section Y (491cfb5f): a MariaDB outage, a SIGKILL of Jenkins and a Resend with MySQL / MariaDB targets, 17 of 17. The duplicate-key path (1062) is now proved on real servers.
+- Human-only texts in 01e9dde7, as approved by the owner: D-89b, SPEC 14 "PostgreSQL, MySQL or MariaDB", and ARCHITECTURE §3.
+- Not covered: a graceful restart and JCasC with MySQL targets (the same cursor code as K and O); mysql_clear_password, Kerberos and GSSAPI; `record-export-read-only.png` still shows "Database".
+- Next: fork PR, then the upstream PR. Afterwards the open issues one at a time (#170, #167, #165, #164, #168, #169, #180, #107), single agent.
+
 ## 2026-12-21 — D-89 ready for review; MySQL / MariaDB (#220) started
 - test-author ← c6c6e52b: T-14-96 (note 415). One save that changes a database target's schema, TLS mode and credential keeps its cursors and sends nothing again. The run uses the embedded PostgreSQL with TLS. 96 `Export*Test` pass.
 - Fork PR YongGoose/batch-control-plugin#74 on c6c6e52b: 63 of 63 checks green.

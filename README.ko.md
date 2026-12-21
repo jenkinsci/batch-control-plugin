@@ -50,7 +50,7 @@ CI 서버가 아니라 **배치 실행 관리 도구**로 운영되는 Jenkins �
   서명 선택)을 받는 시스템으로 요청 소식을 받습니다. 메시지는 요청 화면으로 연결될 뿐이고 결정은
   Jenkins에서 합니다. Jenkins 관리자가 채널을 추가할 때까지 꺼져 있습니다
   ([설정](docs/USER-GUIDE.md#chat-and-webhook-notifications), 영문).
-- **기록 내보내기.** 모든 기록을 Jenkins가 직접 쓰는 PostgreSQL 데이터베이스의 고정된 `bc_*` 테이블이나
+- **기록 내보내기.** 모든 기록을 Jenkins가 직접 쓰는 PostgreSQL, MySQL 또는 MariaDB 데이터베이스의 고정된 `bc_*` 테이블이나
   서명된 JSON 웹훅으로 빠짐없이 계속 복사해, 감사와 Jenkins보다 긴 보관에 씁니다. Jenkins 관리자가 대상을
   추가할 때까지 꺼져 있습니다([설정](docs/USER-GUIDE.md#record-export), 영문).
 - **기존 보안 설정과 맞물림.** Matrix Authorization Strategy와 Role-based Authorization
@@ -114,10 +114,13 @@ Batch Control은 아래 플러그인 없이도 로드되지만, 설치되어 있
 | `rebuild` | 338.va_0a_b_50e29397 |
 | `file-parameters` | 433.va_0b_80359d54d |
 | `postgresql-api` | 42.7.11-94.v50c5c1c8f3b_d |
+| `mariadb-api` | 로드: 3.5.10-202.v20418813713a_, 사용: 4.0.0 이상 |
 
 더 오래된 버전이 설치되어 있으면 Batch Control이 로드되지 않습니다. **Plugins → Available
 plugins**는 업그레이드를 함께 제안하지만 **Deploy Plugin**은 제안하지 않으므로, 먼저
-업그레이드하십시오.
+업그레이드하십시오. `mariadb-api`는 MySQL / MariaDB 기록 내보내기 대상에만 필요하며, 이 대상은
+4.0.0 이상(예: `4.0.0-212.v0c55d89d2c44`)에서만 연결합니다. 더 오래된 버전이면 Batch Control은
+로드되지만 대상이 "the MariaDB API plugin 4.0.0 or later is required"라고 표시합니다.
 
 ## 설치
 

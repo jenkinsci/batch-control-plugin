@@ -625,8 +625,11 @@ UNITS = [
     # Jenkins in its last two sections (K, E), so it is `last`; its own group, the eleventh, since no group's label
     # fits and each group with room already has its `last` unit. Weight: a fresh local stack through ci/run.sh
     # (2026-12-21, MacBook, Docker Desktop): 170 s with two restarts of Jenkins, counted as 5.0 for the runner (r31-channels
-    # was counted 160 s -> 3.0; the restarts and the image build of compose.export.yml take longer there).
-    Unit("r32-export", 5.0, [("r32-export", py("r32/export.py"))], last=True, group="record export",
+    # was counted 160 s -> 3.0; the restarts and the image build of compose.export.yml take longer there). #220 added
+    # the MySQL / MariaDB sections P..W (MySQL 8.4 and MariaDB 11.4 in the overlay, three smoke servers the driver starts
+    # and whose images W pulls): 386 s locally with every image already pulled (484 s in a first run), counted as 9.0
+    # for the three smoke images W pulls on a runner and its slower disk and CPU.
+    Unit("r32-export", 9.0, [("r32-export", py("r32/export.py"))], last=True, group="record export",
          compose=["compose.export.yml"],
          doc="e2e-32 D-89: an administrator adds a PostgreSQL target in the browser (Test connection: TLS verify-full, "
              "no tables yet; Save creates the 13 tables at version 1; CONFIG_CHANGE names it and its start point, no "
@@ -639,7 +642,13 @@ UNITS = [
              "429 Retry-After, signed body of the design, Send test batch); Resend from a month; the read-only table "
              "and 403/405 for BatchControl/Manage; a retention hold named on both screens and released on removal; a "
              "lost cursor after a restart; a JCasC target at boot not applied twice; SIGKILL during a burst loses and "
-             "duplicates nothing. Restarts and kills Jenkins (last)"),
+             "duplicates nothing. #220: MySQL 8.4 and MariaDB 11.4 targets set up in the browser (Test connection, "
+             "the writer with design 11's rights on the shipped script's tables, the owner creating them), the same rows "
+             "as a PostgreSQL target for an approval, a rejection and a change, every text column in the binary NO PAD "
+             "collation, a MySQL outage caught up exactly once, caching_sha2_password only with verify-full or to "
+             "loopback, mysql_native_password, ed25519 and parsec, PAM and sha256_password refused without the "
+             "password, a host name outside the certificate, the 30 s statement limit, the read-only kind, and one run "
+             "each on MySQL 9.7, MariaDB 10.11 and 11.8. Restarts and kills Jenkins (last)"),
 ]
 BY_NAME = {u.name: u for u in UNITS}
 ORDER = {u.name: i for i, u in enumerate(UNITS)}

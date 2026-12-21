@@ -1395,11 +1395,25 @@ public final class RecordExporter {
                 if (writer != null) {
                     writer.close();
                 }
-                writer = t instanceof DatabaseExportTarget ? new DatabaseWriter((DatabaseExportTarget) t)
-                        : new WebhookWriter((WebhookExportTarget) t);
+                writer = newWriter(t);
                 writerFor = settings;
             }
             return writer;
+        }
+
+        /**
+         * The writer of {@code t}'s kind; a database kind writes through its dialect (design section
+         * 11a). No dialect links a driver class: the MySQL / MariaDB one reaches its driver only
+         * through {@link MariadbConnector}, by name, when it connects.
+         */
+        private BatchWriter newWriter(ExportTarget t) {
+            if (t instanceof DatabaseExportTarget) {
+                return new DatabaseWriter(t.getName(), new PostgresDialect((DatabaseExportTarget) t));
+            }
+            if (t instanceof MysqlExportTarget) {
+                return new DatabaseWriter(t.getName(), new MysqlDialect((MysqlExportTarget) t));
+            }
+            return new WebhookWriter((WebhookExportTarget) t);
         }
 
         private synchronized void closeWriter() {

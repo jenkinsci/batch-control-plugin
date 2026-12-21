@@ -1,14 +1,15 @@
 <?jelly escape-by-default='true'?>
-<!-- D-89 (contract section 8): the record export target list of the Batch Control configuration.
-     Core's f:hetero-list (2.568.3), with one difference: core titles a block and its "Add" menu
-     entry alike, with the descriptor's display name, while a target block is titled "Database target
-     (PostgreSQL)" or "Webhook target" and the menu offers "Database (PostgreSQL)" and "Webhook" (the
-     display names). Without the PostgreSQL API plugin the menu leaves the database kind out (the
-     caller passes only the kinds that can deliver), while a stored database target's block still
-     shows, so that block's title must not be the menu's word. Everything else is core's markup
-     and classes (hetero-list-container, repeated-chunk, prototypes, hetero-list-add), so core's
-     scripts add, remove and drag the blocks and build the form's JSON exactly as for core's list.
-     No inline script. Every value is escaped by default. -->
+<!-- D-89 (contract sections 8 and 12): the record export target list of the Batch Control
+     configuration. Core's f:hetero-list (2.568.3), with one difference: core titles a block and its
+     "Add" menu entry alike, with the descriptor's display name, while a target block is titled
+     "Database target (PostgreSQL)", "Database target (MySQL / MariaDB)" or "Webhook target" and the
+     menu offers "Database (PostgreSQL)", "Database (MySQL / MariaDB)" and "Webhook" (the display
+     names). Without the PostgreSQL API plugin, or without the MariaDB API plugin, the menu leaves
+     that database kind out (the caller passes only the kinds that can deliver), while a stored
+     target of that kind still shows its block, so that block's title must not be the menu's words.
+     Everything else is core's markup and classes (hetero-list-container, repeated-chunk,
+     prototypes, hetero-list-add), so core's scripts add, remove and drag the blocks and build the
+     form's JSON exactly as for core's list. No inline script. Every value is escaped by default. -->
 <j:jelly xmlns:j="jelly:core" xmlns:st="jelly:stapler" xmlns:d="jelly:define" xmlns:l="/lib/layout" xmlns:f="/lib/form" xmlns:bcx="bcExportTargetList">
   <st:documentation>
     The record export targets as core's hetero list, with a block title of each kind's own.
@@ -23,6 +24,9 @@
       <j:choose>
         <j:when test="${descriptor.id == 'io.jenkins.plugins.batchcontrol.ops.export.DatabaseExportTarget'}">
           <j:set var="bcBlockTitle" value="Database target (PostgreSQL)"/>
+        </j:when>
+        <j:when test="${descriptor.id == 'io.jenkins.plugins.batchcontrol.ops.export.MysqlExportTarget'}">
+          <j:set var="bcBlockTitle" value="Database target (MySQL / MariaDB)"/>
         </j:when>
         <j:when test="${descriptor.id == 'io.jenkins.plugins.batchcontrol.ops.export.WebhookExportTarget'}">
           <j:set var="bcBlockTitle" value="Webhook target"/>

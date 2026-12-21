@@ -112,7 +112,8 @@ public class WebhookExportTarget extends ExportTarget {
         settings.put("signingCredentialsId", signingCredentialsId);
     }
 
-    @Extension
+    /** Last in the "Add target" menu (design section 8; see {@link ExportTarget#availableDescriptors()}). */
+    @Extension(ordinal = 100)
     @Symbol("webhook")
     public static class DescriptorImpl extends ExportTargetDescriptor {
 

@@ -27,6 +27,7 @@ import io.jenkins.plugins.batchcontrol.ops.export.DatabaseExportTarget;
 import io.jenkins.plugins.batchcontrol.ops.export.ExportCategory;
 import io.jenkins.plugins.batchcontrol.ops.export.ExportStatus;
 import io.jenkins.plugins.batchcontrol.ops.export.ExportTarget;
+import io.jenkins.plugins.batchcontrol.ops.export.MysqlExportTarget;
 import io.jenkins.plugins.batchcontrol.ops.export.RecordExporter;
 import io.jenkins.plugins.batchcontrol.ops.export.StartPoint;
 import io.jenkins.plugins.batchcontrol.ops.export.TlsMode;
@@ -251,6 +252,12 @@ final class ExportFixtures {
             sb.append("|host=").append(d.getHost()).append("|port=").append(d.getPort()).append("|database=").append(d.getDatabase())
                     .append("|schema=").append(d.getSchema()).append("|tlsMode=").append(d.getTlsMode())
                     .append("|credentialsId=").append(d.getCredentialsId());
+        }
+        if (t instanceof MysqlExportTarget) {
+            // design 11a, contract section 12: no schema; the database holds the tables (note 416)
+            MysqlExportTarget m = (MysqlExportTarget) t;
+            sb.append("|host=").append(m.getHost()).append("|port=").append(m.getPort()).append("|database=").append(m.getDatabase())
+                    .append("|tlsMode=").append(m.getTlsMode()).append("|credentialsId=").append(m.getCredentialsId());
         }
         if (t instanceof WebhookExportTarget) {
             WebhookExportTarget w = (WebhookExportTarget) t;

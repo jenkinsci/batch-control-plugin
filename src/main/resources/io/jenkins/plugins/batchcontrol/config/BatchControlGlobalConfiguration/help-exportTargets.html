@@ -1,9 +1,10 @@
 <div>
   Sends a copy of the Batch Control records to systems outside Jenkins, for audits, reports and
-  long-term storage: a PostgreSQL database that Jenkins writes into, or a webhook receiver that
-  takes signed batches of events. Each target is a block in this list; <b>Add target</b> offers
-  the kinds. <b>Database (PostgreSQL)</b> is offered only while the PostgreSQL API plugin, which
-  carries the database driver, is installed.
+  long-term storage: a PostgreSQL, MySQL or MariaDB database that Jenkins writes into, or a webhook
+  receiver that takes signed batches of events. Each target is a block in this list; <b>Add
+  target</b> offers the kinds. <b>Database (PostgreSQL)</b> is offered only while the PostgreSQL API
+  plugin is installed, and <b>Database (MySQL / MariaDB)</b> only while the MariaDB API plugin is:
+  each carries its database driver.
   <p>
     Nothing is sent until you save. From then on every record Batch Control writes is sent to every
     enabled target, in batches, and sent again until the target confirms it, so a target that is

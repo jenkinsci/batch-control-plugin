@@ -128,7 +128,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * T-13-51 .. T-13-56 (note 397). The payload conformance rows T-13-127 .. T-13-132 (note 406) pin
  * the published formats: the Teams {@code contentUrl} null (PC-1), the Google Chat
  * {@code fallbackText} of plugin strings only (PC-2) and {@code <br>} for line breaks in card text,
- * after the escaping (PC-3). The Slack card rows T-13-134 .. T-13-140 (note 416) pin the layout the
+ * after the escaping (PC-3). The Slack card rows T-13-134 .. T-13-140 (note 419) pin the layout the
  * owner chose on 2026-12-21 (design 7, "Slack message layout").
  *
  * <p>Users have display names that differ from their ids ({@code u1} "Una Requester", {@code a1}
@@ -203,7 +203,7 @@ public class ChannelPayloadTest {
     // ================================================================== golden structure
 
     /**
-     * T-13-28: Slack receives a POST of JSON in the card layout of design 7 (note 416): a top-level
+     * T-13-28: Slack receives a POST of JSON in the card layout of design 7 (note 419): a top-level
      * {@code text} fallback, top-level {@code blocks} starting with the header, one attachment with
      * a colour and its blocks; no {@code link_names} or {@code parse}. The job, requester and
      * approvers are named only in {@code plain_text} objects and rich_text {@code text} elements,
@@ -449,7 +449,7 @@ public class ChannelPayloadTest {
      * T-13-54: without a configured Jenkins URL no platform carries a link: no string of any
      * payload holds "://" (Teams' $schema excepted), Slack has no button and no actions block,
      * Teams no Action.OpenUrl, Google Chat no openLink, and the generic {@code url} is null. The
-     * Slack card keeps the full request id only in its button's url (design 7, note 416), so
+     * Slack card keeps the full request id only in its button's url (design 7, note 419), so
      * without a URL its message is found by the id's first 8 characters, which its id context
      * names.
      */
@@ -821,7 +821,7 @@ public class ChannelPayloadTest {
         chatNoRawLineBreaks(p, what);
     }
 
-    // ================================================================== the Slack card (design 7, owner decision 2026-12-21; note 416)
+    // ================================================================== the Slack card (design 7, owner decision 2026-12-21; note 419)
 
     /**
      * T-13-134: each Slack card carries its event's status colour, its symbol before the channel

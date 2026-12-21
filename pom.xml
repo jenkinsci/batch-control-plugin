@@ -208,6 +208,23 @@
       <artifactId>postgresql-api</artifactId>
       <optional>true</optional>
     </dependency>
+    <dependency>
+      <!-- BOM-managed (3.5.10-202.v20418813713a_ with BOM 7093). D-89b (#220): the MySQL / MariaDB
+           database target writes with MariaDB Connector/J (org.mariadb.jdbc:mariadb-java-client),
+           which the MariaDB API plugin bundles and which supports both servers; Batch Control
+           bundles no driver. Optional, as postgresql-api above: the kind is offered only while that
+           plugin is installed.
+           Not raised to 4.0.0 here on purpose, although the target needs driver 4.0.0 or later
+           (the first that checks certificates only against the Java trust store, design section
+           11a): an optional plugin installed below the version declared here stops Batch Control
+           from loading (RoleStrategyTooOldRealJenkinsTest), and with it every run gate. Instead
+           the target loads org.mariadb.jdbc.NonRegisteringDriver by name (3.5.10 does not have it;
+           3.5.11 added it), passes every driver property as a string, and refuses a driver below
+           4.0.0 at run time (java.sql.Driver#getMajorVersion). -->
+      <groupId>io.jenkins.plugins</groupId>
+      <artifactId>mariadb-api</artifactId>
+      <optional>true</optional>
+    </dependency>
 
     <!-- Test-only dependencies for plugin interaction tests. -->
     <!-- BOM-managed (versions supplied by io.jenkins.tools.bom:bom-2.568.x via bom-weekly). -->
@@ -341,6 +358,59 @@
     <dependency>
       <groupId>io.zonky.test.postgres</groupId>
       <artifactId>embedded-postgres-binaries-windows-amd64</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <!-- D-89b (#220): the tests run the driver the MySQL / MariaDB target requires. mariadb-api
+           above stays at the BOM version (3.5.10), and the target refuses that driver at run
+           time, so without this every MariaDB test would be refused. Test scope, so it replaces
+           the 3.5.10 jar on the test classpath only: it is not bundled, the manifest keeps
+           mariadb-api at the BOM version, and the main code compiles without any org.mariadb
+           class (it loads the driver by name). A RealJenkinsExtension JVM uses the real
+           mariadb-api plugin instead, with its 3.5.10 driver. Drop this once the BOM manages
+           mariadb-api 4.0.0 or later (BOM 7583 does). -->
+      <groupId>org.mariadb.jdbc</groupId>
+      <artifactId>mariadb-java-client</artifactId>
+      <version>4.0.0</version>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <!-- D-89b (#220): the MySQL / MariaDB dialect tests start a real MariaDB from embedded
+           binaries, as embedded-postgres does for PostgreSQL (no Docker on the Windows CI agents).
+           Not BOM-managed; latest release. MySQL itself runs only in the Docker e2e.
+           commons-lang3 is excluded for the same reason as in embedded-postgres above. Its
+           spring-core (used only to unpack the binaries) resolves to the version Jenkins core
+           brings; spring-context is optional there and never arrives. -->
+      <groupId>ch.vorburger.mariaDB4j</groupId>
+      <artifactId>mariaDB4j-core</artifactId>
+      <version>3.3.1</version>
+      <scope>test</scope>
+      <exclusions>
+        <exclusion>
+          <groupId>org.apache.commons</groupId>
+          <artifactId>commons-lang3</artifactId>
+        </exclusion>
+      </exclusions>
+    </dependency>
+    <!-- The MariaDB 11.4.5 server binaries: the only version published for all three platforms
+         below (https://repo1.maven.org/maven2/ch/vorburger/mariaDB4j/). There is no build for Linux
+         arm64 or for current macOS on Intel, so the MariaDB tests skip there. -->
+    <dependency>
+      <groupId>ch.vorburger.mariaDB4j</groupId>
+      <artifactId>mariaDB4j-db-linux64</artifactId>
+      <version>11.4.5</version>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>ch.vorburger.mariaDB4j</groupId>
+      <artifactId>mariaDB4j-db-winx64</artifactId>
+      <version>11.4.5</version>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>ch.vorburger.mariaDB4j</groupId>
+      <artifactId>mariaDB4j-db-macos-arm64</artifactId>
+      <version>11.4.5</version>
       <scope>test</scope>
     </dependency>
   </dependencies>

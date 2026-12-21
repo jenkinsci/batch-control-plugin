@@ -273,7 +273,7 @@ public class ChannelInjectionTest {
      * of user text carries a {@code .} or {@code @} link sequence without U+2060. Guards: the
      * requester's name and the reason arrive in the text slots (plain_text, rich_text text
      * elements) with exactly the A2 insertions; the button's url still points at the configured
-     * Jenkins URL, without U+2060 (note 416).
+     * Jenkins URL, without U+2060 (note 419).
      */
     @Test
     public void t_13_86_slackNeutralisesLinksInUserText() throws Exception {

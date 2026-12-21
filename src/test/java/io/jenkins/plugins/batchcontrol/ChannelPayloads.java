@@ -27,7 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * encoder that writes {@code <} as {@code \u003c} cannot make a check pass by accident.
  *
  * <p>Written from the frozen D-88 contract and docs/DESIGN-CHAT-NOTIFICATIONS.md section 7 (the
- * Slack checks from its "Slack message layout", owner decision 2026-12-21, note 416); no src/main
+ * Slack checks from its "Slack message layout", owner decision 2026-12-21, note 419); no src/main
  * knowledge.
  */
 final class ChannelPayloads {
@@ -39,7 +39,7 @@ final class ChannelPayloads {
         // utility class
     }
 
-    // ------------------------------------------------------------------ Slack (the status-colour card, note 416)
+    // ------------------------------------------------------------------ Slack (the status-colour card, note 419)
     //
     // docs/DESIGN-CHAT-NOTIFICATIONS.md section 7, "Slack message layout (owner decision, 2026-12-21)":
     // {"text": <fallback>, "blocks": [header, (mention section)], "attachments": [{"color", "blocks": [
@@ -625,7 +625,7 @@ final class ChannelPayloads {
 
     /**
      * How often {@code value} occurs in the payload's strings, the Slack top-level fallback
-     * excepted (a notification line; since note 416 it holds plugin words only).
+     * excepted (a notification line; since note 419 it holds plugin words only).
      */
     static int occurrences(Map<String, Object> p, String value) {
         int n = 0;

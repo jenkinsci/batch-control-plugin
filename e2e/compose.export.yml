@@ -1,13 +1,15 @@
-# Overlay (e2e-24, D-89 record export, unit r32-export): a real PostgreSQL with TLS and an https webhook receiver
-# next to Jenkins, both trusted through the controller's Java trust store. ci/run.sh adds it by itself for a shard whose
+# Overlay (e2e-24, D-89 record export, unit r32-export): a real PostgreSQL, MySQL 8.4 and MariaDB 11.4 with TLS and an
+# https webhook receiver next to Jenkins, all trusted through the controller's Java trust store. ci/run.sh adds it by itself for a shard whose
 # units name it (ci/shard.py UNITS, compose=...; `shard.py compose <k>/<N>`); by hand, on top of the others:
 #
 #   docker compose -f docker-compose.yml -f compose.prefix.yml -f compose.export.yml up -d --build
 #
 # * export-certs (one-shot, e2e image): r32/certs.sh makes a CA for this stack only, PostgreSQL's server certificate
-#   (CN and SAN export-db only), the receiver's (export-receiver) and the controller's trust store (the JDK's cacerts
-#   plus that CA) in the volume export_certs. Jenkins and PostgreSQL start after it has finished.
-# * jenkins: the image of r32/Dockerfile (the e2e image plus the PostgreSQL API plugin, in this stack only);
+#   (CN and SAN export-db only), the receiver's (export-receiver), those of the MySQL / MariaDB servers (export-mysql,
+#   export-mariadb and the three smoke servers r32/export.py section W starts itself) and the controller's trust store
+#   (the JDK's cacerts plus that CA) in the volume export_certs. Jenkins and the databases start after it has finished.
+# * jenkins: the image of r32/Dockerfile (the e2e image plus the PostgreSQL API plugin and the MariaDB API plugin 4.0.0,
+#   in this stack only);
 #   javax.net.ssl.trustStore points at the stack's trust store, through JENKINS_JAVA_OPTS, which the image's jenkins.sh
 #   appends to JAVA_OPTS (so the JAVA_OPTS of the other overlays stay as they are; compose.permissions.yml uses the same
 #   variable and is not combined with this one). CASC_JENKINS_CONFIG adds /var/jenkins_export_casc, an empty directory
@@ -19,9 +21,20 @@
 #   requirement; no connection uses it.
 # * export-receiver: r32/ExportReceiver.java on the e2e image's JDK: https on 8443 with the stack's certificate (a
 #   webhook target's URL must be https), its control port 8001 published on a free 127.0.0.1 port (`docker port`).
+# * export-mysql (#220): MySQL 8.4 with the stack's certificate (CN and SAN export-mysql only; a second network alias,
+#   export-mysql-alias, is not in it), require_secure_transport (a TCP connection without TLS is refused),
+#   mysql_native_password enabled (off by default in 8.4; one account uses it), the general log (a "Connect" line per
+#   authorised connection, so the driver tells which logins succeeded). root only on the local socket (MYSQL_ROOT_HOST
+#   localhost): the driver runs SQL with `docker exec ... mysql` as the database administrator; no connection of Jenkins
+#   uses root.
+# * export-mariadb (#220): MariaDB 11.4 the same way (CN and SAN export-mariadb), with the ed25519 and PAM
+#   authentication plugins loaded; the PAM service of the account bc_pam is r32/mariadb-pam, whose r32/pam-log.sh writes
+#   down every password a client sends for it (T-14-128: Jenkins never sends one).
 #
-# Container names follow BC_CONTAINER as compose.coverage.yml's do (<BC_CONTAINER>-export-db, -export-receiver); without
-# it, batch-control-e2e-export-db and batch-control-e2e-export-receiver. `down -v` removes the three volumes.
+# Container names follow BC_CONTAINER as compose.coverage.yml's do (<BC_CONTAINER>-export-db, -export-receiver,
+# -export-mysql, -export-mariadb); without it, batch-control-e2e-export-db and so on. `down -v` removes the five volumes.
+# The smoke servers of section W (MySQL 9.7, MariaDB 10.11 and 11.8) are no services: r32/export.py starts them on this
+# network with `docker run` and removes them, and ci/run.sh removes them too (a step killed by its timeout).
 services:
   jenkins:
     build:
@@ -44,6 +57,10 @@ services:
         condition: service_healthy
       export-receiver:
         condition: service_started
+      export-mysql:
+        condition: service_healthy
+      export-mariadb:
+        condition: service_healthy
 
   export-certs:
     build:
@@ -111,7 +128,76 @@ services:
       export-certs:
         condition: service_completed_successfully
 
+  export-mysql:
+    image: mysql:8.4.13
+    container_name: ${BC_CONTAINER:-batch-control-e2e}-export-mysql
+    restart: "no"
+    mem_limit: 1g
+    environment:
+      MYSQL_ROOT_PASSWORD: e2e-export-root-not-used-by-jenkins
+      MYSQL_ROOT_HOST: localhost
+    command:
+      - --ssl-ca=/var/export-certs/ca.crt
+      - --ssl-cert=/var/export-certs/export-mysql.crt
+      - --ssl-key=/var/export-certs/export-mysql.key
+      - --require-secure-transport=ON
+      - --mysql-native-password=ON
+      - --general-log=ON
+      - --general-log-file=/var/lib/mysql/general.log
+      - --innodb-buffer-pool-size=64M
+      - --skip-name-resolve
+    volumes:
+      - export_certs:/var/export-certs:ro
+      - export_mysql:/var/lib/mysql
+    networks:
+      default:
+        aliases:
+          - export-mysql-alias
+    healthcheck:
+      test: ["CMD-SHELL", "MYSQL_PWD=$$MYSQL_ROOT_PASSWORD mysqladmin -uroot ping --silent"]
+      interval: 2s
+      timeout: 5s
+      retries: 90
+    depends_on:
+      export-certs:
+        condition: service_completed_successfully
+
+  export-mariadb:
+    image: mariadb:11.4.14
+    container_name: ${BC_CONTAINER:-batch-control-e2e}-export-mariadb
+    restart: "no"
+    mem_limit: 768m
+    environment:
+      MARIADB_ROOT_PASSWORD: e2e-export-root-not-used-by-jenkins
+      MARIADB_ROOT_HOST: localhost
+    command:
+      - --ssl-ca=/var/export-certs/ca.crt
+      - --ssl-cert=/var/export-certs/export-mariadb.crt
+      - --ssl-key=/var/export-certs/export-mariadb.key
+      - --require-secure-transport=ON
+      - --plugin-load-add=auth_ed25519
+      - --plugin-load-add=auth_pam
+      - --general-log=ON
+      - --general-log-file=/var/lib/mysql/general.log
+      - --innodb-buffer-pool-size=64M
+      - --skip-name-resolve
+    volumes:
+      - export_certs:/var/export-certs:ro
+      - export_mariadb:/var/lib/mysql
+      - ./r32/mariadb-pam:/etc/pam.d/mariadb:ro
+      - ./r32/pam-log.sh:/etc/r32/pam-log.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "MYSQL_PWD=$$MARIADB_ROOT_PASSWORD mariadb-admin -uroot ping --silent"]
+      interval: 2s
+      timeout: 5s
+      retries: 90
+    depends_on:
+      export-certs:
+        condition: service_completed_successfully
+
 volumes:
   export_certs:
   export_casc:
   export_pgdata:
+  export_mysql:
+  export_mariadb:
