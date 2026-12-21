@@ -404,7 +404,11 @@ def compare(sec, label, schema, scope, timeout=150, cats=None):
     lines2 = {l["id"]: l for l in stream_lines()}
     rows = db_events(schema)
     stream_rows = [r for r in rows if r["stream"]]
-    foreign = [r["id"] for r in stream_rows if r["id"] not in lines2]
+    # a month that retention has deleted from Jenkins keeps its rows in the database (design 10: deletes by retention
+    # are not exported, section M), so only rows of months Jenkins still stores must be lines of its files
+    stored = set(stream_sizes())
+    gone = [r["id"] for r in stream_rows if f"{r['stream']}/{r['month']}" not in stored]
+    foreign = [r["id"] for r in stream_rows if r["id"] not in lines2 and f"{r['stream']}/{r['month']}" in stored]
     pos = {}
     for r in stream_rows:
         pos.setdefault((r["stream"], r["month"], r["offset"]), []).append(r["id"])
@@ -419,7 +423,8 @@ def compare(sec, label, schema, scope, timeout=150, cats=None):
     check(sec, f"{label}: every record of Jenkins' stream files in scope is in {schema}.bc_event exactly once (by the "
                "event id of design section 6), no row without a line, no position twice; bc_run and bc_change hold every "
                "runId and change id", ok_streams, schema=schema, lines_in_scope=len(want), rows=len(stream_rows),
-          waited_s=waited, missing=missing[:8], foreign=foreign[:8], dup=dup[:5], run_missing=run_missing,
+          waited_s=waited, missing=missing[:8], foreign=foreign[:8], rows_of_deleted_months=len(gone), dup=dup[:5],
+          run_missing=run_missing,
           change_missing=change_missing, by_stream={s: sum(1 for l in want.values() if l["stream"] == s)
                                                      for s in ("runs", "changes", "entities")})
     ent_mode = scope.get("entities")

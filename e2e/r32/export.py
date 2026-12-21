@@ -271,12 +271,14 @@ def sec_A():
           has_export=has, positions={"group": i_grp, "retention": i_ret, "export": i_exp, "next group": nxt})
     if not has:
         s.done()
+        S["no_export"] = True
         raise RuntimeError("the installed plugin has no record export (RecordExporter missing): nothing further to test")
     arrange()
     mo = S["mo"]
     # [SPEC: no target, no outbox, no connection]
     tree = lib.L30.container_ls("/var/jenkins_home/batch-control/export")
-    jconn = [l for l in lib.pg_log("2000-01-01T00:00:00Z").splitlines() if "Jenkins Batch Control" in l]
+    # the driver itself connects only as postgres over the local socket; a bc_* role's connection is Jenkins'
+    jconn = [l for l in lib.pg_log("2000-01-01T00:00:00Z").splitlines() if "connection authorized" in l and "user=bc_" in l]
     check("A", "[SPEC 14 D-89 #1] with no target configured there is no export directory (no outbox) and Jenkins has "
                "made no connection to the database", not lib.targets() and tree is None and not jconn,
           targets=lib.targets(), export_dir=tree, jenkins_connections=len(jconn))
@@ -352,6 +354,11 @@ def sec_A():
                "no JDBC URL", len(recs) == 1 and recs[0]["user"] == "admin" and "name=audit-main" in detail
           and "startPoint=ALL_RETAINED" in detail and not secrets_in(detail) and "jdbc:" not in detail,
           records=[(r["user"], r["detail"][:400]) for r in recs])
+    values = {"host": "host=export-db", "database": "database=audit", "credential id": CRED["bc_owner"]}
+    check("A", "[design 8 'Recording': CONFIG_CHANGE 'with field names only'; T-14-52 'no URL, address or secret'] the "
+               "record of the new target holds no connection value: not the host, the database or the credential id",
+          recs and not [k for k, v in values.items() if v in detail],
+          found=[k for k, v in values.items() if v in detail], detail=detail[:400])
     st = lib.caught_up("audit-main", 150)
     s.go(lib.CONFIG)
     p = s.page
@@ -840,9 +847,9 @@ def sec_H():
                     "tlsMode": "REQUIRE"})
     lib.retry_now("h-alias")
     st2 = lib.caught_up("h-alias", 120)
-    conns = [l for l in lib.pg_log(since_iso).splitlines() if "connection authorized" in l and "Jenkins Batch Control" in l]
-    check("H", "[design 8] the same target with TLS mode require delivers, and its connections used TLS (the server's "
-               "log)", st2.get("caughtUp") and len(lib.tables_of("bc_h")) == 13 and conns and all("SSL enabled" in l
+    conns = [l for l in lib.pg_log(since_iso).splitlines() if "connection authorized" in l and "user=bc_owner" in l]
+    check("H", "[design 8] the same target with TLS mode require delivers, and every connection of the owner role "
+               "since the target was added used TLS (the server's log)", st2.get("caughtUp") and len(lib.tables_of("bc_h")) == 13 and conns and all("SSL enabled" in l
                                                                                               for l in conns),
           status=st2, connections=conns[:3])
     lib.remove_target("h-alias")
@@ -881,18 +888,29 @@ def sec_I():
     save_job(CFGJOB, "e2e-32 I: a record while the tables are version 2")
     st = {}
 
+    seen = []
+
     def stopped():
+        # the batch on the terminated connection fails first (SQL state 08006); the next attempt connects again and
+        # meets the version check
         nonlocal st
         st = lib.status("audit-main")
-        return st.get("kind") == "NOT_DELIVERED"
-    lib.poll(stopped, timeout=60, interval=1, what="audit-main stops")
+        if st.get("lastFailure") and st["lastFailure"] not in seen:
+            seen.append(st["lastFailure"])
+        return st.get("lastFailure") == "tables are version 2; this plugin knows 1"
+    try:
+        lib.poll(stopped, timeout=90, interval=1, what="audit-main names the table versions")
+    except Exception:  # noqa: the check below says what was seen
+        pass
     kind, text = lib.page_status("audit-main")[0]
     n1 = lib.counts("bc_main")
     check("I", "[SPEC 14 D-89 #9, design 7] tables of version 2: the target stops, the status names both versions "
-               "('tables are version 2; this plugin knows 1'), nothing is written",
+               "('tables are version 2; this plugin knows 1'), nothing is written (every table but the version row the "
+               "test added keeps its row count)",
           st.get("lastFailure") == "tables are version 2; this plugin knows 1"
-          and "Last failure: tables are version 2; this plugin knows 1." in text and n1 == counts0,
-          status=st, page=text, counts_before=n0, counts_after=n1)
+          and "Last failure: tables are version 2; this plugin knows 1." in text
+          and {k: v for k, v in n1.items() if k != "bc_schema_version"} == {k: v for k, v in counts0.items() if k != "bc_schema_version"},
+          status=st, page=text, failures_seen=seen, counts_before=n0, counts_after=n1)
     psql("DELETE FROM bc_main.bc_schema_version WHERE version = 2;")
     lib.retry_now("audit-main")
     st2 = lib.caught_up("audit-main", 60)
@@ -974,7 +992,7 @@ def sec_J():
     miss = [l["id"] for l in lines if l["id"] not in sent]
     snaps = [i for i in sent if i.startswith("snapshot/")]
     opens = [e for e in lib.entities_now() if e["open"]]
-    snap_keys = {i.split("/")[2] for i in snaps}
+    snap_keys = {i.split("/", 2)[2].rsplit("/", 1)[0] for i in snaps}  # snapshot/<entity>/<key, may hold '/'>/<hash>
     check("J", "[SPEC 14 D-89 #1, #3] the webhook (From now) received every record appended since it was added and a "
                "snapshot of every open entity", not miss and all(e["key"] in snap_keys for e in opens),
           lines=len(lines), missing=miss[:5], snapshots=len(snaps), open_entities=len(opens),
@@ -1067,7 +1085,17 @@ def sec_L():
     changed = [i for i in before if i not in after or after[i]["written_at"] != before[i]["written_at"]]
     lines = {l["id"]: l for l in lib.stream_lines()}
     new = [i for i in after if i not in before]
-    new_old_lines = [i for i in new if i in lines and lines[i]["offset"] < mark.get(lines[i]["stream"], {}).get(lines[i]["month"], 0)]
+    mark_a = S["mark_A"]  # the outbox when audit-main was added: its outbox cursor started there (design 9)
+
+    def sent_before(line):
+        if line["stream"] != "entities":
+            return True  # Everything retained: every run and change line was in scope
+        if line["month"] in mark_a:
+            return line["offset"] >= mark_a[line["month"]]
+        return not mark_a or line["month"] > max(mark_a)
+    # a resend rewinds the outbox cursor too (design 9 step 1), so outbox lines from before the target existed arrive now
+    new_old_lines = [i for i in new if i in lines and sent_before(lines[i])
+                     and lines[i]["offset"] < mark.get(lines[i]["stream"], {}).get(lines[i]["month"], 0)]
     new_other = [i for i in new if i not in lines and not i.startswith("snapshot/")]
     check("L", "[SPEC 14 D-89 #9, design 9, 11] after the resend no row is duplicated or rewritten: every event row "
                "kept its written_at, no new row for a line sent before the resend; new rows only for lines appended "
@@ -1127,10 +1155,12 @@ def sec_N():
           heads == ["Name", "Kind", "Status", "Records", "Diffs and console tails", "Start point", "Last delivered"]
           and set(byname) == set(names) and byname.get("audit-main", [None] * 7)[1] == "Database"
           and byname.get("hook", [None] * 7)[1] == "Webhook" and byname.get("audit-main", [None] * 7)[5] == "Everything retained"
-          and byname.get("f-now", [None] * 7)[5] == "From now" and byname.get("audit-diffs", [None] * 7)[4] == "Included"
+          and ("f-now" not in names or byname.get("f-now", [None] * 7)[5] == "From now")
+          and ("audit-diffs" not in names or byname.get("audit-diffs", [None] * 7)[4] == "Included")
           and hint in entry.first.inner_text() and inputs == 0 and not secrets_in(html)
           and not any(c in html for c in list(CRED.values()) + ["r32-hook-url", "r32-hook-secret"]),
-          headers=heads, rows=rows, inputs=inputs, secrets=secrets_in(html))
+          headers=heads, rows=rows, inputs=inputs, secrets=secrets_in(html),
+          hint_shown=hint in (entry.first.inner_text() if entry.count() else ""))
     s.done()
     since = lib.now_ms()
     lib.rctl("reset", "POST")
@@ -1232,8 +1262,8 @@ def sec_M():
     dtext = dlg.inner_text()
     lib.shoot(s, dlg, "R32-M-remove-dialog")
     dlg.get_by_role("button", name="Remove").click()
-    lib.poll(lambda: lib.chunk_of(p, "m-held").count() == 0 or "fade-out" in (lib.chunk_of(p, "m-held").first.get_attribute("class") or ""),
-             timeout=10, interval=0.3, what="block removed")
+    # the block fades out before it leaves the form; a save during the fade would still send it
+    lib.poll(lambda: lib.chunk_of(p, "m-held").count() == 0, timeout=10, interval=0.3, what="block removed")
     since2 = lib.now_ms()
     lib.save_config(p)
     s.done()
@@ -1246,6 +1276,7 @@ def sec_M():
     check("M", "[design 9, 10] after Save m-held is gone, its cursor file deleted, one CONFIG_CHANGE; its tables and rows "
                "in bc_m are untouched", "m-held" not in [t["name"] for t in lib.targets()] and lib.cursor_xml("m-held") is None
           and len(recs) == 1 and lib.counts("bc_m") == counts_m, records=[r["detail"][-300:] for r in recs],
+          targets=[t["name"] for t in lib.targets()],
           counts=lib.counts("bc_m"))
     since3 = lib.now_ms()
     run_retention()
@@ -1282,7 +1313,8 @@ def casc_doc(extra):
 
 
 def stop_start(kill=False):
-    """Stops Jenkins (graceful, or SIGKILL after the coverage dump), runs `between` while it is down, starts it again."""
+    """Stops Jenkins: `docker stop` (graceful, up to 180 s) or, with `kill`, `docker kill -s KILL` after the coverage
+    dump. The caller does what it needs while Jenkins is down and starts it again itself. Returns (rc, docker's output)."""
     if kill:
         lib.jacoco_dump()
         rc, out = lib.docker("kill", "-s", "KILL", lib.CONTAINER)
@@ -1310,11 +1342,12 @@ def sec_K():
                 for t in lib.targets()}
     cursors0 = {k: v.group(1) if v else None for k, v in cursors0.items()}
     S["cursors0"] = cursors0
+    since_k = lib.now_ms()  # nothing changes the configuration between here and the stop
     rc, out = stop_start()
     vol = volume_of(lib.CONTAINER, "/var/jenkins_home")
     img = lib.docker("inspect", "-f", "{{.Config.Image}}", lib.CONTAINER)[1].strip()
     rm = subprocess.run(["docker", "run", "--rm", "--user", "1000", "--entrypoint", "sh", "-v", f"{vol}:/h", img, "-c",
-                         "rm -v /h/batch-control/export/targets/k-lost.xml && ls /h/batch-control/export/targets"],
+                         "rm /h/batch-control/export/targets/k-lost.xml && ls /h/batch-control/export/targets"],
                         capture_output=True, text=True, timeout=120)
     psql("ALTER ROLE bc_k NOLOGIN;")
     t0 = time.time()
@@ -1350,7 +1383,11 @@ def sec_K():
               "month." in " ".join(mtext.split())
           and f"It lost its position, so it sends again from {oldest}, the oldest retained month." in text,
           lost=st.get("lost"), oldest=oldest, monitor=mtext[:500], block=text)
-    boot = [r for r in lib.records(["CONFIG_CHANGE"], since=int(t0 * 1000) - 5000)]
+    held = lib.held_months()
+    check("K", "[SPEC 14 D-89 #7, design 10] while k-lost has not caught up (its role may not log in) it holds retention "
+               "from the oldest retained month: every stored month is held for k-lost",
+          held and all("k-lost" in held.get(m, []) for m in stored_months()), held=held, stored=stored_months())
+    boot = [r for r in lib.records(["CONFIG_CHANGE"], since=since_k)]
     check("K", "[design 9] no CONFIG_CHANGE about k-lost was written for the lost position",
           not [r for r in boot if "k-lost" in r["detail"] and "casc-db" not in r["detail"]],
           boot_records=[r["detail"][-300:] for r in boot])
@@ -1407,6 +1444,7 @@ def sec_E():
     th.start()
     lib.poll(lambda: len([m for m in made if m[1]]) >= 12, timeout=60, interval=0.2, what="burst under way")
     in_db = q1("SELECT count(*) FROM bc_main.bc_run_request WHERE reason LIKE 'r32 E burst%'")
+    since_e = lib.now_ms()
     rc, out = stop_start(kill=True)
     stop.set()
     th.join(timeout=60)
@@ -1434,7 +1472,7 @@ def sec_E():
           recovered_events=rec)
     created = re.search(r"<createdAt>([^<]+)</createdAt>", lib.cursor_xml("casc-db") or "")
     snaps = q1("SELECT count(*) FROM bc_casc.bc_event WHERE op = 'SNAPSHOT'")
-    boot = [r for r in lib.records(["CONFIG_CHANGE"], since=int(t0 * 1000) - 5000)]
+    boot = [r for r in lib.records(["CONFIG_CHANGE"], since=since_e)]
     check("O", "[SPEC 14 D-89 #7, design 9] the restart (JCasC applied again) does not apply casc-db's start point "
                "again: the same cursor (createdAt), no new snapshot pass, no CONFIG_CHANGE",
           created and created.group(1) == S.get("casc_created") and snaps == S.get("casc_snapshots") and not boot,
@@ -1446,6 +1484,8 @@ def sec_E():
 # ---------------------------------------------------------------- Z: cleanup
 def cleanup():
     lib.reset_clock()
+    if S.get("no_export"):
+        return
     try:
         lib.set_config(retentionMonths="24")
     except Exception:  # noqa: the stack may be down after a failed restart
@@ -1460,8 +1500,19 @@ def cleanup():
     note("Z", "timings", **{k: v for k, v in S.items() if k.startswith("t_")})
 
 
-TABLE = {"A": sec_A, "B": sec_B, "C": sec_C, "D": sec_D, "F": sec_F, "G": sec_G, "H": sec_H, "I": sec_I, "J": sec_J,
-         "L": sec_L, "N": sec_N, "M": sec_M, "K": sec_K, "E": sec_E}
+def needs_export(fn):
+    """A section after A: skipped at once (one FAIL line) when A found no record export in the installed plugin (a
+    build before D-89), instead of every wait running out."""
+    def run_section():
+        if S.get("no_export"):
+            raise RuntimeError("skipped: the installed plugin has no record export (see A)")
+        return fn()
+    return run_section
+
+
+TABLE = {"A": sec_A, **{k: needs_export(f) for k, f in {
+    "B": sec_B, "C": sec_C, "D": sec_D, "F": sec_F, "G": sec_G, "H": sec_H, "I": sec_I, "J": sec_J, "L": sec_L,
+    "N": sec_N, "M": sec_M, "K": sec_K, "E": sec_E}.items()}}
 
 if __name__ == "__main__":
     lib.run(sys.argv, TABLE, cleanup)
