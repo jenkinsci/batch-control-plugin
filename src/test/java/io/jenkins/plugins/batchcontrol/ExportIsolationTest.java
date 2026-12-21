@@ -46,7 +46,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * receiver holds every request (request timeout one hour), a database target on a closed port, and
  * a database target behind a TCP proxy that accepts and never answers. A writer that waited on any
  * of them would take seconds (the database connect timeout is 10 s) or forever; the bound of 4 s per
- * operation is the one D-88 used for "never delays" (ChannelDeliveryTest).
+ * operation is the one D-88 used for "never delays" (ChannelDeliveryTest). A timed operation that
+ * goes through the web layer is preceded by an untimed page view, so its time is the operation's
+ * and not the web layer's cold start (note 411).
  *
  * <p>Written from docs/SPEC.md item 14 (D-89), docs/DESIGN-RECORD-EXPORT.md sections 5, 7 and 12 and
  * the frozen D-89 contract; no src/main knowledge.
@@ -152,16 +154,29 @@ public class ExportIsolationTest {
      * build after waiting); an approved run starts within 4 s of the approval, ends SUCCESS and its
      * request is EXECUTED; a build of an uncontrolled job is scheduled and runs. Guard: the held
      * webhook request is still unanswered.
+     *
+     * <p>Before the timer starts, u1 opens the job's page once, untimed (note 411). Without it the
+     * timed Build Now was the first HTTP request of the JVM and carried the web layer's cold start:
+     * the login, the first rendering of Jenkins' pages and Stapler's first dispatch. With this
+     * set-up that first request took about 2.1 s with no export target at all, the same as with the
+     * three targets down, and up to 5.7 s on GitHub Actions. A page view reaches no queue decision,
+     * so the timed Build Now is still the first decision made while the targets are down.
      */
     @Test
     public void t_14_28_downTargetsNeverDelayOrFailAQueueDecision() throws Exception {
         runControl(true);
         FreeStyleProject job = controlledJob(j, "iso-gated");
         int next = job.getNextBuildNumber();
+        long warmStart = System.nanoTime();
+        WebResponse page = ChannelFixtures.getQuery(j, "u1", "job/iso-gated/", null);
+        long warmMs = (System.nanoTime() - warmStart) / 1_000_000;
+        assertEquals(200, page.getStatusCode(), "premise: u1 opens the job page (the untimed warm-up of the web layer, note 411)");
         long start = System.nanoTime();
         WebResponse buildNow = ChannelFixtures.postQuery(j, "u1", "job/iso-gated/build", "delay=0sec");
         long refuseMs = (System.nanoTime() - start) / 1_000_000;
-        assertTrue(refuseMs < BOUND_MS, "the queue decision must not wait for a down target; took " + refuseMs + " ms");
+        System.out.println("T-14-28 timing: untimed warm-up " + warmMs + " ms, refused Build Now " + refuseMs + " ms");
+        assertTrue(refuseMs < BOUND_MS, "the queue decision must not wait for a down target; took " + refuseMs
+                + " ms (the untimed warm-up before it took " + warmMs + " ms)");
         assertTrue(buildNow.getStatusCode() >= 400, "premise: the direct Build Now is refused, got " + buildNow.getStatusCode());
         j.waitUntilNoActivity();
         assertTrue(j.jenkins.getQueue().isEmpty(), "blocked: the queue is empty");
@@ -173,6 +188,7 @@ public class ExportIsolationTest {
         approve(id);
         eventually("the approved run starts", () -> job.getLastBuild() != null);
         long startMs = (System.nanoTime() - start) / 1_000_000;
+        System.out.println("T-14-28 timing: approved run started " + startMs + " ms after the approval");
         assertTrue(startMs < BOUND_MS, "the approved run must start without waiting for a down target; took " + startMs + " ms");
         j.waitUntilNoActivity();
         assertNotNull(job.getLastBuild(), "the approved run exists");
@@ -182,6 +198,7 @@ public class ExportIsolationTest {
         start = System.nanoTime();
         String plain = build(j, "iso-plain");
         long plainMs = (System.nanoTime() - start) / 1_000_000;
+        System.out.println("T-14-28 timing: uncontrolled build " + plainMs + " ms");
         assertEquals("iso-plain#1", plain, "an uncontrolled build runs");
         assertTrue(plainMs < BOUND_MS * 3, "an uncontrolled build is not held back by a down target; took " + plainMs + " ms");
 

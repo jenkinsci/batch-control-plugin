@@ -1,14 +1,29 @@
 <div>
-  A label for this target, for example <code>audit-copy</code>. Required, at most 64 characters,
-  printable ASCII only (letters, digits, punctuation and spaces), and unique in the list: upper and
-  lower case count as the same, so <code>Audit</code> and <code>audit</code> cannot both be used.
-  A save with a blank, non-ASCII, too long or duplicate name is refused, and so is a
-  configuration-as-code import. While you edit the list, every target whose name another target
-  in it also has is marked under its Name field.
+  A label for this target, for example <code>audit-copy</code>. Required: 1 to 64 letters, digits,
+  <code>.</code>, <code>-</code> or <code>_</code>, without spaces, and not starting with
+  <code>.</code>. Windows device names are refused in any letter case, with or without an extension:
+  <code>CON</code>, <code>PRN</code>, <code>AUX</code>, <code>NUL</code>, <code>COM1</code> to
+  <code>COM9</code> and <code>LPT1</code> to <code>LPT9</code>, so <code>nul</code> and
+  <code>Com1.audit</code> are refused too. A save or a configuration-as-code import with a name that
+  breaks these rules, or with two names that differ only in letter case, is refused.
   <p>
-    The name identifies the target's position (what it has received so far), and it appears in the
-    status, in <b>Manage Jenkins</b> warnings, in the change history and in every batch a webhook
-    receives. Renaming a target makes it a new target: the old one is removed with its position,
-    and the new one starts from its start point when you save.
+    The name also names the file on the Jenkins controller that keeps the target's position (what it
+    has received so far), so it must be a safe file name on every operating system. Some file systems
+    do not tell upper from lower case, so names are compared without case: a target's name cannot be
+    another target's name in other letter case (<code>Audit</code> and <code>audit</code> cannot both
+    be used). While you edit the list, every target whose name another target in it also has is
+    marked under its Name field.
+  </p>
+  <p>
+    The name appears in the status, in <b>Manage Jenkins</b> warnings, in the change history and in
+    every batch a webhook receives. Renaming a target, even changing only the letter case of its
+    name, makes it a new target: the old one is removed with its position, and the new one starts
+    from its start point when you save.
+  </p>
+  <p>
+    A target saved by an earlier version with a name that these rules now refuse, for example one
+    with a space, keeps sending under that name until it is edited. An administrator's save, on this
+    page or on <b>Manage Jenkins &gt; System</b>, always includes the list, so it is refused until
+    that target is renamed; the renamed target is a new target, as above.
   </p>
 </div>

@@ -4,15 +4,22 @@ import io.jenkins.plugins.batchcontrol.config.BatchControlGlobalConfiguration;
 import io.jenkins.plugins.batchcontrol.model.ChangeRecord;
 import io.jenkins.plugins.batchcontrol.ops.export.DatabaseExportTarget;
 import io.jenkins.plugins.batchcontrol.ops.export.ExportTarget;
+import io.jenkins.plugins.batchcontrol.ops.export.RecordExporter;
 import io.jenkins.plugins.batchcontrol.ops.export.StartPoint;
 import io.jenkins.plugins.batchcontrol.ops.export.TlsMode;
+import io.jenkins.plugins.batchcontrol.ops.export.WebhookExportTarget;
+import io.jenkins.plugins.batchcontrol.store.FileStore;
+import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.UnaryOperator;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import net.sf.json.JSONObject;
 import org.htmlunit.WebResponse;
 import org.junit.jupiter.api.AfterAll;
@@ -43,9 +50,11 @@ import static io.jenkins.plugins.batchcontrol.ExportFixtures.storedNames;
 import static io.jenkins.plugins.batchcontrol.ExportFixtures.thisMonth;
 import static io.jenkins.plugins.batchcontrol.ExportFixtures.webhook;
 import static io.jenkins.plugins.batchcontrol.ExportFixtures.withExportTargets;
+import static io.jenkins.plugins.batchcontrol.RenameRefusalFixtures.validationKind;
 import static io.jenkins.plugins.batchcontrol.RenameRefusalFixtures.visible;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -55,7 +64,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * webhook without a signing secret or with a URL that is neither {@code https} nor loopback
  * {@code http}, names, schema, a start month), who may add, change, remove, retry and resend, the
  * {@code CONFIG_CHANGE} record and the add menu. Matrix rows T-14-13 .. T-14-15, T-14-45 .. T-14-47,
- * T-14-52, T-14-53 and T-14-61 (note 408).
+ * T-14-52, T-14-53 and T-14-61 (note 408), and the security-42 regressions T-14-67 (target names that
+ * name a safe cursor file, S-42-03), T-14-69 (the CONFIG_CHANGE holds field names only, S-42-04) and
+ * T-14-73 (a resend that cannot act is a client error, S-42-09) (note 410).
  *
  * <p>Refusals through the API are {@code setExportTargets} throwing {@code IllegalArgumentException}
  * with the stored list unchanged, as D-88's channels (ChannelNameTest; contract section 2 "follow
@@ -422,7 +433,242 @@ public class ExportAdministrationTest {
         assertFalse(html.contains(marker), "the page never shows the receiver's address");
     }
 
+
+    // ================================================================== security-42 (note 410)
+
+    /**
+     * T-14-67 (security-42 S-42-03; design section 8 "Name: unique regardless of letter case, 1 to 64
+     * letters, digits, {@code .}, {@code -} or {@code _}, not starting with {@code .} and not a
+     * Windows device name"; contract section 2): the names {@code " audit"}, {@code "audit "},
+     * {@code .hidden}, {@code a/b}, {@code ..}, {@code CON}, {@code nul}, {@code com1.txt},
+     * {@code LPT9}, {@code Aux.log}, {@code prn}, 65 characters and the empty name are refused by
+     * {@code setExportTargets} (IllegalArgumentException, the stored list unchanged), and the
+     * administrator's POST of {@code checkName} (through both kinds) answers {@code error} for each.
+     * Guards: {@code audit-copy}, {@code A_1.b}, {@code CONSOLE}, {@code com10} and 64 characters are
+     * accepted exactly as given and are no error for {@code checkName}.
+     */
+    @Test
+    public void t_14_67_targetNamesAreSafeFileNames() throws Exception {
+        String[] refused = {" audit", "audit ", ".hidden", "a/b", "..", "CON", "nul", "com1.txt", "LPT9", "Aux.log", "prn",
+            "n".repeat(65), ""};
+        for (String bad : refused) {
+            assertRefused("the name '" + bad + "'", paused(webhook(bad, "hook", "sig")));
+            for (String type : new String[] {ExportFixtures.DATABASE_TYPE, ExportFixtures.WEBHOOK_TYPE}) {
+                WebResponse r = ChannelFixtures.postQuery(j, "admin", "descriptorByName/" + type + "/checkName", "value=" + ChannelFixtures.q(bad));
+                assertEquals(200, r.getStatusCode(), type + ": checkName answers for '" + bad + "'");
+                assertEquals("error", validationKind(r), type + ": checkName must refuse '" + bad + "': "
+                        + ApproverFormFixtures.excerpt(r.getContentAsString()));
+            }
+        }
+        for (String good : new String[] {"audit-copy", "A_1.b", "CONSOLE", "com10", "n".repeat(64)}) {
+            assertAccepted("guard: the name '" + good + "'", paused(webhook(good, "hook", "sig")));
+            assertEquals(List.of(good), cfg().getExportTargets().stream().map(ExportTarget::getName).collect(Collectors.toList()),
+                    "guard: the name is kept exactly as given");
+            for (String type : new String[] {ExportFixtures.DATABASE_TYPE, ExportFixtures.WEBHOOK_TYPE}) {
+                WebResponse r = ChannelFixtures.postQuery(j, "admin", "descriptorByName/" + type + "/checkName", "value=" + ChannelFixtures.q(good));
+                assertNotEquals("error", validationKind(r), type + ": guard: checkName accepts '" + good + "': "
+                        + ApproverFormFixtures.excerpt(r.getContentAsString()));
+            }
+        }
+    }
+
+    /**
+     * T-14-69 (security-42 S-42-04, fix direction (a); design section 8 "A save that changes a target
+     * writes CONFIG_CHANGE (D-52) with field names only"; section 9 "The CONFIG_CHANGE that records
+     * the new target names its start point"): the administrator, on the page, (1) adds a database
+     * target (VERIFY_CA to a distinctive host, port 54329, database, schema and credential id) and a
+     * webhook target (distinctive URL and signing credential ids), both from now and paused; (2)
+     * changes every connection field of both; (3) removes both. Each save writes CONFIG_CHANGE
+     * records by {@code admin} that name both targets (the first also the start point, the second
+     * the changed fields {@code host}, {@code port}, {@code schema}, {@code tlsMode},
+     * {@code credentialsId} and {@code signingCredentialsId}) and hold none of the values: no host,
+     * port, database, schema, TLS mode, credential id, URL, signing credential id or secret, old or
+     * new. Premise: each save was stored.
+     */
+    @Test
+    public void t_14_69_configChangeOfATargetHoldsFieldNamesOnly() throws Exception {
+        String tok = UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        String host1 = "auditdb-" + tok + ".internal";
+        String host2 = "auditdb2-" + tok + ".internal";
+        String db1 = "auditdb_" + tok;
+        String db2 = "auditdb2_" + tok;
+        String schema1 = "sch_" + tok;
+        String schema2 = "sch2_" + tok;
+        String cred1 = "cred-" + tok;
+        String cred2 = "cred2-" + tok;
+        String url1 = "url-" + tok;
+        String url2 = "url2-" + tok;
+        String sign1 = "sign-" + tok;
+        String sign2 = "sign2-" + tok;
+        String secret1 = "SIGNA" + tok;
+        String secret2 = "SIGNB" + tok;
+        ExportDatabaseFixtures.databaseCredential(cred1, "writer", "pw-" + tok);
+        ExportDatabaseFixtures.databaseCredential(cred2, "writer", "pw-" + tok);
+        ChannelFixtures.secretText(url1, "https://recv-" + tok + ".example/hook");
+        ChannelFixtures.secretText(url2, "https://recv2-" + tok + ".example/hook");
+        ChannelFixtures.secretText(sign1, secret1);
+        ChannelFixtures.secretText(sign2, secret2);
+        List<String> values = List.of(host1, host2, "54329", "54330", db1, db2, schema1, schema2, cred1, cred2, url1, url2, sign1, sign2,
+                "recv-" + tok, "recv2-" + tok, secret1, secret2, "pw-" + tok, "VERIFY_CA", "verify-ca", "VERIFY_FULL", "verify-full",
+                "127.0.0.1", signingSecret, marker);
+
+        install(plainDb("base-db", "127.0.0.1"), paused(webhook("base-hook", "hook", "sig")));
+        List<JSONObject> items = adminFormTargets(j);
+        int db = "base-db".equals(items.get(0).optString("name")) ? 0 : 1;
+        int hook = 1 - db;
+
+        JSONObject addDb = JSONObject.fromObject(items.get(db).toString());
+        addDb.put("name", "rec-db");
+        addDb.put("host", host1);
+        addDb.put("port", "54329");
+        addDb.put("database", db1);
+        addDb.put("schema", schema1);
+        addDb.put("tlsMode", "VERIFY_CA");
+        addDb.put("credentialsId", cred1);
+        addDb.put("startPoint", "NOW");
+        addDb.put("enabled", false);
+        JSONObject addHook = JSONObject.fromObject(items.get(hook).toString());
+        addHook.put("name", "rec-hook");
+        addHook.put("credentialsId", url1);
+        addHook.put("signingCredentialsId", sign1);
+        addHook.put("startPoint", "NOW");
+        addHook.put("enabled", false);
+        int before = configChanges().size();
+        ExportFixtures.Saved added = crafted(j, "admin", f -> {
+            List<JSONObject> copy = copies(items);
+            copy.add(addDb);
+            copy.add(addHook);
+            return withExportTargets(f, copy);
+        });
+        ChannelFixtures.assertSaved(added.answer, "premise: the administrator adds both targets");
+        assertEquals(host1, storedDatabase("rec-db").getHost(), "premise: the database target is stored as added");
+        assertEquals(sign1, storedWebhook("rec-hook").getSigningCredentialsId(), "premise: the webhook target is stored as added");
+        String addText = newRecordsText(before, "adding the targets");
+        assertTrue(addText.contains("rec-db") && addText.contains("rec-hook"), "the records name both targets: " + addText);
+        assertTrue(addText.contains("NOW") || lower(addText).contains("from now"), "the records name the start point: " + addText);
+        assertNoValues(addText, values, "adding the targets");
+
+        List<JSONObject> current = adminFormTargets(j);
+        before = configChanges().size();
+        ExportFixtures.Saved changed = crafted(j, "admin", f -> {
+            List<JSONObject> copy = copies(current);
+            for (JSONObject item : copy) {
+                if ("rec-db".equals(item.optString("name"))) {
+                    item.put("host", host2);
+                    item.put("port", "54330");
+                    item.put("database", db2);
+                    item.put("schema", schema2);
+                    item.put("tlsMode", "VERIFY_FULL");
+                    item.put("credentialsId", cred2);
+                } else if ("rec-hook".equals(item.optString("name"))) {
+                    item.put("credentialsId", url2);
+                    item.put("signingCredentialsId", sign2);
+                }
+            }
+            return withExportTargets(f, copy);
+        });
+        ChannelFixtures.assertSaved(changed.answer, "premise: the administrator changes both targets");
+        DatabaseExportTarget storedDb = storedDatabase("rec-db");
+        assertEquals(List.of(host2, 54330, db2, schema2, TlsMode.VERIFY_FULL, cred2),
+                List.of(storedDb.getHost(), storedDb.getPort(), storedDb.getDatabase(), storedDb.getSchema(), storedDb.getTlsMode(),
+                        storedDb.getCredentialsId()), "premise: every connection field of the database target changed");
+        assertEquals(List.of(url2, sign2), List.of(storedWebhook("rec-hook").getCredentialsId(), storedWebhook("rec-hook").getSigningCredentialsId()),
+                "premise: both credentials of the webhook target changed");
+        String changeText = newRecordsText(before, "changing the targets");
+        assertTrue(changeText.contains("rec-db") && changeText.contains("rec-hook"), "the records name both targets: " + changeText);
+        for (String field : new String[] {"host", "schema", "tlsMode", "credentialsId", "signingCredentialsId"}) {
+            assertTrue(lower(changeText).contains(lower(field)), "the records name the changed field " + field + ": " + changeText);
+        }
+        assertTrue(Pattern.compile("(?i)\\bport\\b").matcher(changeText).find(), "the records name the changed field port: " + changeText);
+        assertNoValues(changeText, values, "changing the targets");
+
+        List<JSONObject> last = adminFormTargets(j);
+        before = configChanges().size();
+        ExportFixtures.Saved removed = crafted(j, "admin", f -> withExportTargets(f, last.stream()
+                .filter(item -> !item.optString("name").startsWith("rec-")).map(item -> JSONObject.fromObject(item.toString()))
+                .collect(Collectors.toList())));
+        ChannelFixtures.assertSaved(removed.answer, "premise: the administrator removes both targets");
+        assertEquals(List.of("base-db", "base-hook"), storedNames().stream().sorted().collect(Collectors.toList()), "premise: both are removed");
+        String removeText = newRecordsText(before, "removing the targets");
+        assertTrue(removeText.contains("rec-db") && removeText.contains("rec-hook"), "the records name both targets: " + removeText);
+        assertNoValues(removeText, values, "removing the targets");
+    }
+
+    /**
+     * T-14-73 (security-42 S-42-09; contract section 3 {@code exportResend}: "400 for a month that
+     * is not retained", {@code exportRetry} and {@code exportResend}: "404 for an unknown target";
+     * design section 8 "Resend ... acts on the saved target, so a block not saved yet has none"): a
+     * default target delivers an M-3 run record; retention with a one-month period then deletes M-3
+     * (premise: {@code retainedMonths()} named M-3 before and does not after). The administrator's
+     * resend from M-3 and from next month each answer 400; with a second target set by
+     * {@code setExportTargets} but not saved (the state of a JCasC apply or a page save before
+     * {@code save()}), a resend and a retry naming it answer 404. None writes a CONFIG_CHANGE and
+     * none answers 500. Guard: the resend of this month for the saved target is accepted. Not
+     * covered: the startup window of S-42-09 itself (note 410).
+     */
+    @Test
+    public void t_14_73_resendThatCannotActIsAClientError() throws Exception {
+        YearMonth m3 = thisMonth().minusMonths(3);
+        String oldRun = ExportFixtures.pastRun("gone-old", m3);
+        install(webhook("gone-target", "hook", "sig"));
+        receiver.awaitAcknowledged(marker, "the M-3 run record", run(oldRun));
+        ExportFixtures.awaitCaughtUp("gone-target");
+        assertTrue(RecordExporter.get().retainedMonths().contains(m3), "premise: M-3 is a retained month: " + RecordExporter.get().retainedMonths());
+        cfg().setRetentionMonths(1);
+        cfg().save();
+        ExportFixtures.retention();
+        assertTrue(FileStore.get().listRunRecords(m3).isEmpty(), "premise: retention deleted M-3");
+        assertFalse(RecordExporter.get().retainedMonths().contains(m3), "premise: M-3 is no longer a retained month: "
+                + RecordExporter.get().retainedMonths());
+
+        String path = CONFIG_PAGE + "exportResend";
+        WebResponse ok = ChannelFixtures.postQuery(j, "admin", path, "target=gone-target&month=" + StoreDataFixtures.monthName(thisMonth()));
+        assertTrue(ok.getStatusCode() < 400, "guard: the resend of this month is accepted, got " + ok.getStatusCode());
+        int records = configChanges().size();
+
+        for (YearMonth month : new YearMonth[] {m3, thisMonth().plusMonths(1)}) {
+            WebResponse r = ChannelFixtures.postQuery(j, "admin", path, "target=gone-target&month=" + StoreDataFixtures.monthName(month));
+            assertEquals(400, r.getStatusCode(), "a resend from " + month + ", which is not retained, is a client error");
+        }
+        cfg().setExportTargets(list(webhook("gone-target", "hook", "sig"), paused(webhook("not-saved", "hook", "sig"))));
+        WebResponse resend = ChannelFixtures.postQuery(j, "admin", path, "target=not-saved&month=" + StoreDataFixtures.monthName(thisMonth()));
+        assertEquals(404, resend.getStatusCode(), "a resend of a target that is not saved yet is 404, never 500");
+        WebResponse retry = ChannelFixtures.postQuery(j, "admin", CONFIG_PAGE + "exportRetry", "target=not-saved");
+        assertEquals(404, retry.getStatusCode(), "a retry of a target that is not saved yet is 404, never 500");
+        assertEquals(records, configChanges().size(), "refused resends write no CONFIG_CHANGE");
+    }
+
     // ------------------------------------------------------------------ helpers
+
+    /** The stored database target named {@code name}. */
+    private static DatabaseExportTarget storedDatabase(String name) {
+        return (DatabaseExportTarget) cfg().getExportTargets().stream().filter(t -> name.equals(t.getName())).findFirst()
+                .orElseThrow(() -> new AssertionError("no stored target " + name + ": " + storedNames()));
+    }
+
+    /** The stored webhook target named {@code name}. */
+    private static WebhookExportTarget storedWebhook(String name) {
+        return (WebhookExportTarget) cfg().getExportTargets().stream().filter(t -> name.equals(t.getName())).findFirst()
+                .orElseThrow(() -> new AssertionError("no stored target " + name + ": " + storedNames()));
+    }
+
+    /** The text of the CONFIG_CHANGE records written since there were {@code before}; fails unless there is one by admin. */
+    private static String newRecordsText(int before, String what) {
+        List<ChangeRecord> all = configChanges();
+        assertTrue(all.size() > before, what + " writes a CONFIG_CHANGE");
+        List<ChangeRecord> fresh = all.subList(before, all.size());
+        for (ChangeRecord r : fresh) {
+            assertEquals("admin", r.getUser(), what + ": the record names the administrator: " + recordText(r));
+        }
+        return fresh.stream().map(ExportFixtures::recordText).collect(Collectors.joining("\n"));
+    }
+
+    private static void assertNoValues(String text, List<String> values, String what) {
+        for (String value : values) {
+            assertFalse(text.toLowerCase(Locale.ROOT).contains(value.toLowerCase(Locale.ROOT)),
+                    what + ": a CONFIG_CHANGE holds field names only, never the value '" + value + "': " + text);
+        }
+    }
 
     private void assertNoSecrets(String text) {
         for (String secret : new String[] {signingSecret, marker, "127.0.0.1:" + receiver.port(), "unused-password"}) {

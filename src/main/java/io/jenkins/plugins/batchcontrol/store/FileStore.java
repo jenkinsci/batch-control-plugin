@@ -1075,6 +1075,21 @@ public final class FileStore implements Store {
         return loadXmlEntity(incidentDir(), id, Incident.class, Incident::getId, "incident");
     }
 
+    /**
+     * The ids of the incidents {@code month}'s index lists, without loading their files (D-89: the
+     * retention hold asks which incidents a month bucket holds, docs/DESIGN-RECORD-EXPORT.md
+     * section 10).
+     */
+    List<String> incidentIdsOf(YearMonth month) {
+        List<String> ids = new ArrayList<>();
+        for (String id : parseLines(incidentIndexDir(), month, json -> optString(json, "id"))) {
+            if (id != null) {
+                ids.add(id);
+            }
+        }
+        return ids;
+    }
+
     @Override
     public List<Incident> listIncidents(YearMonth month) {
         List<Incident> incidents = new ArrayList<>();
@@ -1224,7 +1239,16 @@ public final class FileStore implements Store {
      */
     @Override
     public boolean deleteMonth(YearMonth month) {
+        return deleteMonth(month, id -> { });
+    }
+
+    /**
+     * {@link #deleteMonth(YearMonth)}, telling {@code deletedIncident} the id of each incident whose
+     * file it deleted (D-89: the record exporter forgets what it knew about it, security-42 S-42-08).
+     */
+    boolean deleteMonth(YearMonth month, Consumer<String> deletedIncident) {
         Objects.requireNonNull(month, "month");
+        Objects.requireNonNull(deletedIncident, "deletedIncident");
         boolean deleted = false;
         try {
             Path indexFile = PathCodec.resolveUnder(incidentIndexDir(), monthFileName(month));
@@ -1235,8 +1259,9 @@ public final class FileStore implements Store {
                     while (reader.next()) {
                         String id = scanner.scan(reader.buffer(), reader.offset(), reader.length())
                                 ? scanner.optString(K_ID, false) : null;
-                        if (id != null) {
-                            deleted |= deleteIncidentXml(id);
+                        if (id != null && deleteIncidentXml(id)) {
+                            deleted = true;
+                            deletedIncident.accept(id);
                         }
                     }
                     if (reader.oversized() > 0) {
@@ -1279,7 +1304,7 @@ public final class FileStore implements Store {
 
     @Override
     public RetentionResult deleteClosedEntitiesBefore(Instant cutoff) {
-        return deleteClosedEntitiesBefore(cutoff, entity -> false);
+        return deleteClosedEntitiesBefore(cutoff, entity -> false, entity -> { });
     }
 
     /**
@@ -1287,11 +1312,13 @@ public final class FileStore implements Store {
      * (D-89, docs/DESIGN-RECORD-EXPORT.md section 10: one a record export target has not
      * acknowledged yet). {@code keep} is asked with {@code <entity>/<id>}, the entity named as
      * record export names it ({@code runRequest}, {@code grantRequest}, {@code activationRequest},
-     * {@code grant}).
+     * {@code grant}); {@code deleted} is told each such reference whose file was deleted
+     * (security-42 S-42-08).
      */
-    RetentionResult deleteClosedEntitiesBefore(Instant cutoff, Predicate<String> keep) {
+    RetentionResult deleteClosedEntitiesBefore(Instant cutoff, Predicate<String> keep, Consumer<String> deleted) {
         Objects.requireNonNull(cutoff, "cutoff");
         Objects.requireNonNull(keep, "keep");
+        Objects.requireNonNull(deleted, "deleted");
         EntityIndex idx = index();
         int runRequests = 0;
         for (EntityIndex.RunEntry entry : new ArrayList<>(idx.runRequests.values())) {
@@ -1314,6 +1341,7 @@ public final class FileStore implements Store {
                 // The id is a store identifier: the request was just loaded under it (S-39-01).
                 if (deleteFile(PathCodec.resolveId(runRequestDir(), id, ".xml"), "run request " + id)) {
                     runRequests++;
+                    deleted.accept("runRequest/" + id);
                 }
             }
             idx.runRequests.remove(id);
@@ -1331,16 +1359,17 @@ public final class FileStore implements Store {
                 if (fresh == null || !fresh.endedAt().isBefore(cutoff)) {
                     continue;
                 }
-                if (keep.test("grant/" + id)) {
-                    continue;
-                }
                 if (!grant.getChangedItems().isEmpty()) {
                     // D-58a (5): the "changed under a grant" state never lapses through retention;
                     // the grant file is kept until every item on it has been reviewed or deleted.
                     continue;
                 }
+                if (keep.test("grant/" + id)) {
+                    continue;
+                }
                 if (deleteFile(PathCodec.resolveId(grantDir(), id, ".xml"), "grant " + id)) {
                     grantIds.add(id);
+                    deleted.accept("grant/" + id);
                 }
             }
             idx.grants.remove(id);
@@ -1368,6 +1397,7 @@ public final class FileStore implements Store {
                 }
                 if (deleteFile(PathCodec.resolveId(grantRequestDir(), id, ".xml"), "grant request " + id)) {
                     grantRequests++;
+                    deleted.accept("grantRequest/" + id);
                 }
             }
             idx.grantRequests.remove(id);
@@ -1391,6 +1421,7 @@ public final class FileStore implements Store {
                 if (deleteFile(PathCodec.resolveId(activationRequestDir(), id, ".xml"),
                         "activation request " + id)) {
                     activationRequests++;
+                    deleted.accept("activationRequest/" + id);
                 }
             }
             idx.activationRequests.remove(id);
@@ -2413,6 +2444,54 @@ public final class FileStore implements Store {
                 // Deleted between listing and reading; skip.
             } catch (IOException | RuntimeException e) {
                 warnSkipped(what, file, e);
+            }
+        }
+    }
+
+    /**
+     * Every exported entity stored now, read one file at a time and handed to {@code consumer}
+     * (the D-89 snapshot pass, security-42 S-42-08: no list of every entity is held). Unreadable
+     * files are skipped, as by the listings.
+     */
+    void forEachEntity(Consumer<Object> consumer) {
+        forEachEntity(null, consumer);
+    }
+
+    /**
+     * {@link #forEachEntity(Consumer)}, limited to the files last modified before {@code before}
+     * when it is not {@code null} (D-89: the transition map is set from the entity files, and the
+     * newer ones are left to the startup reconciliation, which reads the files modified at or
+     * after that time; docs/DESIGN-RECORD-EXPORT.md section 5).
+     */
+    void forEachEntity(@CheckForNull Instant before, Consumer<Object> consumer) {
+        eachEntity(runRequestDir(), RunRequest.class, "run request", before, consumer);
+        eachEntity(grantRequestDir(), GrantRequest.class, "grant request", before, consumer);
+        eachEntity(activationRequestDir(), ActivationRequest.class, "activation request", before, consumer);
+        eachEntity(grantDir(), Grant.class, "grant", before, consumer);
+        eachEntity(activationDir(), ActivationState.class, "activation state", before, consumer);
+        eachEntity(incidentDir(), Incident.class, "incident", before, consumer);
+    }
+
+    private void eachEntity(Path dir, Class<?> type, String what, @CheckForNull Instant before, Consumer<Object> consumer) {
+        for (Path file : listXmlFiles(dir, what)) {
+            Path fileName = file.getFileName();
+            if (fileName == null || endsWithIgnoreCase(fileName.toString(), VALUES_SUFFIX)) {
+                continue; // typed values, read only through loadRunRequestValues (D-74)
+            }
+            Object entity;
+            try {
+                if (before != null && !Files.getLastModifiedTime(file).toInstant().isBefore(before)) {
+                    continue;
+                }
+                entity = readXml(file, type, what);
+            } catch (NoSuchFileException e) {
+                continue; // deleted between listing and reading
+            } catch (IOException | RuntimeException e) {
+                warnSkipped(what, file, e);
+                continue;
+            }
+            if (type.isInstance(entity)) {
+                consumer.accept(entity);
             }
         }
     }

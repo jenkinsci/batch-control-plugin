@@ -6,7 +6,15 @@
   The tables and their columns are fixed and versioned; the plugin creates them when the role may,
   or a database administrator creates them from the scripts in the user guide.
   <p>
-    This kind needs the PostgreSQL API plugin, which carries the driver. Without it, a saved
-    database target stays in the list and its status says that the plugin is not installed.
+    PostgreSQL cannot store the character U+0000 in <code>text</code> or <code>jsonb</code>. The
+    plugin writes U+FFFD (the replacement character) in its place, so such a character in a record
+    never stops the target. The event keeps its id, so sending it again is still recognised as a
+    duplicate.
+  </p>
+  <p>
+    This kind needs the PostgreSQL API plugin, which carries the driver, with driver 42.7.11 or later
+    (see <b>TLS mode</b>). Without the plugin, a saved database target stays in the list and its
+    status says that the plugin is not installed; with an older driver, the status says that the
+    driver is too old.
   </p>
 </div>

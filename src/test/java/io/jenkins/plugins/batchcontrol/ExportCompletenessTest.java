@@ -1,16 +1,21 @@
 package io.jenkins.plugins.batchcontrol;
 
 import hudson.model.FreeStyleProject;
+import hudson.model.Item;
+import hudson.model.User;
 import io.jenkins.plugins.batchcontrol.config.BatchControlGlobalConfiguration;
 import io.jenkins.plugins.batchcontrol.config.BatchControlJobProperty;
 import io.jenkins.plugins.batchcontrol.model.ActivationRequest;
 import io.jenkins.plugins.batchcontrol.model.Grant;
 import io.jenkins.plugins.batchcontrol.model.Incident;
+import io.jenkins.plugins.batchcontrol.model.IncidentStatus;
 import io.jenkins.plugins.batchcontrol.model.RequestStatus;
+import io.jenkins.plugins.batchcontrol.ops.IncidentService;
 import io.jenkins.plugins.batchcontrol.ops.export.ExportCategory;
 import io.jenkins.plugins.batchcontrol.policy.ActivationService;
 import io.jenkins.plugins.batchcontrol.policy.GrantRequestService;
 import io.jenkins.plugins.batchcontrol.policy.RunRequestService;
+import io.jenkins.plugins.batchcontrol.security.BatchControlPermissions;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -22,12 +27,14 @@ import java.util.TreeSet;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
+import jenkins.model.Jenkins;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.jvnet.hudson.test.JenkinsRule;
+import org.jvnet.hudson.test.MockAuthorizationStrategy;
 import org.jvnet.hudson.test.junit.jupiter.WithJenkins;
 
 import static io.jenkins.plugins.batchcontrol.ExportFixtures.about;
@@ -74,7 +81,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * incident, reaches the target as an event with a stable eventId ...; request decisions carry the
  * status transition. With no target no outbox is written and no connection is made", and the
  * categories a target selects (design sections 3, 6 and 8). Matrix rows T-14-04, T-14-05, T-14-11,
- * T-14-12 and T-14-23 (note 408).
+ * T-14-12 and T-14-23 (note 408), and the transitions at the start of capture T-14-81 and T-14-82
+ * (spec-review-d89 SG-D89-07, note 412).
  *
  * <p>Every target is a webhook on the loopback receiver of {@link ExportFixtures}, which records the
  * batches it acknowledged.
@@ -364,6 +372,113 @@ public class ExportCompletenessTest {
                 "the [REQUEST, ENTITY] target receives the incident");
         assertEquals(new TreeSet<>(List.of("CHANGE", "ENTITY", "REQUEST", "RUN")), categories(receiver.acknowledged(mAll)),
                 "guard: a target with every category receives all four from the same workload");
+    }
+
+    // ================================================================== note 412 (spec-review-d89 SG-D89-07)
+
+    /**
+     * T-14-81 (criterion 1 "request decisions carry the status transition"; design section 5 as
+     * amended in 2d09e8f7: "When capture starts, because the first target is added ..., the map is
+     * set from the entity files as they are then ... only a real creation has no from";
+     * SG-D89-07 (i)): u1's run request is created while no target exists (premise: no
+     * {@code export/} directory). After the first target is added and has sent it as a SNAPSHOT,
+     * u1 changes its approvers to a1 and a2 and a1 approves it. The approver change arrives as an
+     * UPSERT with {@code from: PENDING, to: PENDING} (not as a creation) and the approval with
+     * {@code from: PENDING, to: APPROVED}. Guard: a request created after the target was added has
+     * a creation event with {@code to: PENDING} and no {@code from}, so the row can tell an absent
+     * {@code from} from a present one.
+     */
+    @Test
+    public void t_14_81_requestPendingBeforeTheFirstTargetKeepsItsFrom() throws Exception {
+        String m = ChannelFixtures.marker("before");
+        ChannelFixtures.secretText("hook", receiver.url(m));
+        allowSecondApprover();
+        runControl(true);
+        FreeStyleProject job = controlledJob(j, "pre-batch");
+        String earlier = runRequest(job, "pending before any target");
+        assertFalse(Files.exists(ExportFixtures.exportDir()), "premise: no target yet, so capture has not started");
+
+        install(webhook("first-target", "hook", "sig"));
+        receiver.awaitAcknowledged(m, "premise: the pending request as a snapshot",
+                about("runRequest", earlier).and(e -> "SNAPSHOT".equals(op(e))));
+        awaitCaughtUp("first-target");
+        String later = runRequest(job, "created while the target exists");
+        as("u1", () -> {
+            RunRequestService.get().changeApprovers(earlier, List.of("a1", "a2"));
+            return null;
+        });
+        approve(earlier);
+
+        Map<String, Object> created = receiver.awaitAcknowledged(m, "guard: the creation made with the target",
+                transition("runRequest", later, "PENDING"));
+        assertNull(from(created), "guard: a real creation has no from: " + ExportFixtures.brief(created));
+        Map<String, Object> changed = receiver.awaitAcknowledged(m, "the approver change",
+                about("runRequest", earlier).and(e -> "UPSERT".equals(op(e)) && "PENDING".equals(to(e))
+                        && String.valueOf(data(e).get("approvers")).contains("a2")));
+        assertEquals("PENDING", from(changed), "an approver change of a request pending before the first target is not a creation: "
+                + ExportFixtures.brief(changed));
+        Map<String, Object> approved = receiver.awaitAcknowledged(m, "the approval", transition("runRequest", earlier, "APPROVED"));
+        assertEquals("PENDING", from(approved), "the decision on a request pending before the first target carries from PENDING: "
+                + ExportFixtures.brief(approved));
+    }
+
+    /**
+     * T-14-82 (design section 5 as amended: "a from is always the status at the last captured
+     * change or at the start of capture, never a status from before a period that was not
+     * captured"; SPEC section 4 Incident: OPEN -> ACKNOWLEDGED -> RESOLVED; SG-D89-07 (ii)): a failed
+     * build opens an incident while a first target exists, which receives it with {@code to: OPEN}
+     * (premise). The target is removed; the incident is acknowledged while no target exists; a
+     * second target is added and receives the incident as a SNAPSHOT with status ACKNOWLEDGED
+     * (premise). The incident is then resolved: the second target receives the resolution with
+     * {@code from: ACKNOWLEDGED, to: RESOLVED}, and no event for the incident with {@code from: OPEN}
+     * (OPEN -> RESOLVED is no pair of SPEC section 4). T-14-83 is the same across a restart.
+     */
+    @Test
+    public void t_14_82_fromIsNeverAStatusFromBeforeAPeriodWithoutTarget() throws Exception {
+        String mFirst = ChannelFixtures.marker("firstcap");
+        String mSecond = ChannelFixtures.marker("secondcap");
+        ChannelFixtures.secretText("first-hook", receiver.url(mFirst));
+        ChannelFixtures.secretText("second-hook", receiver.url(mSecond));
+        runControl(true);
+        install(webhook("first-capture", "first-hook", "sig"));
+        String id = failingBuild(j, "gap-failing", "opened while the first target exists").getId();
+        receiver.awaitAcknowledged(mFirst, "premise: the incident is exported as OPEN", transition("incident", id, "OPEN"));
+        awaitCaughtUp("first-capture");
+
+        install();
+        ExportFixtures.acknowledgeIncident(id);
+        assertEquals(IncidentStatus.ACKNOWLEDGED, IncidentService.get().load(id).getStatus(), "premise: acknowledged with no target");
+        install(webhook("second-capture", "second-hook", "sig"));
+        Map<String, Object> snapshot = receiver.awaitAcknowledged(mSecond, "premise: the incident as a snapshot",
+                about("incident", id).and(e -> "SNAPSHOT".equals(op(e))));
+        assertEquals("ACKNOWLEDGED", text(data(snapshot), "status"), "premise: the snapshot carries ACKNOWLEDGED");
+        awaitCaughtUp("second-capture");
+        ExportFixtures.resolveIncident(id);
+
+        Map<String, Object> resolved = receiver.awaitAcknowledged(mSecond, "the resolution", transition("incident", id, "RESOLVED"));
+        assertEquals("ACKNOWLEDGED", from(resolved), "the resolution starts at the status when capture started again, never at OPEN: "
+                + ExportFixtures.brief(resolved));
+        assertEquals(0, count(receiver.sent(mSecond), about("incident", id).and(e -> "OPEN".equals(from(e)))),
+                "no event pairs OPEN with a later status after a period without target:" + briefAll(receiver.sent(mSecond)));
+    }
+
+    /**
+     * Adds a2 as a second approver ({@link ExportFixtures#secure}'s users plus a2 with
+     * BatchControl/Approve; the approver list [a1, a2]).
+     */
+    private void allowSecondApprover() throws Exception {
+        j.jenkins.setAuthorizationStrategy(new MockAuthorizationStrategy()
+                .grant(Jenkins.ADMINISTER).everywhere().to("admin")
+                .grant(Jenkins.READ, Item.READ, BatchControlPermissions.MANAGE).everywhere().to("manager")
+                .grant(Jenkins.READ).everywhere().to("reader")
+                .grant(Jenkins.READ, Item.READ, Item.BUILD, BatchControlPermissions.REQUEST,
+                        BatchControlPermissions.REQUEST_GRANT).everywhere().to("u1")
+                .grant(Jenkins.READ, Item.READ, BatchControlPermissions.APPROVE).everywhere().to("a1", "a2")
+                .grant(Jenkins.READ, Item.READ, BatchControlPermissions.VIEW_HISTORY).everywhere().to("viewer"));
+        User.getById("a2", true);
+        BatchControlGlobalConfiguration cfg = BatchControlGlobalConfiguration.get();
+        cfg.setApprovers(List.of("a1", "a2"));
+        cfg.save();
     }
 
     // ------------------------------------------------------------------ helpers

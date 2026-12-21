@@ -1,6 +1,7 @@
 package io.jenkins.plugins.batchcontrol.ops.export;
 
 import com.cloudbees.plugins.credentials.CredentialsProvider;
+import com.cloudbees.plugins.credentials.CredentialsScope;
 import com.cloudbees.plugins.credentials.common.StandardCredentials;
 import com.cloudbees.plugins.credentials.common.StandardListBoxModel;
 import com.cloudbees.plugins.credentials.common.StandardUsernamePasswordCredentials;
@@ -171,6 +172,16 @@ public class DatabaseExportTarget extends ExportTarget {
     }
 
     @Override
+    protected void typeSettings(Map<String, Object> settings) {
+        settings.put("host", host);
+        settings.put("port", port);
+        settings.put("database", database);
+        settings.put("schema", getSchema());
+        settings.put("tlsMode", getTlsMode());
+        settings.put("credentialsId", credentialsId);
+    }
+
+    @Override
     protected Object readResolve() {
         super.readResolve();
         if (schema == null) {
@@ -185,6 +196,10 @@ public class DatabaseExportTarget extends ExportTarget {
     @Extension
     @Symbol("database")
     public static class DescriptorImpl extends ExportTargetDescriptor {
+
+        /** The warning of {@link #doCheckCredentialsId} for a Global credential (security-42 S-42-05, as D-88 A4). */
+        static final String GLOBAL_WARNING = "This credential has scope Global, so any job can read the database password"
+                + " and write to the copy as this role. Use a credential with scope System.";
 
         @NonNull
         @Override
@@ -302,8 +317,9 @@ public class DatabaseExportTarget extends ExportTarget {
         }
 
         /**
-         * The credential: a Username with password credential of the system store. Read-only (only
-         * its type is read); OK without {@code Overall/Administer}.
+         * The credential: a Username with password credential of the system store, not of scope
+         * Global (security-42 S-42-05: any job could read it through {@code withCredentials}).
+         * Read-only (only its type and scope are read); OK without {@code Overall/Administer}.
          */
         @Restricted(NoExternalUse.class)
         @POST
@@ -319,13 +335,20 @@ public class DatabaseExportTarget extends ExportTarget {
             if (found == null) {
                 return FormValidation.warning("This credential was not found.");
             }
-            return found instanceof StandardUsernamePasswordCredentials ? FormValidation.ok()
-                    : FormValidation.warning("This credential is not a Username with password credential.");
+            if (!(found instanceof StandardUsernamePasswordCredentials)) {
+                return FormValidation.warning("This credential is not a Username with password credential.");
+            }
+            return found.getScope() == CredentialsScope.GLOBAL ? FormValidation.warning(GLOBAL_WARNING) : FormValidation.ok();
         }
 
         /**
-         * Test connection (contract section 3): connects with the values of the block, saved or not,
-         * and reports the TLS mode, the table version and whether the role may write. Writes nothing.
+         * Test connection (contract section 3; design sections 8 and 11 "Privileges"): connects with
+         * the values of the block, saved or not, and reports the TLS mode, the table version (or
+         * "none yet" and whether the role may create the tables), each right the role lacks of those
+         * the writer uses (USAGE on the schema, SELECT on every {@code bc_*} table, INSERT on every
+         * {@code bc_*} table except {@code bc_schema_version}, UPDATE on the current tables), and the
+         * rights it should not have (DELETE or TRUNCATE on any table, UPDATE on {@code bc_event} or a
+         * history table). Writes nothing; never shows the password ({@link DatabaseWriter#test}).
          */
         @Restricted(NoExternalUse.class)
         @RequirePOST

@@ -12,7 +12,8 @@ import org.kohsuke.accmod.restrictions.NoExternalUse;
 /**
  * D-89: Manage Jenkins says which target keeps which month from retention
  * (docs/DESIGN-RECORD-EXPORT.md section 10). Active while a month that retention would delete is
- * held; the message ({@code message.jelly}) names the months and the targets.
+ * held, or while retention keeps a closed entity for a target although no month is held
+ * (SG-D89-11); the message ({@code message.jelly}) names the months, the entities and the targets.
  */
 @Extension
 @Restricted(NoExternalUse.class)
@@ -25,14 +26,22 @@ public class ExportRetentionHeldMonitor extends AdministrativeMonitor {
 
     @Override
     public boolean isActivated() {
-        return !getHeld().isEmpty();
+        return !getHeld().isEmpty() || !getHeldEntities().isEmpty();
     }
 
-    /** The months older than the retention period that targets hold, oldest first, with the targets' names. */
+    /**
+     * The months older than the retention period that targets hold, oldest first, with the targets'
+     * names ({@link RecordExporter#heldMonths()}, which names no other month).
+     */
     public Map<YearMonth, List<String>> getHeld() {
-        Map<YearMonth, List<String>> held = RecordExporter.get().heldMonths();
-        YearMonth oldestKept = RecordExporter.currentMonth().minusMonths(RecordExporter.retentionMonths());
-        held.keySet().removeIf(m -> !m.isBefore(oldestKept));
-        return held;
+        return RecordExporter.get().heldMonths();
+    }
+
+    /**
+     * Target name to the number of closed entities, incidents included, that retention keeps for it
+     * ({@link RecordExporter#heldEntities()}); names a target also while it holds no month.
+     */
+    public Map<String, Integer> getHeldEntities() {
+        return RecordExporter.get().heldEntities();
     }
 }

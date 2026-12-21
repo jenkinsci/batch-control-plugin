@@ -15,6 +15,11 @@ final class PostgresConnector {
     private PostgresConnector() {
     }
 
+    /** Whether the driver knows the connection property {@code name} (an older driver ignores one it does not know). */
+    static boolean knows(String name) {
+        return org.postgresql.PGProperty.forName(name) != null;
+    }
+
     static Connection connect(String url, Properties properties) throws SQLException {
         Connection c = new org.postgresql.Driver().connect(url, properties);
         if (c == null) {

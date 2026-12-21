@@ -1,11 +1,14 @@
 <?jelly escape-by-default='true'?>
 <!-- D-89 (docs/DESIGN-RECORD-EXPORT.md section 7 "Warning"): the record export targets that are
-     behind: three batches in a row failed, or the oldest unsent event is older than the limit
-     (ExportBehindMonitor#getTargets, each an ExportStatus). The words of each line come from
-     ui.ExportScreens (reached through the root action: j:invokeStatic cannot see plugin classes in a
-     real Jenkins): the time the failures began, how many batches in a row, the last failure (an HTTP
-     status, an SQL state or a fixed failure kind, never a URL or a secret) and the age of the oldest
-     unsent record. The target name is administrator-entered text: escaped by default, never raw.
+     behind: three batches in a row failed, a batch has been failing for longer than the limit, or a
+     newer table version stopped the target (ExportBehindMonitor#getTargets, each an ExportStatus).
+     The words of each line come from ui.ExportScreens (reached through the root action:
+     j:invokeStatic cannot see plugin classes in a real Jenkins): the time the failures began, how
+     many batches in a row, the last failure (an HTTP status, an SQL state or a fixed failure kind,
+     never a URL or a secret), how long the batch now being retried has been failing (from its first
+     failed attempt, counted again after a restart; SG-D89-10) and, for a stopped target, that it
+     makes no attempt until Retry now, a save or a restart (SG-D89-06). The target name is
+     administrator-entered text: escaped by default, never raw.
      As the D-88 channel warning: no block starts with a p, and the button goes to the Batch Control
      configuration, where the targets are; the monitor is shown to administrators only. -->
 <j:jelly xmlns:j="jelly:core" xmlns:l="/lib/layout">

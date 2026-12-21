@@ -69,21 +69,29 @@
         <f:number min="1"
                   value="${bcTyped != null and bcTyped.has('retentionMonths') ? bcTyped.getString('retentionMonths') : null}"/>
       </f:entry>
-      <!-- D-89 (docs/DESIGN-RECORD-EXPORT.md sections 8 and 10): below "Retention period", the
-           months older than the period that retention keeps because a record export target has
-           not received them, with the targets holding each (the retention-held warning's own list,
-           through ui.ExportScreens). Shown to everyone who may open this page; target names are
+      <!-- D-89 (docs/DESIGN-RECORD-EXPORT.md sections 8 and 10): below "Retention period", what
+           retention keeps because a record export target has not received it: the months older
+           than the period, with the targets holding each, and, per target, the closed requests,
+           grants and incidents the last retention run kept for it, which names a target also while
+           it holds no month (SG-D89-11). The retention-held warning's own lists, through
+           ui.ExportScreens, in the warning's own sentences, so this page and Manage Jenkins say
+           the same thing. Shown to everyone who may open this page; target names are
            administrator-entered text, escaped by default. -->
       <j:set var="bcExportScreens" value="${app.getExtensionList('io.jenkins.plugins.batchcontrol.action.BatchControlRootAction').get(0).exportScreens()}"/>
-      <j:set var="bcHeldMonths" value="${bcExportScreens.heldMonths}"/>
-      <j:if test="${!empty(bcHeldMonths)}">
+      <j:if test="${bcExportScreens.retentionHeld}">
         <div class="jenkins-description" data-batch-control-export-held="true">
-          <j:forEach var="bcHeld" items="${bcHeldMonths}">
+          <j:forEach var="bcHeld" items="${bcExportScreens.heldMonths}">
             <div>
               Retention is keeping <strong>${bcHeld.month}</strong> for record export
               ${bcHeld.names.size() == 1 ? 'target' : 'targets'}
               <j:forEach var="bcHolder" items="${bcHeld.names}" varStatus="bcHolderStatus"><strong>${bcHolder}</strong><j:if test="${!bcHolderStatus.last}">, </j:if></j:forEach>,
               which ${bcHeld.names.size() == 1 ? 'has' : 'have'} not received it yet.
+            </div>
+          </j:forEach>
+          <j:forEach var="bcHeldEntities" items="${bcExportScreens.heldEntities}">
+            <div>
+              At its last run, retention kept ${bcHeldEntities.what} for record export target
+              <strong>${bcHeldEntities.name}</strong>, which has not received ${bcHeldEntities.pronoun} yet.
             </div>
           </j:forEach>
         </div>

@@ -69,7 +69,8 @@ import static org.junit.jupiter.api.Assertions.fail;
  * connection, a connect timeout, an unknown host) and to 429 and 5xx, as SPEC 13 says "a channel
  * receives each subscribed event once": T-13-68 and T-13-69 now expect one attempt, T-13-122 shows
  * the retries of a refused connection, T-13-125 the cap of R5, and T-13-119 and T-13-121 the
- * queued deliveries of a changed or removed channel (R2).
+ * queued deliveries of a changed or removed channel (R2). T-13-133 (spec-review-d89 SG-D89-01,
+ * note 412) shows that record export's loopback proxy bypass does not reach the channels.
  *
  * <p>Waits are shortened with the contract's tunables (connect 2 s, request 5 s unless a row says
  * otherwise, retries after 50 ms and 50 ms) and restored after each row. The plugin clock is not
@@ -458,6 +459,43 @@ public class ChannelDeliveryTest {
             assertEquals(UserAgentURLConnectionDecorator.getUserAgent(), viaProxy.header("User-Agent"), "the Jenkins User-Agent is sent");
             receiver.await(mDirect, id);
             assertTrue(proxy.hits(mDirect).isEmpty(), "guard: a no-proxy host is reached directly");
+        }
+    }
+
+    /**
+     * T-13-133 (SPEC 13 criterion 5 "uses the Jenkins proxy"; spec-review-d89 SG-D89-01; the main
+     * session's ruling and docs/DESIGN-RECORD-EXPORT.md section 7 as amended in 2d09e8f7: the
+     * loopback bypass is record export's only, "D-88 channels keep the proxy for every URL"): the
+     * Jenkins proxy names no no-proxy host (premise). A generic channel whose URL is
+     * {@code http://127.0.0.1:<port>/hooks/...} is posted through that proxy: the proxy receives the
+     * absolute loopback URL with the request, and the loopback receiver receives nothing for it.
+     * Premise: the proxy is in use at all (a channel to {@code hooks.example.invalid} reaches it, as
+     * in T-13-71). T-13-71 cannot tell the two behaviours apart, because it names 127.0.0.1 as a
+     * no-proxy host; T-14-72 is the export twin, where the loopback URL is posted directly.
+     */
+    @Test
+    public void t_13_133_loopbackChannelStillGoesThroughTheJenkinsProxy() throws Exception {
+        try (ChannelFixtures.Receiver proxy = new ChannelFixtures.Receiver()) {
+            j.jenkins.proxy = new ProxyConfiguration("127.0.0.1", proxy.port());
+            String noProxy = j.jenkins.proxy.getNoProxyHost();
+            assertTrue(noProxy == null || noProxy.isBlank(), "premise: no host is excluded from the Jenkins proxy: " + noProxy);
+            String mProxied = marker("proxied");
+            String mLoopback = marker("loopback");
+            secretText("proxied-hook", "http://hooks.example.invalid/hooks/" + mProxied);
+            install(new GenericWebhookChannel("proxied", "proxied-hook"), channel("loopback", mLoopback));
+            String id = submit();
+
+            proxy.await(mProxied, id); // premise: the Jenkins proxy is in use
+            eventually("the loopback channel's delivery reaches the proxy or the receiver",
+                    () -> !proxy.hits(mLoopback, id).isEmpty() || !receiver.hits(mLoopback, id).isEmpty());
+            assertTrue(receiver.hits(mLoopback).isEmpty(),
+                    "a D-88 channel to a loopback URL must not bypass the Jenkins proxy (SPEC 13 criterion 5): the receiver was"
+                            + " reached directly: " + receiver.hits(mLoopback).stream().map(h -> h.uri).collect(Collectors.toList()));
+            Hit viaProxy = proxy.await(mLoopback, id);
+            assertTrue(viaProxy.uri.startsWith(receiver.url(mLoopback)),
+                    "the proxy receives the absolute loopback URL: " + viaProxy.uri);
+        } finally {
+            j.jenkins.proxy = null;
         }
     }
 

@@ -66,7 +66,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * The database kind of record export target against a real PostgreSQL (SPEC item 14, D-89 criteria
  * 2, 4, 5, 8 and 9; design sections 7, 8 and 11). Matrix rows T-14-17, T-14-26, T-14-35, T-14-48 and
- * T-14-54 .. T-14-59 (note 408).
+ * T-14-54 .. T-14-59 (note 408), T-14-80 (a newer table version stops the target,
+ * spec-review-d89 SG-D89-06, note 412) and T-14-93 (a job created again keeps both runs in
+ * {@code bc_run}, e2e-24 F-2, note 412).
  *
  * <p>One embedded PostgreSQL (zonky embedded-postgres, no Docker) serves the whole class; each row
  * creates its own database, so rows never see each other's tables. The server has no TLS and trusts
@@ -199,7 +201,10 @@ public class ExportDatabaseTest {
      * but no CREATE on an empty schema. Test connection with its credential is not {@code ok} and
      * mentions "create"; a target with it is NOT_DELIVERED and the schema stays empty while a run is
      * made. After {@code GRANT CREATE} the tables appear and the run made earlier reaches
-     * {@code bc_run} (nothing lost). Guard: the same Test connection is {@code ok} after the grant.
+     * {@code bc_run} (nothing lost). Guard: after the grant the same Test connection no longer fails;
+     * since the role created the tables it owns them and may delete their rows, so it is the
+     * security-42 S-42-05 {@code warning} naming DELETE (T-14-70; matrix note 410 changed this guard
+     * from {@code ok}).
      */
     @Test
     public void t_14_55_roleWithoutCreateIsReportedAndLosesNothing() throws Exception {
@@ -224,7 +229,11 @@ public class ExportDatabaseTest {
         awaitCount("the run made before the grant reaches bc_run", db, 1, "SELECT count(*) FROM nocreate.bc_run WHERE run_id = ?", runId);
         awaitCaughtUp("limited");
         WebResponse after = ChannelFixtures.postQuery(j, "admin", testConnection(), query);
-        assertEquals("ok", validationKind(after), "guard: after the grant Test connection is ok: " + visible(after.getContentAsString()));
+        // S-42-05 (T-14-70, note 410): a role that created the tables owns them, so it may DELETE; Test connection says so
+        assertEquals("warning", validationKind(after), "guard: after the grant Test connection no longer fails, and warns that the role"
+                + " owning the tables may delete rows: " + visible(after.getContentAsString()));
+        assertTrue(lower(visible(after.getContentAsString())).contains("delete"), "the warning names DELETE: "
+                + visible(after.getContentAsString()));
     }
 
     /**
@@ -251,6 +260,119 @@ public class ExportDatabaseTest {
         assertEquals(Set.of("bc_schema_version"), pg.tables(db, SCHEMA), "nothing is created next to newer tables");
         assertEquals(List.of("2"), pg.query(db, "SELECT version FROM " + SCHEMA + ".bc_schema_version").stream()
                 .map(r -> r.get("version")).toList(), "the writer never migrates down");
+    }
+
+    /** A quiet period of at least five backoff periods of this class (100, 200, 400 ms, the last repeating). */
+    private static final long STOPPED_QUIET_MS = 2_000;
+
+    /**
+     * T-14-80 (design section 7 as amended in 2d09e8f7: a newer version "stops the target ... It
+     * stays stopped, without retrying, until Retry now, a configuration save or a restart";
+     * spec-review-d89 SG-D89-06; contract section 11): a database target reaches a database whose
+     * {@code bc_schema_version} holds 2 through a TCP proxy that counts the connections it accepts.
+     * Once its last failure names both versions (premise: at least one connection was made), the
+     * proxy accepts no further connection for {@value #STOPPED_QUIET_MS} ms, at least five backoff
+     * periods; the target stays NOT_DELIVERED with that failure. The administrator's Retry now makes
+     * exactly one new connection, and then none for another quiet period; no table is created and
+     * the version row stays 2. Guard: a twin on an empty schema delivers the run, and the count rose
+     * with Retry now, so the proxy sees the writer's attempts.
+     */
+    @Test
+    public void t_14_80_newerTablesStopTheTargetUntilRetryNow() throws Exception {
+        String db = freshDatabase("stopped");
+        pg.exec(db, "CREATE TABLE " + SCHEMA + ".bc_schema_version (version integer PRIMARY KEY)",
+                "INSERT INTO " + SCHEMA + ".bc_schema_version (version) VALUES (2)");
+        String guardDb = freshDatabase("stoppedguard");
+        proxy = new ExportDatabaseFixtures.TcpProxy(pg.port(), ExportDatabaseFixtures.TcpProxy.Mode.UP);
+        install(database("stopped", "127.0.0.1", proxy.port(), db, SCHEMA, "db"), target("running", guardDb));
+        runControl(true); // records are written only while a switch is on (SPEC 9, D-13; T-10-15; note 409)
+        String runId = build(j, "db-stopped");
+        awaitCount("guard: the twin delivers", guardDb, 1, "SELECT count(*) FROM " + SCHEMA + ".bc_run WHERE run_id = ?", runId);
+        eventually("the target names both versions", () -> namesBothVersions(status("stopped")));
+        assertEquals(ExportStatus.Kind.NOT_DELIVERED, status("stopped").getKind(), describe(status("stopped")));
+
+        int attempts = proxy.accepted.get();
+        assertTrue(attempts >= 1, "premise: the writer connected through the proxy");
+        Thread.sleep(STOPPED_QUIET_MS); // bounded quiet period: proves an absence, no event can serve as a barrier
+        assertEquals(attempts, proxy.accepted.get(), "a newer table version stops the target: no further connection attempt over "
+                + STOPPED_QUIET_MS + " ms: " + describe(status("stopped")));
+        assertTrue(namesBothVersions(status("stopped")), "the stopped target still names both versions: " + describe(status("stopped")));
+
+        WebResponse retry = ChannelFixtures.postQuery(j, "admin", ExportFixtures.CONFIG_PAGE + "exportRetry", "target=stopped");
+        assertTrue(retry.getStatusCode() < 400, "the administrator's Retry now is accepted, got " + retry.getStatusCode());
+        eventually("Retry now makes a new attempt", () -> proxy.accepted.get() > attempts);
+        Thread.sleep(STOPPED_QUIET_MS); // bounded quiet period, as above
+        assertEquals(attempts + 1, proxy.accepted.get(), "Retry now makes exactly one new attempt, then the target is stopped again: "
+                + describe(status("stopped")));
+        assertTrue(namesBothVersions(status("stopped")), "after Retry now the target names both versions again: " + describe(status("stopped")));
+        assertEquals(Set.of("bc_schema_version"), pg.tables(db, SCHEMA), "nothing is created next to newer tables");
+        assertEquals(List.of("2"), pg.query(db, "SELECT version FROM " + SCHEMA + ".bc_schema_version").stream()
+                .map(r -> r.get("version")).toList(), "the version row stays 2");
+    }
+
+    private static boolean namesBothVersions(ExportStatus s) {
+        String failure = s.getLastFailure();
+        return failure != null && failure.contains("tables are version 2; this plugin knows 1");
+    }
+
+    /**
+     * T-14-93 (design section 11 as amended in c2ac833c: {@code bc_run} is keyed by
+     * {@code (instance_id, event_id)}; "(instance_id, run_id) is indexed but not unique, since a job
+     * created again reuses its run ids"; e2e-24 F-2; D-89 criterion 4 "loses nothing"): run control
+     * on; a database target. A job is built, deleted, created again under the same name and built
+     * again; both runs have the run id {@code reborn#1} and two lines in the run file (premise).
+     * {@code bc_run} holds two rows with that run id, with two different event ids, each of which
+     * {@code bc_event} holds once; the target is caught up and DELIVERING. Guard: the
+     * administrator's resend of this month (which writes every event of the month again) adds no
+     * row to {@code bc_run}: the same event ids are the same rows.
+     */
+    @Test
+    public void t_14_93_aJobCreatedAgainKeepsBothRunsWithTheSameRunId() throws Exception {
+        String db = freshDatabase("reborn");
+        install(target("reborn-target", db));
+        runControl(true); // records are written only while a switch is on (SPEC 9, D-13; T-10-15; note 409)
+        String first = build(j, "reborn");
+        awaitCount("the first run reaches bc_run", db, 1, "SELECT count(*) FROM " + SCHEMA + ".bc_run WHERE run_id = ?", first);
+        j.jenkins.getItemByFullName("reborn", FreeStyleProject.class).delete();
+        assertNull(j.jenkins.getItemByFullName("reborn"), "premise: the job is deleted");
+        String second = build(j, "reborn");
+        assertEquals(first, second, "premise: the job created again reuses the run id");
+        long lines = java.nio.file.Files.readAllLines(ExportFixtures.runs(thisMonth())).stream()
+                .filter(l -> l.contains("\"" + first + "\"")).count();
+        assertEquals(2, lines, "premise: the run file holds both runs of " + first);
+
+        awaitCount("both runs reach bc_run", db, 2, "SELECT count(*) FROM " + SCHEMA + ".bc_run WHERE run_id = ?", first);
+        awaitCaughtUp("reborn-target");
+        List<Map<String, String>> rows = pg.query(db, "SELECT event_id FROM " + SCHEMA + ".bc_run WHERE run_id = ?", first);
+        assertEquals(2, rows.size(), "bc_run holds both runs of " + first + ": " + rows);
+        Set<String> events = new TreeSet<>();
+        for (Map<String, String> row : rows) {
+            assertNotNull(row.get("event_id"), "each bc_run row names its event: " + rows);
+            events.add(row.get("event_id"));
+            assertEquals(1, pg.count(db, "SELECT count(*) FROM " + SCHEMA + ".bc_event WHERE event_id = ?", row.get("event_id")),
+                    "bc_event holds the event of each run once: " + row);
+        }
+        assertEquals(2, events.size(), "the two runs are two events: " + rows);
+        assertEquals(ExportStatus.Kind.DELIVERING, status("reborn-target").getKind(), describe(status("reborn-target")));
+
+        long runRows = pg.count(db, "SELECT count(*) FROM " + SCHEMA + ".bc_run");
+        String month = StoreDataFixtures.monthName(thisMonth());
+        WebResponse resend = ChannelFixtures.postQuery(j, "admin", ExportFixtures.CONFIG_PAGE + "exportResend",
+                "target=reborn-target&month=" + month);
+        assertTrue(resend.getStatusCode() < 400, "premise: the resend is accepted, got " + resend.getStatusCode());
+        List<ChangeRecord> resendRecords = ExportFixtures.configChanges().stream()
+                .filter(r -> ExportFixtures.recordText(r).contains("Record export target reborn-target: resend from " + month))
+                .collect(java.util.stream.Collectors.toList());
+        assertEquals(1, resendRecords.size(), "premise (design section 9, T-14-46): the resend is recorded as one CONFIG_CHANGE");
+        awaitCount("guard: the resend's CONFIG_CHANGE reaches bc_change", db, 1,
+                "SELECT count(*) FROM " + SCHEMA + ".bc_change WHERE change_id = ?", resendRecords.get(0).getId());
+        eventually("the resend is finished", () -> {
+            ExportStatus s = status("reborn-target");
+            return s.isCaughtUp() && s.getKind() == ExportStatus.Kind.DELIVERING;
+        });
+        assertEquals(runRows, pg.count(db, "SELECT count(*) FROM " + SCHEMA + ".bc_run"), "guard: the same events again add no bc_run row");
+        assertEquals(2, pg.count(db, "SELECT count(*) FROM " + SCHEMA + ".bc_run WHERE run_id = ?", first),
+                "guard: still exactly the two runs of " + first);
     }
 
     // ================================================================== delivery (criteria 2 and 4)

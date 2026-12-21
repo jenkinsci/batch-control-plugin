@@ -20,6 +20,8 @@ import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.YearMonth;
@@ -30,6 +32,7 @@ import java.util.Collections;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -65,6 +68,12 @@ public final class RecordExporter {
 
     /** A webhook body stays below this size; a larger event has its diff cut (design section 6). */
     static final int MAX_BYTES = 1024 * 1024;
+
+    /** The longest stream or outbox line the writer reads (SPEC 4); a longer one is skipped. */
+    static final int MAX_LINE_BYTES = ExportingStore.MAX_LINE_BYTES;
+
+    /** The most bytes of one event: a webhook body holding it, with its envelope, stays within {@link #MAX_BYTES}. */
+    static final int MAX_EVENT_BYTES = MAX_BYTES - 4096;
 
     private static final RecordExporter INSTANCE = new RecordExporter();
 
@@ -169,10 +178,25 @@ public final class RecordExporter {
      * The first save of new targets (design section 9, "Applied once"): each gets its first cursor,
      * at its start point. Called before the configuration that adds them is written, so a target
      * never exists without its cursor.
+     *
+     * <p>security-42 S-42-03: names are unique without letter case, so an added name that differs
+     * from a saved one only in case renames it, and on a file system that ignores case (Windows,
+     * macOS by default) both name one cursor file. The writer of the old name is stopped first, so
+     * it can no longer write that file, and its cursor is deleted before the new one is written.
+     * {@link #apply} then leaves the file alone.
      */
     public void writeFirstCursors(List<ExportTarget> added) {
         Path exportDir = store().exportDir();
         for (ExportTarget t : added) {
+            for (Worker w : takeWorkersRenamedTo(t.getName())) {
+                w.stopAndRelease();
+                try {
+                    ExportCursor.delete(exportDir, w.name);
+                } catch (IOException e) {
+                    LOGGER.log(Level.WARNING, "Could not delete the cursor of the renamed record export target {0}: {1}",
+                            new Object[] {w.name, e.getClass().getName()});
+                }
+            }
             try {
                 initialCursor(t).write(exportDir);
             } catch (IOException | RuntimeException e) {
@@ -182,27 +206,59 @@ public final class RecordExporter {
         }
     }
 
+    /** Removes and returns the running writers whose name differs from {@code name} in letter case only. */
+    private List<Worker> takeWorkersRenamedTo(String name) {
+        List<Worker> taken = new ArrayList<>();
+        synchronized (monitor) {
+            Session s = session();
+            for (String existing : new ArrayList<>(s.workers.keySet())) {
+                if (!existing.equals(name) && existing.equalsIgnoreCase(name)) {
+                    Worker w = s.workers.remove(existing);
+                    w.stop();
+                    taken.add(w);
+                }
+            }
+        }
+        return taken;
+    }
+
     /**
      * A save applied the target list: a removed target loses its cursor, which releases its
-     * retention hold; the others keep their cursors; the writers follow the list.
+     * retention hold; the others keep their cursors; the writers follow the list. The writer of a
+     * removed target is stopped before its cursor is deleted, so it cannot write it again. A
+     * removed name that a listed target spells in other letter case keeps the file: it is the
+     * listed target's cursor now ({@link #writeFirstCursors}, security-42 S-42-03).
      */
     public void apply(List<ExportTarget> targets, Set<String> removedNames) {
         Path exportDir = store().exportDir();
         store().setWriteListener(this::wakeAll);
+        List<Worker> stopped = new ArrayList<>();
         synchronized (monitor) {
             Session s = session();
             for (String removed : removedNames) {
                 Worker w = s.workers.remove(removed);
                 if (w != null) {
                     w.stop();
-                }
-                try {
-                    ExportCursor.delete(exportDir, removed);
-                } catch (IOException e) {
-                    LOGGER.log(Level.WARNING, "Could not delete the cursor of the removed record export target {0}: {1}",
-                            new Object[] {removed, e.getClass().getName()});
+                    stopped.add(w);
                 }
             }
+        }
+        for (Worker w : stopped) {
+            w.stopAndRelease();
+        }
+        for (String removed : removedNames) {
+            if (namesCaseInsensitively(targets, removed)) {
+                continue;
+            }
+            try {
+                ExportCursor.delete(exportDir, removed);
+            } catch (IOException e) {
+                LOGGER.log(Level.WARNING, "Could not delete the cursor of the removed record export target {0}: {1}",
+                        new Object[] {removed, e.getClass().getName()});
+            }
+        }
+        synchronized (monitor) {
+            Session s = session();
             s.applied = new ArrayList<>(targets);
             if (s.started) {
                 syncWorkers(s);
@@ -210,6 +266,31 @@ public final class RecordExporter {
         }
         store().targetsApplied(!targets.isEmpty());
         store().setHold(targets.isEmpty() ? null : hold);
+    }
+
+    /** Whether a target of {@code targets} has {@code name}, ignoring letter case. */
+    private static boolean namesCaseInsensitively(List<ExportTarget> targets, String name) {
+        for (ExportTarget t : targets) {
+            if (t.getName().equalsIgnoreCase(name)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The configuration that {@link #writeFirstCursors} prepared could not be written: the writers
+     * follow the applied list again. A writer that a case-only rename stopped starts again, and
+     * finds its position lost (its cursor was replaced), so it sends again from the oldest retained
+     * month rather than skip anything.
+     */
+    public void saveFailed() {
+        synchronized (monitor) {
+            Session s = session();
+            if (s.started) {
+                syncWorkers(s);
+            }
+        }
     }
 
     /** Starts, updates and stops workers to match the applied list. Called with {@link #monitor} held. */
@@ -290,7 +371,7 @@ public final class RecordExporter {
         for (ExportTarget t : configured()) {
             if (t.getName().equals(targetName)) {
                 return new ExportStatus(targetName, ExportStatus.Kind.NEW, null, null, 0, null, null, List.of(), null, 0, 0,
-                        null, false);
+                        null, false, 0, null);
             }
         }
         return null;
@@ -315,24 +396,94 @@ public final class RecordExporter {
         return new ArrayList<>(months);
     }
 
-    /** Month to the names of the targets that keep it from retention. */
+    /**
+     * Month to the names of the targets that keep it from retention, oldest first (design section
+     * 10). Only the months retention would delete now are named: those older than the retention
+     * period. The Manage Jenkins warning and the configuration page read this.
+     */
     public Map<YearMonth, List<String>> heldMonths() {
-        List<Worker> workers;
-        synchronized (monitor) {
-            workers = new ArrayList<>(session().workers.values());
+        return held(null);
+    }
+
+    /**
+     * {@link #heldMonths()} for a retention run, which also notes, per target, the incidents the
+     * held months keep for it ({@link #heldEntities()}).
+     */
+    public Map<YearMonth, List<String>> retentionHolds() {
+        Map<String, Integer> incidents = new TreeMap<>();
+        Map<YearMonth, List<String>> held = held(incidents);
+        heldIncidents = Collections.unmodifiableMap(incidents);
+        if (workers().isEmpty()) {
+            heldClosedEntities = Map.of(); // no hold asked the store this time
         }
+        return held;
+    }
+
+    private Map<YearMonth, List<String>> held(@CheckForNull Map<String, Integer> incidentsOut) {
         Map<YearMonth, List<String>> held = new TreeMap<>();
+        List<Worker> workers = workers();
+        if (workers.isEmpty() || Jenkins.getInstanceOrNull() == null) {
+            return held;
+        }
+        TreeSet<YearMonth> candidates = retentionCandidates();
+        if (candidates.isEmpty()) {
+            return held;
+        }
+        Map<YearMonth, List<ExportingStore.LastLine>> incidents = incidentLines(candidates);
         for (Worker w : workers) {
-            for (YearMonth m : w.heldMonths()) {
+            for (YearMonth m : w.heldMonths(candidates, incidents, incidentsOut)) {
                 held.computeIfAbsent(m, k -> new ArrayList<>()).add(w.name);
             }
         }
         return held;
     }
 
-    /** Whether some target keeps {@code month} from retention (design section 10). */
-    public boolean holdsMonth(YearMonth month) {
-        return heldMonths().containsKey(month);
+    private List<Worker> workers() {
+        synchronized (monitor) {
+            return new ArrayList<>(session().workers.values());
+        }
+    }
+
+    /** The stored months retention would delete now: those older than the retention period. */
+    private static TreeSet<YearMonth> retentionCandidates() {
+        YearMonth oldestKept = currentMonth().minusMonths(retentionMonths());
+        TreeSet<YearMonth> candidates = new TreeSet<>();
+        for (YearMonth m : store().listStoredMonths()) {
+            if (m.isBefore(oldestKept)) {
+                candidates.add(m);
+            }
+        }
+        return candidates;
+    }
+
+    /** The incidents of each month, as where each one's last outbox line starts (design section 10 "Incidents"). */
+    private static Map<YearMonth, List<ExportingStore.LastLine>> incidentLines(Set<YearMonth> months) {
+        Map<YearMonth, List<ExportingStore.LastLine>> out = new TreeMap<>();
+        for (YearMonth m : months) {
+            List<ExportingStore.LastLine> lines = store().incidentLinesOf(m);
+            if (!lines.isEmpty()) {
+                out.put(m, lines);
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Target name to the number of closed entities, incidents included, that the last retention run
+     * kept for it (design section 10, SG-D89-11), so Manage Jenkins names the target also when no
+     * month is held. A target that has caught up since is left out.
+     */
+    public Map<String, Integer> heldEntities() {
+        Map<String, Integer> closed = heldClosedEntities;
+        Map<String, Integer> incidents = heldIncidents;
+        Map<String, Integer> out = new TreeMap<>();
+        for (Worker w : workers()) {
+            int n = closed.getOrDefault(w.name, 0) + incidents.getOrDefault(w.name, 0);
+            if (n > 0 && w.holdsAnything()) {
+                out.put(w.name, n);
+            }
+        }
+        return out;
     }
 
     /**
@@ -399,9 +550,11 @@ public final class RecordExporter {
      * Resend from {@code month} (design section 9): every cursor of the target goes back to
      * {@code month}, or to the oldest retained month if that is later, and a snapshot pass runs.
      *
-     * @throws IllegalArgumentException for an unknown target or a month that is not retained
+     * @throws IllegalArgumentException for a month that is not retained (the caller answers 400)
+     * @throws IllegalStateException    for a target that has no writer: not saved, or not started yet
+     *                                  (the caller answers 404; security-42 S-42-09)
      */
-    public void resend(String targetName, YearMonth month) throws IOException {
+    public void resend(String targetName, YearMonth month) {
         if (!retainedMonths().contains(month)) {
             throw new IllegalArgumentException("Not a retained month: " + month);
         }
@@ -410,21 +563,32 @@ public final class RecordExporter {
             w = session().workers.get(targetName);
         }
         if (w == null) {
-            throw new IllegalArgumentException("Unknown record export target");
+            throw new IllegalStateException("The record export target has no writer yet");
         }
         w.resend(month);
     }
 
-    /** Whether any target is behind (three failures in a row, or an unsent event older than the limit). */
+    /**
+     * The targets that are behind (design section 7 "Warning"): three failures in a row; the batch
+     * now being retried failing for longer than the limit, counted from its first failed attempt
+     * and kept in memory, so a restart counts again ({@link ExportStatus#getFailingFor()},
+     * SG-D89-10); or a target a newer table version stopped (it makes no further attempt, so it
+     * would never reach three in a row; {@link ExportStatus#isStopped()}, SG-D89-06).
+     */
     public List<ExportStatus> behind() {
+        List<Worker> workers;
+        synchronized (monitor) {
+            workers = new ArrayList<>(session().workers.values());
+        }
         List<ExportStatus> out = new ArrayList<>();
         Duration limit = Duration.ofMinutes(behindWarningMinutes());
-        for (ExportStatus st : statuses()) {
+        for (Worker w : workers) {
+            ExportStatus st = w.status();
             if (st.getKind() == ExportStatus.Kind.PAUSED || st.getKind() == ExportStatus.Kind.NEW) {
                 continue;
             }
-            Duration age = st.getOldestUnsentAge();
-            if (st.getFailuresInARow() >= 3 || (age != null && age.compareTo(limit) > 0)) {
+            Duration failing = st.getFailingFor();
+            if (st.getFailuresInARow() >= 3 || (failing != null && failing.compareTo(limit) > 0) || st.isStopped()) {
                 out.add(st);
             }
         }
@@ -460,33 +624,29 @@ public final class RecordExporter {
 
     // ------------------------------------------------------------------ retention's questions to the targets
 
+    /** Target name to the closed entities the last retention run kept for it (see {@link #heldEntities()}). */
+    private volatile Map<String, Integer> heldClosedEntities = Map.of();
+
+    /** Target name to the incidents the months held by the last retention run keep for it. */
+    private volatile Map<String, Integer> heldIncidents = Map.of();
+
     private final ExportingStore.Hold hold = new ExportingStore.Hold() {
         @Override
-        public boolean holdsEveryClosedEntity() {
-            List<Worker> workers;
-            synchronized (monitor) {
-                workers = new ArrayList<>(session().workers.values());
-            }
-            for (Worker w : workers) {
-                if (w.snapshotOwesClosedEntities()) {
-                    return true;
+        public Set<String> holders(@CheckForNull YearMonth lineMonth, long lineOffset) {
+            Set<String> out = new TreeSet<>();
+            for (Worker w : workers()) {
+                // design 10: while a snapshot pass has not finished no closed entity goes, since
+                // one the pass has not reached yet is owed only as a snapshot
+                if (w.snapshotOwesClosedEntities() || (lineMonth != null && w.hasNotRead(lineMonth, lineOffset))) {
+                    out.add(w.name);
                 }
             }
-            return false;
+            return out;
         }
 
         @Override
-        public boolean holdsOutboxLine(YearMonth month, long offset) {
-            List<Worker> workers;
-            synchronized (monitor) {
-                workers = new ArrayList<>(session().workers.values());
-            }
-            for (Worker w : workers) {
-                if (w.hasNotRead(month, offset)) {
-                    return true;
-                }
-            }
-            return false;
+        public void closedEntitiesHeld(Map<String, Integer> held) {
+            heldClosedEntities = Collections.unmodifiableMap(new TreeMap<>(held));
         }
     };
 
@@ -590,6 +750,9 @@ public final class RecordExporter {
                 window = Math.min(window * 2, 16 * 1024 * 1024);
             }
             long len = lineEnd - start;
+            if (len > MAX_LINE_BYTES) {
+                return hashOfLongLine(ch, start, lineEnd);
+            }
             ByteBuffer line = ByteBuffer.allocate((int) len);
             ch.read(line, start);
             byte[] bytes = line.array();
@@ -603,17 +766,67 @@ public final class RecordExporter {
         }
     }
 
-    /** One complete line of a stream file. */
-    record Line(String stream, YearMonth month, long offset, long end, String text) {
+    /**
+     * The SHA-256 of a line longer than {@link #MAX_LINE_BYTES} (its bytes from {@code start} to
+     * {@code lineEnd}, without a final carriage return), read in pieces: such a line is skipped
+     * (SPEC 4) and never held whole, and {@link #readLines} hashes it the same way.
+     */
+    private static String hashOfLongLine(FileChannel ch, long start, long lineEnd) throws IOException {
+        MessageDigest digest = sha256();
+        long end = lineEnd;
+        ByteBuffer one = ByteBuffer.allocate(1);
+        if (end > start && ch.read(one, end - 1) == 1 && one.get(0) == '\r') {
+            end--;
+        }
+        ByteBuffer buf = ByteBuffer.allocate(64 * 1024);
+        long pos = start;
+        while (pos < end) {
+            buf.clear();
+            buf.limit((int) Math.min(buf.capacity(), end - pos));
+            int n = ch.read(buf, pos);
+            if (n <= 0) {
+                break;
+            }
+            buf.flip();
+            digest.update(buf);
+            pos += n;
+        }
+        return HexFormat.of().formatHex(digest.digest());
     }
 
-    /** Up to {@code max} complete lines of {@code file} from {@code offset}. */
+    private static MessageDigest sha256() {
+        try {
+            return MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is not available", e);
+        }
+    }
+
+    /**
+     * One complete line of a stream file and its hash. A line longer than {@link #MAX_LINE_BYTES}
+     * has no {@code text}: it is skipped (SPEC 4), and only its place and hash are kept.
+     */
+    record Line(String stream, YearMonth month, long offset, long end, @CheckForNull String text, String hash) {
+
+        boolean skipped() {
+            return text == null;
+        }
+    }
+
+    /**
+     * Up to {@code max} complete lines of {@code file} from {@code offset}. A line longer than
+     * {@link #MAX_LINE_BYTES} (its bytes before the line break) is returned as skipped, without
+     * being held (design section 6 "Size", SG-D89-09).
+     */
     static List<Line> readLines(String stream, YearMonth month, Path file, long offset, int max) {
         List<Line> out = new ArrayList<>();
         try (FileChannel ch = FileChannel.open(file, StandardOpenOption.READ)) {
             long size = ch.size();
             long pos = offset;
             java.io.ByteArrayOutputStream current = new java.io.ByteArrayOutputStream();
+            MessageDigest longLine = null; // set once the line in hand is longer than the limit
+            boolean carriageReturn = false; // a '\r' held back from longLine: it may end the line
+            long length = 0;
             long lineStart = offset;
             ByteBuffer buf = ByteBuffer.allocate(64 * 1024);
             while (pos < size && out.size() < max) {
@@ -626,16 +839,43 @@ public final class RecordExporter {
                 for (int i = 0; i < n && out.size() < max; i++) {
                     byte b = buf.get(i);
                     if (b == '\n') {
-                        byte[] bytes = current.toByteArray();
-                        int len = bytes.length;
-                        if (len > 0 && bytes[len - 1] == '\r') {
-                            len--;
+                        long end = pos + i + 1;
+                        if (longLine != null) {
+                            out.add(new Line(stream, month, lineStart, end, null, HexFormat.of().formatHex(longLine.digest())));
+                        } else {
+                            byte[] bytes = current.toByteArray();
+                            int len = bytes.length;
+                            if (len > 0 && bytes[len - 1] == '\r') {
+                                len--;
+                            }
+                            String text = new String(bytes, 0, len, StandardCharsets.UTF_8);
+                            out.add(new Line(stream, month, lineStart, end, text, ExportJson.sha256Hex(text)));
                         }
-                        out.add(new Line(stream, month, lineStart, pos + i + 1, new String(bytes, 0, len, StandardCharsets.UTF_8)));
                         current.reset();
-                        lineStart = pos + i + 1;
+                        longLine = null;
+                        carriageReturn = false;
+                        length = 0;
+                        lineStart = end;
+                    } else if (longLine != null) {
+                        if (carriageReturn) {
+                            longLine.update((byte) '\r');
+                        }
+                        carriageReturn = b == '\r';
+                        if (!carriageReturn) {
+                            longLine.update(b);
+                        }
+                        length++;
                     } else {
                         current.write(b);
+                        length++;
+                        if (length > MAX_LINE_BYTES) {
+                            longLine = sha256();
+                            byte[] held = current.toByteArray();
+                            int len = held.length;
+                            carriageReturn = held[len - 1] == '\r';
+                            longLine.update(held, 0, carriageReturn ? len - 1 : len);
+                            current = new java.io.ByteArrayOutputStream();
+                        }
                     }
                 }
                 pos += n;
@@ -762,9 +1002,16 @@ public final class RecordExporter {
         return String.format(Locale.ROOT, "%012d", offset);
     }
 
-    /** The event of a stream line for {@code t}, or {@code null} for a line that carries none (a marker, an unreadable line). */
+    /**
+     * The event of a stream line for {@code t}, or {@code null} for a line that carries none (a
+     * marker, an unreadable line, a line above 1 MiB).
+     */
     @CheckForNull
     static Map<String, Object> streamEvent(ExportTarget t, Line line, String hash) {
+        String text = line.text();
+        if (text == null) {
+            return null; // above 1 MiB: skipped (SPEC 4)
+        }
         Map<String, Object> e = new LinkedHashMap<>();
         e.put("eventId", line.stream() + "/" + line.month() + "/" + position12(line.offset()) + "-" + hash.substring(0, 8));
         Map<String, Object> position = new LinkedHashMap<>();
@@ -773,7 +1020,7 @@ public final class RecordExporter {
         position.put("offset", line.offset());
         switch (line.stream()) {
             case "runs": {
-                RunRecord r = ExportingStore.parseRunRecordLine(line.text());
+                RunRecord r = ExportingStore.parseRunRecordLine(text);
                 if (r == null) {
                     return null;
                 }
@@ -790,7 +1037,7 @@ public final class RecordExporter {
                 return e;
             }
             case "changes": {
-                ChangeRecord r = ExportingStore.parseChangeRecordLine(line.text());
+                ChangeRecord r = ExportingStore.parseChangeRecordLine(text);
                 if (r == null) {
                     return null;
                 }
@@ -813,7 +1060,7 @@ public final class RecordExporter {
             default: {
                 Map<String, Object> l;
                 try {
-                    l = ExportJson.parseObject(line.text());
+                    l = ExportJson.parseObject(text);
                 } catch (IllegalArgumentException ex) {
                     return null;
                 }
@@ -824,7 +1071,7 @@ public final class RecordExporter {
                 Map<String, Object> data = l.get("data") instanceof Map ? new LinkedHashMap<>((Map<String, Object>) l.get("data"))
                         : new LinkedHashMap<>();
                 if (!t.isIncludeDiffs()) {
-                    data.remove("logTail");
+                    ExportFields.dropLogTail(data);
                 }
                 e.put("category", l.get("category"));
                 e.put("entity", l.get("entity"));
@@ -849,7 +1096,7 @@ public final class RecordExporter {
     static Map<String, Object> snapshotEvent(ExportTarget t, Object entity, Instant readAt) {
         Map<String, Object> data = ExportFields.data(entity);
         if (!t.isIncludeDiffs()) {
-            data.remove("logTail");
+            ExportFields.dropLogTail(data);
         }
         String name = ExportFields.entityName(entity.getClass());
         String key = ExportingStore.keyOf(entity);
@@ -866,20 +1113,35 @@ public final class RecordExporter {
         return e;
     }
 
-    /** Cuts the diff of an event above 1 MiB (design section 6); returns its size in bytes. */
+    /**
+     * Fits an event within {@link #MAX_EVENT_BYTES} (design section 6 "Size"): its diff is cut and
+     * {@code diffTruncated: true} set, then, if it is still too large, its console tail is cut and
+     * {@code logTailTruncated: true} set. Returns its size in bytes.
+     */
     @SuppressWarnings("unchecked")
     static int fit(Map<String, Object> e) {
-        int size = ExportJson.write(e).getBytes(StandardCharsets.UTF_8).length;
-        if (size <= MAX_BYTES || !(e.get("data") instanceof Map)) {
+        int size = bytes(e);
+        if (size <= MAX_EVENT_BYTES || !(e.get("data") instanceof Map)) {
             return size;
         }
         Map<String, Object> data = (Map<String, Object>) e.get("data");
         if (data.get("diff") instanceof String) {
             String diff = (String) data.get("diff");
-            int keep = Math.max(0, diff.length() - (size - MAX_BYTES) - 4096);
+            int keep = Math.max(0, diff.length() - (size - MAX_EVENT_BYTES) - 4096);
+            if (keep > 0 && Character.isHighSurrogate(diff.charAt(keep - 1))) {
+                keep--;
+            }
             data.put("diff", diff.substring(0, keep));
             data.put("diffTruncated", Boolean.TRUE);
+            size = bytes(e);
         }
+        if (size > MAX_EVENT_BYTES && ExportFields.fitLogTail(data, MAX_EVENT_BYTES, () -> bytes(e))) {
+            size = bytes(e);
+        }
+        return size;
+    }
+
+    private static int bytes(Map<String, Object> e) {
         return ExportJson.write(e).getBytes(StandardCharsets.UTF_8).length;
     }
 
@@ -890,12 +1152,21 @@ public final class RecordExporter {
         final long generation;
         final List<Map<String, Object>> events = new ArrayList<>();
         final Map<String, Map<YearMonth, ExportCursor.Pos>> advance = new HashMap<>();
+        /** The lines longer than 1 MiB the batch moves past (SPEC 4), logged and counted once it is acknowledged. */
+        final List<Line> skipped = new ArrayList<>();
         int snapshotTaken;
         boolean finishesSnapshot;
 
         Batch(long generation) {
             this.generation = generation;
         }
+    }
+
+    /**
+     * An entity a snapshot pass owes, by kind and key: the pass keeps these, and loads each entity
+     * only when its batch is built (security-42 S-42-08), so no list of every entity is held.
+     */
+    private record EntityRef(Class<?> type, String key) {
     }
 
     /** An entry of a stream's buffer during the merge. */
@@ -910,24 +1181,41 @@ public final class RecordExporter {
         private final Object wakeLock = new Object();
         private boolean woken;
 
+        /** Set under this worker's monitor, so a cursor write in progress has finished once it is set. */
+        private volatile boolean released;
+
         // guarded by this
         private ExportCursor cursor;
         private Batch pending;
         private long generation;
-        private List<Object> snapshotQueue;
+        private List<EntityRef> snapshotQueue;
         private int snapshotIndex;
         private Instant snapshotReadAt;
         private BatchWriter writer;
         private String writerFor;
 
+        /**
+         * Why the target is stopped, or {@code null}: a newer table version (design section 7,
+         * SG-D89-06). No attempt is made until Retry now ({@link #retryNow}), a configuration save
+         * ({@link #update}) or a restart.
+         */
+        private volatile ExportStatus.StopReason stopReason;
+
         private volatile Instant lastDeliveredAt;
         private volatile Instant failingSince;
         private final java.util.concurrent.atomic.AtomicInteger failuresInARow = new java.util.concurrent.atomic.AtomicInteger();
         private volatile String lastFailure;
-        private volatile long pendingSinceNanos;
+        /**
+         * {@link System#nanoTime()} at the first failed attempt of the batch now pending, or 0 while
+         * it has not failed (design section 7 "Warning", SG-D89-10). Memory only: a restart counts
+         * again. Written by this worker's thread only.
+         */
+        private volatile long batchFailingSinceNanos;
         private volatile long nextAttemptNanos;
         private volatile int snapshotDone;
         private volatile int snapshotTotal;
+        /** The lines above 1 MiB this target moved past since the start (design section 6 "Size"). */
+        private final java.util.concurrent.atomic.AtomicLong skippedLines = new java.util.concurrent.atomic.AtomicLong();
 
         Worker(ExportTarget target) {
             this.name = target.getName();
@@ -941,8 +1229,13 @@ public final class RecordExporter {
             thread.start();
         }
 
+        /** A configuration save: the target's settings, and a stopped target may try again. */
         void update(ExportTarget t) {
             this.target = t;
+            if (stopReason != null) {
+                stopReason = null;
+                nextAttemptNanos = 0;
+            }
             wake();
         }
 
@@ -950,6 +1243,19 @@ public final class RecordExporter {
             stopping = true;
             thread.interrupt();
             wake();
+        }
+
+        /**
+         * Stops the writer and returns once it can no longer write its cursor file, which then
+         * belongs to the save (a removal or a case-only rename): the cursor is written only under
+         * this worker's monitor and never once it is released, so a write in progress has finished
+         * when the monitor is taken here.
+         */
+        void stopAndRelease() {
+            stop();
+            synchronized (this) {
+                released = true;
+            }
         }
 
         void join() {
@@ -967,7 +1273,9 @@ public final class RecordExporter {
             }
         }
 
+        /** Retry now: the pending batch is sent at once, also by a stopped target, which makes exactly one attempt. */
         void retryNow() {
+            stopReason = null;
             nextAttemptNanos = 0;
             wake();
         }
@@ -1000,7 +1308,11 @@ public final class RecordExporter {
             return lost;
         }
 
+        /** Writes the cursor, unless the file was released. Called with this worker's monitor held (or before it starts). */
         private void persist(ExportCursor c) {
+            if (released) {
+                return; // the cursor file belongs to the save that removed or renamed this target
+            }
             try {
                 c.write(store().exportDir());
             } catch (IOException | RuntimeException e) {
@@ -1015,7 +1327,7 @@ public final class RecordExporter {
                 try {
                     store().reconcilePending();
                     ExportTarget t = target;
-                    if (!t.isEnabled()) {
+                    if (!t.isEnabled() || stopReason != null) {
                         closeWriter();
                         sleep(pollMillis());
                         continue;
@@ -1029,7 +1341,7 @@ public final class RecordExporter {
                     synchronized (this) {
                         if (pending == null) {
                             pending = assemble(t);
-                            pendingSinceNanos = System.nanoTime();
+                            batchFailingSinceNanos = 0;
                         }
                         b = pending;
                     }
@@ -1088,7 +1400,17 @@ public final class RecordExporter {
 
         private void failed(BatchWriter.Result r) {
             int n = failuresInARow.incrementAndGet();
-            if (failingSince == null) {
+            if (batchFailingSinceNanos == 0) {
+                batchFailingSinceNanos = System.nanoTime();
+            }
+            if (r.fatal()) {
+                stopReason = r.stop();
+                LOGGER.log(Level.WARNING, "Record export target {0}: not delivered ({1}); the target is stopped until Retry"
+                        + " now, a configuration save or a restart", new Object[] {name, r.failure()});
+                if (failingSince == null) {
+                    failingSince = BatchClock.now();
+                }
+            } else if (failingSince == null) {
                 failingSince = BatchClock.now();
                 LOGGER.log(Level.WARNING, "Record export target {0}: not delivered ({1}); the batch is sent again",
                         new Object[] {name, r.failure()});
@@ -1121,6 +1443,12 @@ public final class RecordExporter {
                 pending = null;
                 persist(cursor);
             }
+            for (Line line : b.skipped) {
+                skippedLines.incrementAndGet();
+                LOGGER.log(Level.WARNING, "Record export target {0}: skipped a line longer than {1} bytes in the {2} stream,"
+                        + " month {3}, at byte offset {4} (SPEC 4)", new Object[] {name, Integer.toString(MAX_LINE_BYTES),
+                            line.stream(), line.month().toString(), Long.toString(line.offset())});
+            }
             if (delivered) {
                 lastDeliveredAt = BatchClock.now();
                 if (failuresInARow.get() > 0) {
@@ -1128,6 +1456,7 @@ public final class RecordExporter {
                 }
                 failuresInARow.set(0);
                 failingSince = null;
+                batchFailingSinceNanos = 0;
                 lastFailure = null;
             }
             clearLostWhenCaughtUp();
@@ -1183,9 +1512,14 @@ public final class RecordExporter {
                             full = true;
                             break;
                         }
-                        Object entity = snapshotQueue.get(i);
+                        EntityRef ref = snapshotQueue.get(i);
                         Map<String, Object> e;
                         try {
+                            Object entity = store().loadEntity(ref.type(), ref.key());
+                            if (entity == null) {
+                                taken++; // deleted since the pass selected it: nothing left to send
+                                continue;
+                            }
                             e = snapshotEvent(t, entity, snapshotReadAt);
                         } catch (RuntimeException ex) {
                             taken++;
@@ -1224,7 +1558,7 @@ public final class RecordExporter {
                 }
                 Deque<Item> items = new ArrayDeque<>();
                 for (Line line : lines) {
-                    String hash = ExportJson.sha256Hex(line.text());
+                    String hash = line.hash();
                     Map<String, Object> e;
                     try {
                         e = streamEvent(t, line, hash);
@@ -1277,6 +1611,9 @@ public final class RecordExporter {
                     break;
                 }
                 Map<String, Object> e = head.event();
+                if (head.line().skipped()) {
+                    b.skipped.add(head.line());
+                }
                 if (e != null && selects(t, e)) {
                     int eventBytes = fit(e);
                     if (webhook && !b.events.isEmpty() && bytes + eventBytes > MAX_BYTES - 4096) {
@@ -1300,37 +1637,46 @@ public final class RecordExporter {
             }
         }
 
-        /** The entities of a snapshot pass, in the categories the target selects. */
-        private List<Object> selectSnapshot(ExportCursor c, ExportTarget t) {
+        /**
+         * The entities of a snapshot pass, in the categories the target selects, by kind and key.
+         * The store hands over one entity at a time and only the references of the selected ones
+         * are kept (security-42 S-42-08). A stopped writer gives up the selection.
+         */
+        private List<EntityRef> selectSnapshot(ExportCursor c, ExportTarget t) {
             Instant now = BatchClock.now();
             Instant since = c.snapshotSince == null ? null
                     : c.snapshotSince.atDay(1).atStartOfDay(BatchClock.clock().getZone()).toInstant();
-            List<Object> out = new ArrayList<>();
-            for (Object e : store().listAllEntities()) {
-                ExportCategory category;
-                try {
-                    category = ExportCategory.valueOf(ExportingStore.categoryOf(e.getClass()));
-                } catch (IllegalArgumentException ex) {
-                    continue;
+            List<EntityRef> out = new ArrayList<>();
+            store().forEachEntity(e -> {
+                if (stopping) {
+                    throw new java.util.concurrent.CancellationException("The record export writer is stopping");
                 }
-                if (!t.selects(category)) {
-                    continue;
+                if (selectsForSnapshot(c, t, e, now, since)) {
+                    out.add(new EntityRef(e.getClass(), ExportingStore.keyOf(e)));
                 }
-                boolean open = ExportingStore.isOpen(e, now);
-                if (c.snapshotOpenOnly) {
-                    if (open) {
-                        out.add(e);
-                    }
-                } else if (since == null || open) {
-                    out.add(e);
-                } else {
-                    Instant last = ExportingStore.lastActivity(e);
-                    if (last != null && !last.isBefore(since)) {
-                        out.add(e);
-                    }
-                }
-            }
+            });
             return out;
+        }
+
+        private boolean selectsForSnapshot(ExportCursor c, ExportTarget t, Object e, Instant now, @CheckForNull Instant since) {
+            ExportCategory category;
+            try {
+                category = ExportCategory.valueOf(ExportingStore.categoryOf(e.getClass()));
+            } catch (IllegalArgumentException ex) {
+                return false;
+            }
+            if (!t.selects(category)) {
+                return false;
+            }
+            boolean open = ExportingStore.isOpen(e, now);
+            if (c.snapshotOpenOnly) {
+                return open;
+            }
+            if (since == null || open) {
+                return true;
+            }
+            Instant last = ExportingStore.lastActivity(e);
+            return last != null && !last.isBefore(since);
         }
 
         void resend(YearMonth month) {
@@ -1371,6 +1717,11 @@ public final class RecordExporter {
         }
 
         synchronized boolean hasNotRead(YearMonth month, long offset) {
+            return notRead(month, offset);
+        }
+
+        /** Called with this worker's monitor held. */
+        private boolean notRead(YearMonth month, long offset) {
             ExportCursor.StreamCursor sc = cursor.stream(ExportingStore.OUTBOX_STREAM);
             return !month.isBefore(sc.base) && sc.offset(month) <= offset;
         }
@@ -1380,25 +1731,84 @@ public final class RecordExporter {
             return month.isBefore(sc.base) || sc.offset(month) >= size(file);
         }
 
-        /** The months of runs and changes this target has not read, and those its snapshot pass still owes. */
-        synchronized List<YearMonth> heldMonths() {
+        /**
+         * Which of {@code candidates} (the months retention would delete now) this target keeps
+         * (design section 10): a month of runs or changes it has not read; every month from the
+         * earliest outbox month it has not read on; the months its snapshot pass still owes; and a
+         * month holding an incident whose last outbox line it has not read, or any incident while
+         * its snapshot pass has not finished (SG-D89-02). Counts those incidents into
+         * {@code incidentsOut} under its name, when given.
+         */
+        synchronized List<YearMonth> heldMonths(Set<YearMonth> candidates, Map<YearMonth, List<ExportingStore.LastLine>> incidents,
+                                                @CheckForNull Map<String, Integer> incidentsOut) {
             TreeSet<YearMonth> held = new TreeSet<>();
             for (String stream : new String[] {"runs", "changes"}) {
                 ExportCursor.StreamCursor sc = cursor.stream(stream);
                 for (Map.Entry<YearMonth, Path> f : monthFiles(stream).entrySet()) {
-                    if (!f.getKey().isBefore(sc.base) && size(f.getValue()) > sc.offset(f.getKey())) {
+                    if (candidates.contains(f.getKey()) && !f.getKey().isBefore(sc.base) && size(f.getValue()) > sc.offset(f.getKey())) {
                         held.add(f.getKey());
                     }
                 }
             }
+            YearMonth outboxAt = earliestUnread(ExportingStore.OUTBOX_STREAM);
+            if (outboxAt != null) {
+                for (YearMonth m : candidates) {
+                    if (!m.isBefore(outboxAt)) {
+                        held.add(m);
+                    }
+                }
+            }
             if (cursor.snapshotPending && !cursor.snapshotOpenOnly) {
-                for (YearMonth m : store().listStoredMonths()) {
+                for (YearMonth m : candidates) {
                     if (cursor.snapshotSince == null || !m.isBefore(cursor.snapshotSince)) {
                         held.add(m);
                     }
                 }
             }
+            int keptIncidents = 0;
+            for (Map.Entry<YearMonth, List<ExportingStore.LastLine>> e : incidents.entrySet()) {
+                int n = 0;
+                for (ExportingStore.LastLine l : e.getValue()) {
+                    YearMonth lineMonth = l.month();
+                    if (cursor.snapshotPending || (lineMonth != null && notRead(lineMonth, l.offset()))) {
+                        n++;
+                    }
+                }
+                if (n > 0) {
+                    held.add(e.getKey());
+                    keptIncidents += n;
+                }
+            }
+            if (incidentsOut != null && keptIncidents > 0) {
+                incidentsOut.merge(name, keptIncidents, Integer::sum);
+            }
             return new ArrayList<>(held);
+        }
+
+        /** The earliest month of {@code stream} with a line this target has not read, or {@code null}. Called with this worker's monitor held. */
+        @CheckForNull
+        private YearMonth earliestUnread(String stream) {
+            ExportCursor.StreamCursor sc = cursor.stream(stream);
+            for (Map.Entry<YearMonth, Path> f : monthFiles(stream).entrySet()) {
+                if (!f.getKey().isBefore(sc.base) && size(f.getValue()) > sc.offset(f.getKey())) {
+                    return f.getKey();
+                }
+            }
+            return null;
+        }
+
+        /** Whether this target still keeps something from retention: a snapshot pass or an outbox line it has not read. */
+        synchronized boolean holdsAnything() {
+            return cursor.snapshotPending || earliestUnread(ExportingStore.OUTBOX_STREAM) != null;
+        }
+
+        /** The months this target keeps that retention would delete now (the same as {@link RecordExporter#heldMonths()}). */
+        private List<YearMonth> statusHeldMonths() {
+            if (Jenkins.getInstanceOrNull() == null) {
+                return List.of();
+            }
+            TreeSet<YearMonth> candidates = retentionCandidates();
+            return candidates.isEmpty() ? List.of() : heldMonths(candidates, incidentLines(candidates), null);
         }
 
         /** The earliest month of runs or changes not read yet, if it is before the current month. */
@@ -1427,7 +1837,7 @@ public final class RecordExporter {
                 lost = cursor.positionLostFrom;
                 caughtUp = pending == null && !snapshot && atEndOfFiles();
             }
-            List<YearMonth> held = heldMonths();
+            List<YearMonth> held = statusHeldMonths();
             YearMonth backfill = backfillMonth();
             int failures = failuresInARow.get();
             ExportStatus.Kind kind;
@@ -1440,11 +1850,12 @@ public final class RecordExporter {
             } else {
                 kind = ExportStatus.Kind.DELIVERING;
             }
-            Duration age = failures > 0 && pendingSinceNanos != 0
-                    ? Duration.ofNanos(Math.max(0, System.nanoTime() - pendingSinceNanos)) : null;
-            return new ExportStatus(name, kind, lastDeliveredAt, failingSince, failures, lastFailure, age, held,
+            long since = batchFailingSinceNanos;
+            Duration failingFor = failures > 0 && since != 0
+                    ? Duration.ofNanos(Math.max(0, System.nanoTime() - since)) : null;
+            return new ExportStatus(name, kind, lastDeliveredAt, failingSince, failures, lastFailure, failingFor, held,
                     kind == ExportStatus.Kind.SENDING_PAST ? (backfill != null ? backfill : lost) : null,
-                    snapshotDone, snapshotTotal, lost, caughtUp && t.isEnabled());
+                    snapshotDone, snapshotTotal, lost, caughtUp && t.isEnabled(), skippedLines.get(), stopReason);
         }
     }
 

@@ -287,6 +287,50 @@ final class ExportFixtures {
                 + s.getHeldMonths() + " positionLostFrom=" + s.getPositionLostFrom();
     }
 
+    // ------------------------------------------------------------------ contract section 11 (frozen 2026-12-21)
+
+    /** One mebibyte: the SPEC 4 line limit and the webhook body limit of design section 7. */
+    static final int MIB = 1024 * 1024;
+
+    /**
+     * {@code RecordExporter.get().heldEntities()} of contract section 11: target name to the number
+     * of closed entities (incidents included) that retention is holding for it. Called by
+     * reflection only so that the rows of note 412 compile before core-dev adds the method; a
+     * missing method fails the row with the contract's name and never passes it. Replace with a
+     * direct call once the method exists.
+     */
+    @SuppressWarnings("unchecked")
+    static Map<String, Integer> heldEntities() {
+        try {
+            Object held = RecordExporter.class.getMethod("heldEntities").invoke(RecordExporter.get());
+            assertNotNull(held, "contract section 11: heldEntities() is never null");
+            return (Map<String, Integer>) held;
+        } catch (NoSuchMethodException e) {
+            fail("contract section 11: RecordExporter#heldEntities() -> Map<String, Integer> must exist (SG-D89-11)");
+            return Collections.emptyMap();
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError("RecordExporter#heldEntities() failed", e);
+        }
+    }
+
+    /**
+     * {@code ExportStatus#getSkippedLines()} of contract section 11: the stream and outbox lines
+     * above 1 MiB this target skipped since start (SPEC 4). Called by reflection only, as
+     * {@link #heldEntities()}.
+     */
+    static long skippedLines(ExportStatus s) {
+        try {
+            Object skipped = ExportStatus.class.getMethod("getSkippedLines").invoke(s);
+            assertNotNull(skipped, "contract section 11: getSkippedLines() is a number");
+            return ((Number) skipped).longValue();
+        } catch (NoSuchMethodException e) {
+            fail("contract section 11: ExportStatus#getSkippedLines() -> long must exist (SG-D89-09)");
+            return -1;
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError("ExportStatus#getSkippedLines() failed", e);
+        }
+    }
+
     /** Polls every 50 ms until {@code condition} holds or {@link #WAIT_MS} passes. */
     static void eventually(String what, BooleanSupplier condition) throws InterruptedException {
         eventually(what, WAIT_MS, condition);
@@ -682,6 +726,15 @@ final class ExportFixtures {
 
     static Path runs(YearMonth month) {
         return store().resolve("runs").resolve(StoreDataFixtures.monthName(month) + ".jsonl");
+    }
+
+    static Path changes(YearMonth month) {
+        return store().resolve("changes").resolve(StoreDataFixtures.monthName(month) + ".jsonl");
+    }
+
+    /** An incident's file (ARCHITECTURE 5: {@code incidents/<id>.xml}). */
+    static Path incidentFile(String id) {
+        return store().resolve("incidents").resolve(id + ".xml");
     }
 
     static YearMonth thisMonth() {

@@ -62,9 +62,10 @@ public class RetentionPeriodicWork extends PeriodicWork {
         YearMonth oldestKept = currentMonth.minusMonths(retentionMonths);
         Store store = Store.get();
         // D-89 (docs/DESIGN-RECORD-EXPORT.md section 10): a month a record export target has not
-        // acknowledged yet is kept, without a RETENTION record; Manage Jenkins names the target.
+        // acknowledged yet, or that holds an incident it has not, is kept without a RETENTION
+        // record; Manage Jenkins names the target.
         RecordExporter exporter = RecordExporter.get();
-        Map<YearMonth, List<String>> held = exporter.heldMonths();
+        Map<YearMonth, List<String>> held = exporter.retentionHolds();
         for (YearMonth month : store.listStoredMonths()) {
             if (!month.isBefore(oldestKept)) {
                 continue;

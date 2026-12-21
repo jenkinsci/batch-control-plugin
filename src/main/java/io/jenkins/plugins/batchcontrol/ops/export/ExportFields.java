@@ -9,8 +9,10 @@ import io.jenkins.plugins.batchcontrol.model.GrantRequest;
 import io.jenkins.plugins.batchcontrol.model.Incident;
 import io.jenkins.plugins.batchcontrol.model.RunRecord;
 import io.jenkins.plugins.batchcontrol.model.RunRequest;
+import io.jenkins.plugins.batchcontrol.store.ExportJson;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -19,6 +21,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.IntSupplier;
 import org.kohsuke.accmod.Restricted;
 import org.kohsuke.accmod.restrictions.NoExternalUse;
 
@@ -319,6 +322,83 @@ public final class ExportFields {
 
     static String iso(long epochMillis) {
         return Instant.ofEpochMilli(epochMillis).toString();
+    }
+
+    // ------------------------------------------------------------------ the console tail (design section 6 "Size")
+
+    /** An incident's console tail in {@code data}. */
+    public static final String LOG_TAIL = "logTail";
+
+    /** Set to {@code true} in {@code data} when the console tail was cut to fit 1 MiB (contract section 11). */
+    public static final String LOG_TAIL_TRUNCATED = "logTailTruncated";
+
+    /** Leaves out the console tail of {@code data} for a target without console tails, and the mark that it was cut. */
+    public static void dropLogTail(Map<String, Object> data) {
+        data.remove(LOG_TAIL);
+        data.remove(LOG_TAIL_TRUNCATED);
+    }
+
+    /**
+     * Cuts the console tail of {@code data} until {@code size} (the bytes of the JSON that holds
+     * {@code data}) is at most {@code limit}, and sets {@code logTailTruncated: true} when it cut
+     * anything (docs/DESIGN-RECORD-EXPORT.md section 6 "Size"). Whole lines go first, from the
+     * start, so the end of the console is kept; a single line still too long loses its start too.
+     * Returns whether it cut.
+     */
+    public static boolean fitLogTail(Map<String, Object> data, int limit, IntSupplier size) {
+        int total = size.getAsInt();
+        if (total <= limit || !(data.get(LOG_TAIL) instanceof List)) {
+            return false;
+        }
+        List<String> lines = new ArrayList<>();
+        for (Object line : (List<?>) data.get(LOG_TAIL)) {
+            lines.add(String.valueOf(line));
+        }
+        if (lines.isEmpty()) {
+            return false; // nothing to cut: something else makes it too large
+        }
+        int first = 0;
+        boolean cut = false;
+        while (total > limit) {
+            int over = total - limit;
+            int removed = 0;
+            while (removed < over && lines.size() - first > 1) {
+                removed += jsonBytes(lines.get(first)) + 1;
+                first++;
+            }
+            if (removed < over && lines.size() - first == 1) {
+                String last = lines.get(first);
+                int bytes = jsonBytes(last);
+                int keepBytes = Math.max(0, bytes - (over - removed) - 64);
+                lines.set(first, endOf(last, bytes == 0 ? 0 : (int) ((long) last.length() * keepBytes / bytes)));
+            }
+            data.put(LOG_TAIL, new ArrayList<>(lines.subList(first, lines.size())));
+            data.put(LOG_TAIL_TRUNCATED, Boolean.TRUE);
+            cut = true;
+            int now = size.getAsInt();
+            if (now >= total) {
+                break; // nothing left to cut
+            }
+            total = now;
+        }
+        return cut;
+    }
+
+    /** The bytes {@code text} takes as a JSON string. */
+    private static int jsonBytes(String text) {
+        return ExportJson.write(text).getBytes(StandardCharsets.UTF_8).length;
+    }
+
+    /** The last {@code chars} characters of {@code text}, never starting inside a surrogate pair. */
+    private static String endOf(String text, int chars) {
+        if (chars <= 0) {
+            return "";
+        }
+        int start = text.length() - Math.min(chars, text.length());
+        if (start > 0 && start < text.length() && Character.isLowSurrogate(text.charAt(start))) {
+            start++;
+        }
+        return text.substring(start);
     }
 
     /** The entity name of an exported model class, as events name it ({@code runRequest}). */
