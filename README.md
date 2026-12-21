@@ -56,8 +56,8 @@ demo in [`demo/`](demo/README.md).
   Jenkins. Off until a Jenkins administrator adds a channel
   ([setup](docs/USER-GUIDE.md#chat-and-webhook-notifications)).
 - **Record export.** A continuous, lossless copy of every record, written by
-  Jenkins into fixed `bc_*` tables in a PostgreSQL database or posted as signed
-  JSON to a webhook receiver, for audits and retention beyond Jenkins. Off until
+  Jenkins into fixed `bc_*` tables in a PostgreSQL, MySQL or MariaDB database
+  or posted as signed JSON to a webhook receiver, for audits and retention beyond Jenkins. Off until
   a Jenkins administrator adds a target
   ([setup](docs/USER-GUIDE.md#record-export)).
 - **Fits your security setup.** Works through Batch Control variants of Matrix
@@ -125,10 +125,14 @@ least this version:
 | `rebuild` | 338.va_0a_b_50e29397 |
 | `file-parameters` | 433.va_0b_80359d54d |
 | `postgresql-api` | 42.7.11-94.v50c5c1c8f3b_d |
+| `mariadb-api` | 3.5.10-202.v20418813713a_ to load; 4.0.0 or later to use |
 
 With an older version installed Batch Control does not load. **Plugins →
 Available plugins** offers the upgrade; **Deploy Plugin** does not, so upgrade
-first.
+first. `mariadb-api` is needed only for a MySQL / MariaDB record export target,
+which connects only with version 4.0.0 or later (for example
+`4.0.0-212.v0c55d89d2c44`); with an older one Batch Control loads, and the
+target says "the MariaDB API plugin 4.0.0 or later is required".
 
 ## Installation
 

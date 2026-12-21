@@ -272,7 +272,7 @@ because it holds the chat and webhook channels.
 | Notify before expiry (minutes) | 10 | How long before a pending request or an active grant window expires its requester or holder is notified |
 | Results that open an incident (comma-separated) | FAILURE, UNSTABLE | `ABORTED` can be added |
 | Retention period (months) | 24 | Month files older than this are deleted, and the deletion is recorded, except what a record export target has not received yet ([Operating a target](#operating-a-target)) |
-| Record export | empty | Targets that receive a copy of every record: a PostgreSQL database or a signed webhook; only `Overall/Administer` can change them ([Record export](#record-export)) |
+| Record export | empty | Targets that receive a copy of every record: a PostgreSQL, MySQL or MariaDB database, or a signed webhook; only `Overall/Administer` can change them ([Record export](#record-export)) |
 | Send e-mail notifications | off | Shown only while the Mailer plugin is installed; no mail is sent while it is off |
 | Chat and webhook notifications | empty | Channels that post request events to Slack, Microsoft Teams, Google Chat or a JSON webhook; only `Overall/Administer` can change them ([Chat and webhook notifications](#chat-and-webhook-notifications)) |
 | Batch Control strategy | shown only while installed | Not a saved field: while a Batch Control authorization strategy variant is installed (step 2), a Jenkins administrator (`Overall/Administer`) finds **Revert to the plain strategy**, with what reverting does, under the **Advanced** button of **Notifications and strategy**, as its last entry; anyone else gets no Advanced button, no word of the revert, and reads "Only a Jenkins administrator can change the authorization strategy." instead |
@@ -984,10 +984,10 @@ its queue and its warning alone.
 ## Record export
 
 Record export keeps a continuous copy of the Batch Control records outside
-Jenkins, in a store you control: a PostgreSQL database that Jenkins writes into
-directly, or a receiver of signed JSON batches (a webhook). It is meant for
-audits and for keeping records longer than the plugin's retention period, in a
-place where nobody can rewrite them by editing files on the controller.
+Jenkins, in a store you control: a PostgreSQL, MySQL or MariaDB database that
+Jenkins writes into directly, or a receiver of signed JSON batches (a webhook).
+It is meant for audits and for keeping records longer than the plugin's
+retention period, in a place where nobody can rewrite them by editing files on the controller.
 
 - **Off until an administrator adds a target.** The list is empty by default.
   With no target nothing is written, no thread runs and no connection is made,
@@ -1044,10 +1044,10 @@ For a **Database (PostgreSQL)** target you need:
 
 1. **The PostgreSQL API plugin** (`postgresql-api`). It carries the PostgreSQL
    JDBC driver; Batch Control bundles none. Install it from **Manage Jenkins →
-   Plugins → Available plugins**. Until it is installed, **Add target** offers
-   only **Webhook**. The driver must be 42.7.11 or later; the plugin's version
-   starts with the driver's, for example `42.7.11-94.v50c5c1c8f3b_d`, which is
-   also the oldest version Batch Control loads with
+   Plugins → Available plugins**. Until it is installed, **Add target** does
+   not offer **Database (PostgreSQL)**. The driver must be 42.7.11 or later;
+   the plugin's version starts with the driver's, for example
+   `42.7.11-94.v50c5c1c8f3b_d`, which is also the oldest version Batch Control loads with
    ([Requirements](../README.md#requirements)).
 2. **A PostgreSQL server and a database on it**, reachable from the
    Jenkins controller (Jenkins writes from the controller, not from an agent).
@@ -1086,7 +1086,9 @@ keytool -importcert -noprompt -alias audit-db-ca -file audit-db-ca.crt \
 #   -Djavax.net.ssl.trustStorePassword=changeit -Djavax.net.ssl.trustStoreType=PKCS12
 ```
 
-A **Webhook** target needs none of this; see [Webhook targets](#webhook-targets).
+A **Database (MySQL / MariaDB)** target has requirements of its own; see
+[MySQL and MariaDB targets](#mysql-and-mariadb-targets). A **Webhook** target
+needs none of this; see [Webhook targets](#webhook-targets).
 
 ### 1. Prepare the database
 
@@ -1216,7 +1218,7 @@ Open the Batch Control configuration (**Manage Jenkins → Batch Control**, or
 **Batch Control → Configuration**), go to **Incidents and retention → Record
 export**, choose **Add target** and then **Database (PostgreSQL)**.
 
-![The Add target button under Retention period, with its menu open: a Filter field, then two entries, Database (PostgreSQL) and Webhook, framed.](images/record-export-add-menu.png)
+![The Add target button of Record export, with its menu open above it: a Filter field, then three entries, Database (PostgreSQL), Database (MySQL / MariaDB) and Webhook, framed.](images/record-export-add-menu.png)
 
 A new block starts with "New target. Nothing is sent until you save." Each field
 has inline help.
@@ -1311,10 +1313,222 @@ number of entities sent) and then shows "Delivering".
 
 ![The same target after saving. A frame surrounds its status: Delivering. Last delivered 2026-12-21 10:56:28 KST. Nothing unsent. The fields keep their values, and Start point now reads: Everything retained, chosen when the target was added. The start point cannot be changed; use Resend to send an earlier month again. The buttons Test connection and Resend… follow, and Add target is below the block.](images/record-export-entry.png)
 
+### MySQL and MariaDB targets
+
+A **Database (MySQL / MariaDB)** target writes the same 13 `bc_*` tables as a
+PostgreSQL target, with the same names, columns and rules
+([Reading the copy](#reading-the-copy)), into a MySQL or MariaDB database. The
+setup follows the PostgreSQL steps above; this section gives what differs.
+
+#### Before you start (MySQL and MariaDB)
+
+1. **The MariaDB API plugin** (`mariadb-api`) **4.0.0 or later**. It carries
+   MariaDB Connector/J, which connects to MySQL servers as well as to MariaDB
+   servers; Batch Control bundles no driver, and does not use the MySQL API
+   plugin. Install or update it from **Manage Jenkins → Plugins**. Its
+   version starts with the driver's, for example `4.0.0-212.v0c55d89d2c44`.
+   Until it is installed, **Add target** does not offer **Database (MySQL /
+   MariaDB)**. An older version, such as `3.5.10-202.v20418813713a_`, lets
+   Batch Control load and offers the kind, but no connection is ever made:
+   Test connection and the target's status say "the MariaDB API plugin 4.0.0
+   or later is required". 4.0.0 is the first driver that checks certificates
+   only against the Java trust store ([Limitations](LIMITATIONS.md#record-export)
+   item 90).
+2. **A MySQL or MariaDB server**, reachable from the Jenkins controller. Tested
+   end to end with **MySQL 8.4** and **MariaDB 11.4**, and by a shorter run
+   (tables created, a run delivered, the TLS modes tried) with **MySQL 9.7**,
+   **MariaDB 10.11** and **MariaDB 11.8**; Batch Control's automated tests run
+   against MariaDB. Other versions are not tested. Connections time out after
+   10 seconds and statements after 30 seconds.
+3. **TLS on the server**, with a certificate that names the host as Jenkins
+   connects to it and is issued by an authority in the **Java trust store of
+   the Jenkins controller**, as for PostgreSQL ([Before you
+   start](#before-you-start)). The plugin never presents a client certificate.
+   A connection without TLS is accepted only to a loopback address.
+4. **An account whose login method the plugin allows** (below): on MySQL,
+   **verify-full** to any host that is not a loopback address.
+
+#### TLS modes and login methods
+
+The TLS modes are those of the PostgreSQL target ([step
+3](#3-add-the-target)); the default is **verify-full**. The plugin sends the
+password itself only inside TLS to a server whose host name was checked, or to
+a loopback address; the other allowed methods never send it. So the login
+method matters:
+
+| Server and login method | verify-full | verify-ca, require | disable |
+|---|---|---|---|
+| MySQL 8.4 or 9, any account (`caching_sha2_password`, the default, or `mysql_native_password`) | Works | **Refused** to a host that is not a loopback address; works to a loopback address | Loopback address only |
+| MariaDB, `mysql_native_password`, `ed25519` or `parsec` | Works | Works | Loopback address only |
+| Clear-text password (`mysql_clear_password`), `sha256_password`, PAM (`dialog`), Kerberos, GSSAPI, Windows logins | Refused | Refused | Refused |
+
+**Why MySQL needs verify-full:** a MySQL server asks every account to log in
+with `caching_sha2_password` first, whatever method the account uses, and that
+method can send the password itself, which the plugin allows only when the
+host name was checked (verify-full) or the connection stays on the controller.
+On MySQL 8.4 this holds for `mysql_native_password` accounts too, and MySQL 9
+has no other method ([Limitations](LIMITATIONS.md#record-export) item 89).
+
+The **TLS mode** field warns as soon as you choose verify-ca or require with a
+host that is not a loopback address: "Every login to a MySQL server is refused
+in this mode to a host that is not a loopback address, so MySQL needs
+verify-full. MariaDB accounts using mysql_native_password, ed25519 or parsec
+work in this mode." A refused login never sends the password, and says which
+method the server asked for:
+
+- in Test connection, for MySQL with verify-ca or require: "Could not connect
+  (TLS mode require): the server asked for caching_sha2_password, which this
+  plugin allows only with verify-full or to a loopback address, so MySQL needs
+  verify-full to this host. ..." Choose verify-full;
+- for a method never allowed: "Could not connect (TLS mode verify-full): the
+  server asked for dialog, an authentication method this plugin does not
+  allow. Give the account a method this plugin allows: mysql_native_password,
+  ed25519 or parsec, or caching_sha2_password with verify-full or to a
+  loopback address." Change the account's method;
+- on a saved target, in the status: "Not delivered since ... Last failure: the
+  server asked for dialog, an authentication method this plugin does not
+  allow.", or for MySQL the `caching_sha2_password` text above without its
+  explanation.
+
+#### 1. Create the database, the tables and the accounts
+
+Use an administrative account (for example `root`) to set up, and a separate
+**writer** account (`bc_writer` below) for Jenkins, which may read every
+`bc_*` table, add rows and update the current tables, nothing more. MySQL and
+MariaDB have no schemas: the tables go directly into the database, so give the
+copy a database of its own.
+
+**Create the database** (`audit` here). Its name is a letter or `_` followed by
+up to 63 letters, digits or `_`; on Linux servers the letter case matters:
+
+```sql
+CREATE DATABASE audit;
+```
+
+**Create the tables** from the script that ships with the plugin,
+`V1__tables.sql`, taken from the release you run: in the repository it is
+[`src/main/resources/io/jenkins/plugins/batchcontrol/ops/sql/mysql/V1__tables.sql`](../src/main/resources/io/jenkins/plugins/batchcontrol/ops/sql/mysql/V1__tables.sql)
+(use the tag of your release), and in the plugin it is inside
+`WEB-INF/lib/batch-control.jar`. In the script, `${collation}` stands for the
+binary collation of the server, which tells upper from lower case and keeps
+trailing spaces: **`utf8mb4_0900_bin` on MySQL**, **`utf8mb4_nopad_bin` on
+MariaDB**.
+
+```bash
+# from the plugin installed on the controller
+unzip -p "$JENKINS_HOME/plugins/batch-control/WEB-INF/lib/batch-control.jar" \
+  io/jenkins/plugins/batchcontrol/ops/sql/mysql/V1__tables.sql > V1__tables.sql
+
+# MySQL
+sed 's/\${collation}/utf8mb4_0900_bin/g' V1__tables.sql > V1__audit.sql
+# MariaDB
+sed 's/\${collation}/utf8mb4_nopad_bin/g' V1__tables.sql > V1__audit.sql
+
+mysql --host=audit-db.example.com --user=root --password audit < V1__audit.sql
+```
+
+The script creates the 13 tables and records version 1 in
+`bc_schema_version`. Run again after it completed, it stops at that last
+statement with a duplicate-key error, which changes nothing.
+
+Instead, an **owner** account with every right on the database
+(`GRANT ALL ON audit.* TO ...`) may let the plugin create the tables: save the
+target with the owner's credential once, and when its status shows
+"Delivering", change the target's credential to the writer's. Test connection
+with the owner says "Tables: none yet; this account may create them in
+database audit." Keep the owner's credential out of Jenkins afterwards.
+
+**Create the writer and grant its rights**, after the tables exist (a grant
+on a table needs the table). `203.0.113.10` stands for the address of the
+Jenkins controller; `REQUIRE SSL` refuses the account's logins without TLS:
+
+```sql
+-- MySQL: caching_sha2_password, the default method. Needs verify-full.
+CREATE USER 'bc_writer'@'203.0.113.10' IDENTIFIED BY 'change-me' REQUIRE SSL;
+-- MariaDB: mysql_native_password, the default method there; ed25519 is also allowed:
+--   INSTALL SONAME 'auth_ed25519';
+--   CREATE USER 'bc_writer'@'203.0.113.10' IDENTIFIED VIA ed25519 USING PASSWORD('change-me') REQUIRE SSL;
+
+-- SELECT on every bc_* table, INSERT on every one but bc_schema_version,
+-- UPDATE on the current tables (bc_source among them), and nothing else.
+GRANT SELECT                 ON audit.bc_schema_version      TO 'bc_writer'@'203.0.113.10';
+GRANT SELECT, INSERT         ON audit.bc_event               TO 'bc_writer'@'203.0.113.10';
+GRANT SELECT, INSERT         ON audit.bc_run                 TO 'bc_writer'@'203.0.113.10';
+GRANT SELECT, INSERT         ON audit.bc_change              TO 'bc_writer'@'203.0.113.10';
+GRANT SELECT, INSERT         ON audit.bc_request_transition  TO 'bc_writer'@'203.0.113.10';
+GRANT SELECT, INSERT         ON audit.bc_incident_transition TO 'bc_writer'@'203.0.113.10';
+GRANT SELECT, INSERT, UPDATE ON audit.bc_source              TO 'bc_writer'@'203.0.113.10';
+GRANT SELECT, INSERT, UPDATE ON audit.bc_run_request         TO 'bc_writer'@'203.0.113.10';
+GRANT SELECT, INSERT, UPDATE ON audit.bc_grant_request       TO 'bc_writer'@'203.0.113.10';
+GRANT SELECT, INSERT, UPDATE ON audit.bc_activation_request  TO 'bc_writer'@'203.0.113.10';
+GRANT SELECT, INSERT, UPDATE ON audit.bc_grant               TO 'bc_writer'@'203.0.113.10';
+GRANT SELECT, INSERT, UPDATE ON audit.bc_activation_state    TO 'bc_writer'@'203.0.113.10';
+GRANT SELECT, INSERT, UPDATE ON audit.bc_incident            TO 'bc_writer'@'203.0.113.10';
+```
+
+Replace `change-me` with the password, or set it afterwards with
+`ALTER USER`; a password typed into a statement may stay in the client's
+history file. `SHOW GRANTS FOR 'bc_writer'@'203.0.113.10';` lists the rights as
+granted.
+
+`SELECT` and `INSERT` may also be granted on the whole database
+(`ON audit.*`). **`UPDATE` may not:** granted on the database, it covers
+`bc_event` and the history tables too. Never give the writer `DELETE`, `DROP`
+(which also allows `TRUNCATE`), or `UPDATE` on `bc_event`, `bc_run`,
+`bc_change`, `bc_request_transition` or `bc_incident_transition`: with any of
+these, past rows could be changed or removed through the credential Jenkins
+holds, and Test connection warns.
+
+#### 2. Store the password and add the target
+
+Store the writer's user name and password as a **Username with password**
+credential with scope **System**, as in [step
+2](#2-store-the-roles-password-as-a-credential). Then, under **Record export**,
+choose **Add target → Database (MySQL / MariaDB)**. The block has the fields of
+the PostgreSQL block ([step 3](#3-add-the-target)), with these differences:
+
+| Field | Default | Meaning |
+|---|---|---|
+| Host | required | The server's host name or IP address; an IPv6 address is written as it is, for example `2001:db8::5`. There is no JDBC URL and no driver setting. |
+| Port | 3306 | 1 to 65535. |
+| Database | required | The database of step 1, for example `audit`. It must exist. |
+| Schema | — | None: the database holds the tables. |
+| TLS mode | verify-full | As above; verify-full for MySQL to any host that is not a loopback address. |
+
+![A saved Database target (MySQL / MariaDB) block. A frame surrounds its status: Delivering. Last delivered 2026-12-21 18:33:20 KST. Nothing unsent. The fields hold Name my84, Host export-mysql, Port 3306, Database bc_my84, TLS mode verify-full (default): encrypted, the certificate and host name are checked, and Credentials r32-my-writer (e2e-32 MySQL account bc_writer), with an Add button; there is no Schema field. Under Records to send, Run records, Change records, Request state changes and Grants, activation states and incidents are checked. Include configuration diffs and console tails is unchecked, with the note: Their masking is best effort. Leave this off unless the database is as protected as Jenkins. Enabled is checked, with the note: A paused target sends nothing and keeps its position. Retention stays held for the months it has not received; removing the target releases them. Start point reads: Everything retained, chosen when the target was added. The start point cannot be changed; use Resend to send an earlier month again. The buttons Test connection and Resend… follow.](images/record-export-mysql.png)
+
+#### 3. Test the connection, then save
+
+**Test connection** connects with the block's values, saved or not, writes
+nothing, and reports the TLS mode and the table version. It checks the
+account's rights on every `bc_*` table, names each right the account lacks
+with its table, and each right it should not have. The start point and the
+save are as for PostgreSQL ([step 5](#5-choose-the-start-point-and-save)).
+
+| Answer | Meaning |
+|---|---|
+| "Connected (TLS mode verify-full). Tables: version 1; this account may insert and update them, and may not delete or change past rows." | Ready. Save. |
+| "... This account lacks SELECT on bc_event; UPDATE on bc_source, which the plugin needs to write." | A grant of step 1 is missing. A target saved like this stays "Not delivered", and nothing is lost meanwhile. |
+| "... This account may also UPDATE on bc_run; DELETE on bc_event, so past rows could be changed or removed through it. ..." | The account can write, but the copy is not protected, for example because `UPDATE` was granted on the whole database. Revoke those rights. |
+| "... Missing tables: *tables*." | Only some of the 13 tables exist. Run the script of step 1 again. |
+| "Connected (...). Tables: none yet; this account may create them in database *database*." | The database is empty and the account may create the tables; the plugin creates them at the first connection after the save (the owner route of step 1). |
+| "Connected (...). Tables: none yet, and this account may not create them in database *database*. ..." | Create the tables (step 1). |
+| "Could not connect (...): ... The server refused the user name or the password." | Check the credential against the account, including the host part of the account (`'bc_writer'@'203.0.113.10'`). |
+| "Could not connect (...): ... The database does not exist; ask a database administrator to create it." | Create the database (step 1), or correct **Database**. |
+| "Could not connect (...): ... This account has no right on the database." | The grants of step 1 are missing. |
+| "Could not connect (TLS mode verify-full): the TLS handshake failed: the server's certificate is not trusted by the Java trust store of the controller, or the server's TLS is not usable." | The certificate does not name the host as entered, or its authority is not in the Java trust store ([Before you start](#before-you-start)). |
+| "Could not connect (...): the server does not offer TLS." | Turn on TLS on the server. |
+| "Could not connect (...): the server asked for ..." | A login method the plugin refuses in this mode ([TLS modes and login methods](#tls-modes-and-login-methods)). |
+| "Could not connect (...): the MariaDB API plugin 4.0.0 or later is required." | Update the MariaDB API plugin. |
+
+When a later version of Batch Control ships a new table version, it brings a
+MySQL migration script; apply it with the administrative account, as for
+PostgreSQL ([step 1](#1-prepare-the-database)).
+
 ### Webhook targets
 
-A webhook target suits a store that is not PostgreSQL, or a pipeline of your
-own: Jenkins posts the events as signed JSON batches of up to 100 events (and at
+A webhook target suits a store that is not PostgreSQL, MySQL or MariaDB, or a
+pipeline of your own: Jenkins posts the events as signed JSON batches of up to 100 events (and at
 most 1 MiB) to a URL, and your receiver stores them. What the receiver does with
 them is up to it; a receiver that wants the tables of [Reading the
 copy](#reading-the-copy) applies the same rules as the database kind
@@ -1452,6 +1666,18 @@ the full list of columns is in [`DESIGN-RECORD-EXPORT.md` section
 11](DESIGN-RECORD-EXPORT.md#11-the-tables), and `\d batch_control.bc_run_request`
 in `psql` shows one table. Every table has `instance_id`, the controller the
 row came from.
+
+In MySQL and MariaDB the tables have the same names and columns, and hold the
+same rows; only the types differ. Times are `DATETIME(6)` in UTC, lists and
+JSON values (`payload` among them) are `JSON`, long text is `LONGTEXT`, and
+every text column uses the binary collation of step 1, so values that differ
+only in letter case or trailing spaces stay distinct, as in PostgreSQL.
+`bc_event` and `bc_activation_state` have one more column, `key_sha256`, the
+SHA-256 of `event_id` or `job_full_name`, because those values can be longer
+than a MySQL key allows; the tables are keyed on it, and the value keeps its own
+column. `DESCRIBE audit.bc_run_request;` shows one table. The queries below
+work on MySQL and MariaDB too; run them after `USE audit;` instead of
+`SET search_path`.
 
 | Table | Kind | One row per | Key |
 |---|---|---|---|
@@ -1708,12 +1934,13 @@ by itself after a restart. Each failed batch is logged at `WARNING` (logger
 `io.jenkins.plugins.batchcontrol.ops.export`) with the target and the failure,
 never a password, URL or secret, and so is each skipped record, with its
 stream, month and byte offset. The PostgreSQL driver logs under
-`org.postgresql`.
+`org.postgresql`, MariaDB Connector/J under `org.mariadb.jdbc`.
 
 ### Record export in Configuration as Code
 
 The targets round-trip through JCasC under `unclassified: batchControl:
-exportTargets:`, one entry per target with the symbol `database` or `webhook`.
+exportTargets:`, one entry per target with the symbol `database` (PostgreSQL),
+`mysql` (MySQL / MariaDB) or `webhook`.
 
 | Field | Values |
 |---|---|
@@ -1724,6 +1951,7 @@ exportTargets:`, one entry per target with the symbol `database` or `webhook`.
 | `enabled` | `true` (default) or `false` |
 | `host`, `port`, `database`, `schema`, `credentialsId` | `database` only; `port` defaults to 5432, `schema` to `batch_control` |
 | `tlsMode` | `database` only: `VERIFY_FULL` (default), `VERIFY_CA`, `REQUIRE`, or `DISABLE` (loopback only) |
+| `host`, `port`, `database`, `tlsMode`, `credentialsId` | `mysql` only, as for `database`; `port` defaults to 3306, and there is no `schema` |
 | `credentialsId`, `signingCredentialsId` | `webhook` only: the URL and the signing secret, both Secret text |
 
 ```yaml
@@ -1782,7 +2010,9 @@ every credential of the system store. Besides:
 ### Troubleshooting record export
 
 The target's status, and Test connection, name the failure: an HTTP status, an
-SQL state (PostgreSQL's five-character error code), or a fixed failure kind.
+SQL state (the database's five-character error code), or a fixed failure kind.
+The rows that say "MySQL / MariaDB target" are for that kind; the other
+database rows are for PostgreSQL.
 
 | What you see | Cause | Fix |
 |---|---|---|
@@ -1796,6 +2026,11 @@ SQL state (PostgreSQL's five-character error code), or a fixed failure kind.
 | "the schema ... does not exist" | No schema of that name in the database. | Create it ([step 1](#1-prepare-the-database)) or correct **Schema**. |
 | "the PostgreSQL API plugin is not installed" | The plugin that carries the driver was removed or never installed. The saved target stays in the list. | Install the PostgreSQL API plugin. |
 | "the PostgreSQL driver cannot refuse a clear-text password (it needs 42.7.11 or later)" | The driver found is older than 42.7.11. No connection is made. | Update the PostgreSQL API plugin. |
+| "the MariaDB API plugin is not installed" | MySQL / MariaDB target: the plugin that carries the driver was removed or never installed. The saved target stays in the list. | Install the MariaDB API plugin, 4.0.0 or later. |
+| "the MariaDB API plugin 4.0.0 or later is required" | MySQL / MariaDB target: the installed MariaDB API plugin is older than 4.0.0. No connection is made. | Update the MariaDB API plugin. |
+| "the server asked for caching_sha2_password, which this plugin allows only with verify-full or to a loopback address, so MySQL needs verify-full to this host" | MySQL target with verify-ca or require to a host that is not a loopback address. Nothing was sent. | Choose verify-full ([TLS modes and login methods](#tls-modes-and-login-methods)). |
+| "the server asked for *method*, an authentication method this plugin does not allow" | MySQL / MariaDB account with a method the plugin never uses, such as `sha256_password` or PAM (`dialog`). Nothing was sent. | Give the account `caching_sha2_password` (MySQL, with verify-full), `mysql_native_password`, `ed25519` or `parsec`. |
+| "the TLS handshake failed: the server's certificate is not trusted by the Java trust store of the controller, or the server's TLS is not usable" | MySQL / MariaDB target: the certificate does not name the host as entered, or its authority is not in the Java trust store. | As for PostgreSQL: enter the host name the certificate names, or add the authority to the trust store and restart Jenkins. |
 | "credential not found", "not a Username with password credential" | The credential was deleted, or is of another kind. | Choose a Username with password credential with scope System. |
 | Webhook `HTTP 401` (or `403`) | The receiver refused the signature: another signing secret, a signature computed over parsed JSON instead of the raw body, or a timestamp it found too old. | Compare the secret at both ends and check the receiver against the example above; **Send test batch** shows the answer at once. |
 | Webhook `HTTP 429` | The receiver asks Jenkins to slow down. | Nothing: the batch is sent again after `Retry-After`, at most 5 minutes later. If it persists, give the receiver more capacity. |
