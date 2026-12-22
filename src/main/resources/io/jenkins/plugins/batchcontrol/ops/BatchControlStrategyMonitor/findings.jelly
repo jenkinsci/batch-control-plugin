@@ -4,7 +4,8 @@
      overview, which shows them whether or not the monitor is enabled or dismissed. "it" is the
      monitor. Item names are user input: escaped by default, shown in code and quoted in the
      confirmation dialogs. -->
-<j:jelly xmlns:j="jelly:core" xmlns:l="/lib/layout">
+<j:jelly xmlns:j="jelly:core" xmlns:l="/lib/layout" xmlns:st="jelly:stapler">
+  <st:adjunct includes="io.jenkins.plugins.batchcontrol.ui.batch-control"/>
   <!-- Hosting review 2026-10-02: no block starts with a p (a p adds padding on top of the
        alert). Each block is a div; every block after the first shown one gets the core
        margin utility, tracked in "gap" since each block is conditional. -->
@@ -79,60 +80,78 @@
       <a href="${rootURL}/batch-control/changes/">Changes</a> tab) and the Pipeline script
       first, then mark the item as reviewed.
     </div>
-    <ul>
-      <j:forEach var="name" items="${changedItems}">
-        <j:set var="changedItem" value="${app.getItemByFullName(name)}"/>
-        <li>
-          <j:choose>
-            <j:when test="${changedItem != null}">
-              <a href="${rootURL}/${changedItem.url}configure"><code>${name}</code></a>
-              <!-- Name the window that recorded the change (Administer-only page). -->
-              <j:set var="changedBy" value="${bcRoot.changedUnderGrant(name)}"/>
-              <j:if test="${changedBy != null}">
-                <span class="jenkins-!-margin-left-1" data-batch-control-changed-by="${changedBy.grantId}">
-                  changed by ${changedBy.user} under permission window ${changedBy.grantId}
-                  for ${changedBy.scopeFullName}
-                </span>
-              </j:if>
-              <j:set var="itemRuns" value="${bcRoot.markedRuns(name)}"/>
-              <j:if test="${!empty(itemRuns)}">
-                <div>These runs were replayed under a temporary permission window; only an administrator can re-run them.</div>
-                <ul>
-                  <j:forEach var="r" items="${itemRuns}">
-                    <li>
-                      <j:choose>
-                        <j:when test="${r.url != null}"><a href="${rootURL}/${r.url}">${r.id}</a></j:when>
-                        <j:otherwise>${r.id}</j:otherwise>
-                      </j:choose>
-                    </li>
-                  </j:forEach>
-                </ul>
-              </j:if>
+    <!-- D-86 polish: one table row per item; the permission window by its first 8 characters
+         (the full id in the title), as the chat cards show request ids. -->
+    <table class="jenkins-table jenkins-table--small batch-control-monitor-table" data-batch-control-changed-items="">
+      <thead>
+        <tr>
+          <th scope="col">Item</th>
+          <th scope="col">Changed by</th>
+          <th scope="col">Permission window</th>
+          <th scope="col"><span class="jenkins-visually-hidden">Review</span></th>
+        </tr>
+      </thead>
+      <tbody>
+        <j:forEach var="name" items="${changedItems}">
+          <j:set var="changedItem" value="${app.getItemByFullName(name)}"/>
+          <j:set var="changedBy" value="${changedItem != null ? bcRoot.changedUnderGrant(name) : null}"/>
+          <tr>
+            <td>
+              <j:choose>
+                <j:when test="${changedItem != null}">
+                  <a href="${rootURL}/${changedItem.url}configure"><code>${name}</code></a>
+                  <j:set var="itemRuns" value="${bcRoot.markedRuns(name)}"/>
+                  <j:if test="${!empty(itemRuns)}">
+                    <div>These runs were replayed under a temporary permission window; only an administrator can re-run them.</div>
+                    <ul>
+                      <j:forEach var="r" items="${itemRuns}">
+                        <li>
+                          <j:choose>
+                            <j:when test="${r.url != null}"><a href="${rootURL}/${r.url}">${r.id}</a></j:when>
+                            <j:otherwise>${r.id}</j:otherwise>
+                          </j:choose>
+                        </li>
+                      </j:forEach>
+                    </ul>
+                  </j:if>
+                </j:when>
+                <j:otherwise>
+                  <!-- #1.4 (security-30 S-30-06): a listed name that no longer resolves (the item
+                       was deleted, or renamed or moved while Jenkins was down) can still be marked
+                       reviewed from here; doMarkReviewed clears such a listed name (S-29-04). -->
+                  <code>${name}</code>
+                  <div>(no item has this name now)</div>
+                </j:otherwise>
+              </j:choose>
+            </td>
+            <!-- Name the window that recorded the change (Administer-only page). -->
+            <j:choose>
+              <j:when test="${changedBy != null}">
+                <td data-batch-control-changed-by="${changedBy.grantId}">${changedBy.user}</td>
+                <td>
+                  <code title="${changedBy.grantId}">${changedBy.grantId.length() > 8 ? changedBy.grantId.substring(0, 8) : changedBy.grantId}</code>
+                  for <code>${changedBy.scopeFullName}</code>
+                </td>
+              </j:when>
+              <j:otherwise>
+                <td/>
+                <td/>
+              </j:otherwise>
+            </j:choose>
+            <td>
               <!-- e2e-06 DEF-04: not a form, core floats every form in a monitor body to the
                    right edge. core's l:confirmationLink POSTs (crumb added by core's script)
                    with the item as the single query parameter doMarkReviewed reads. A plain
                    jenkins-button: a tertiary one reads as plain text inside the alert. -->
               <l:confirmationLink href="${rootURL}/${it.url}/markReviewed?item=${h.urlEncode(name)}" post="true"
-                                  class="jenkins-button jenkins-!-margin-left-1"
+                                  class="jenkins-button"
                                   title="Mark &#8220;${name}&#8221; as reviewed?"
-                                  message="It is no longer listed here. Changes that widen its authorization are no longer undone, unless a folder above it or an active permission window still guards it."
+                                  message="${changedItem != null ? 'It is no longer listed here. Changes that widen its authorization are no longer undone, unless a folder above it or an active permission window still guards it.' : 'No item has this name now. It is no longer listed here.'}"
                                   okText="Mark as reviewed">Mark as reviewed</l:confirmationLink>
-            </j:when>
-            <j:otherwise>
-              <!-- #1.4 (security-30 S-30-06): a listed name that no longer resolves (the item
-                   was deleted, or renamed or moved while Jenkins was down) can still be marked
-                   reviewed from here; doMarkReviewed clears such a listed name (S-29-04). -->
-              <code>${name}</code>
-              <span class="jenkins-!-margin-left-1">(no item has this name now)</span>
-              <l:confirmationLink href="${rootURL}/${it.url}/markReviewed?item=${h.urlEncode(name)}" post="true"
-                                  class="jenkins-button jenkins-!-margin-left-1"
-                                  title="Mark &#8220;${name}&#8221; as reviewed?"
-                                  message="No item has this name now. It is no longer listed here."
-                                  okText="Mark as reviewed">Mark as reviewed</l:confirmationLink>
-            </j:otherwise>
-          </j:choose>
-        </li>
-      </j:forEach>
-    </ul>
+            </td>
+          </tr>
+        </j:forEach>
+      </tbody>
+    </table>
   </j:if>
 </j:jelly>

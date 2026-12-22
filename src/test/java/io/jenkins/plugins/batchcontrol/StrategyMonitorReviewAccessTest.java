@@ -256,14 +256,15 @@ public class StrategyMonitorReviewAccessTest {
         return new ArrayList<>(MarkedRunRestartFollowUpTest.monitor(j).keySet());
     }
 
-    /** The monitor's list item whose name ({@code code} element) is exactly {@code name}. */
+    /** The monitor's table row (D-86) whose name ({@code code} element of its first cell) is exactly {@code name}. */
     private static DomElement rowOf(HtmlPage manage, String name) {
         DomNode monitor = manage.querySelector("div[data-monitor-id=" + MONITOR_ID + "]");
         assertNotNull(monitor, "premise: Manage Jenkins shows the " + MONITOR_ID + " monitor");
-        for (DomNode li : monitor.querySelectorAll("li")) {
-            for (DomNode code : li.querySelectorAll("code")) {
-                if (name.equals(code.asNormalizedText().trim()) && enclosing(code, "li") == li) {
-                    return (DomElement) li;
+        for (DomNode tr : monitor.querySelectorAll("tbody tr")) {
+            DomNode cell = tr.querySelector("td");
+            for (DomNode code : cell == null ? List.<DomNode>of() : cell.querySelectorAll("code")) {
+                if (name.equals(code.asNormalizedText().trim()) && enclosing(code, "tr") == tr) {
+                    return (DomElement) tr;
                 }
             }
         }

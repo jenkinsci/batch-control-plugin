@@ -209,8 +209,9 @@ def sec_U():
 # ---------------------------------------------------------------- S: a stale listed name (#1.4)
 STALE = "r28-stale"
 MONITOR = f"/administrativeMonitor/{lib.STRATEGY_MONITOR}/markReviewed"  # the monitor's own URL, as its rows link it
-ENTRY_JS = """(name) => { const code = [...document.querySelectorAll('.jenkins-alert li > code, .jenkins-alert li > a > code')].find(c => c.textContent.trim() === name);
-  if (!code) return null; const li = code.closest('li');
+# The monitor's changed items are rows of a table since D-86; the name is in the row's first cell.
+ENTRY_JS = """(name) => { const code = [...document.querySelectorAll('.jenkins-alert td > code, .jenkins-alert td > a > code')].find(c => c.textContent.trim() === name);
+  if (!code) return null; const li = code.closest('tr');
   return {text: li.textContent.replace(/\\s+/g, ' ').trim(), linked: !!code.closest('a'),
           review: [...li.querySelectorAll('[data-url*="markReviewed"]')].map(a => a.getAttribute('data-url'))}; }"""
 

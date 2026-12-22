@@ -49,15 +49,23 @@
               </p>
               <j:forEach var="m" items="${adminMonitors}">
                 <j:if test="${m.id == 'batch-control-strategy' or !m.strategyMissing}">
-                  <div class="jenkins-alert jenkins-alert-warning" data-batch-control-admin-check="${m.id}">
-                    <st:include page="findings.jelly" it="${m}"/>
-                    <j:if test="${!m.enabled}">
-                      <div class="jenkins-!-margin-top-2 jenkins-!-text-color-secondary">
-                        This monitor is dismissed on Manage Jenkins.
+                  <!-- Core's administrative monitor layout (l:adminMonitor), so the controls sit at
+                       the top right as on Manage Jenkins; no dismiss button here, and no
+                       data-monitor-id, which names the monitor's own box on Manage Jenkins. Each
+                       box is titled with the monitor's name. -->
+                  <div class="app-adminmonitor jenkins-alert jenkins-alert-warning" data-batch-control-admin-check="${m.id}">
+                    <l:icon src="symbol-warning-outline" class="app-adminmonitor-icon"/>
+                    <div class="app-adminmonitor-content">
+                      <div class="app-adminmonitor-controls">
+                        <st:include page="controls.jelly" it="${m}"/>
                       </div>
-                    </j:if>
-                    <div class="jenkins-buttons-row jenkins-!-margin-top-2">
-                      <st:include page="controls.jelly" it="${m}"/>
+                      <h3 class="batch-control-admin-check-title">${m.displayName}</h3>
+                      <st:include page="findings.jelly" it="${m}"/>
+                      <j:if test="${!m.enabled}">
+                        <div class="jenkins-!-margin-top-2 jenkins-!-text-color-secondary">
+                          This monitor is dismissed on Manage Jenkins.
+                        </div>
+                      </j:if>
                     </div>
                   </div>
                 </j:if>

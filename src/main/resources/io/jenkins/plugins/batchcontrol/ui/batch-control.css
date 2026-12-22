@@ -155,5 +155,12 @@
  */
 .batch-control-monitor-table {
   width: auto;
-  margin: 0.5rem 0;
+  margin: 0.75rem 0;
+}
+
+/* D-86 polish (action/BatchControlRootAction/index.jelly): the monitor's name over each box of
+   the Administrator checks section. */
+.batch-control-admin-check-title {
+  font-size: 1rem;
+  margin: 0 0 0.5rem;
 }

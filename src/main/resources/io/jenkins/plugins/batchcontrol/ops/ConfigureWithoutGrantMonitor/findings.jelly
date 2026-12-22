@@ -18,10 +18,14 @@
       <!-- e2e re-audit DEF-29: users and groups in one table, each row naming its kind
            ("User" or "Group"), its sid as written in the strategy and every permission found,
            so a group entry reads exactly like a user entry. -->
-      <strong>Batch Control:</strong> change control is enabled, but the entries below hold
-      Item Create/Configure/Delete/Move directly from the authorization strategy, outside the
-      just-in-time grant flow. Changes made through them bypass grant control and are only
-      recorded in the audit history.
+      <!-- D-86 polish: the text above and below the table is a block of its own, so the
+           table keeps its margin from both. -->
+      <div>
+        <strong>Batch Control:</strong> change control is enabled, but the entries below hold
+        Item Create/Configure/Delete/Move directly from the authorization strategy, outside the
+        just-in-time grant flow. Changes made through them bypass grant control and are only
+        recorded in the audit history.
+      </div>
       <table class="jenkins-table jenkins-table--small batch-control-monitor-table">
         <thead>
           <tr>
@@ -34,7 +38,8 @@
           <j:forEach var="h" items="${it.standingUsers}">
             <tr>
               <td>User</td>
-              <td><code>${h.sid}</code><j:if test="${h.displayName != h.sid}"> (${h.displayName})</j:if></td>
+              <!-- Jelly trims the space at the start of a text, so the display name is spaced by a margin. -->
+              <td><code>${h.sid}</code><j:if test="${h.displayName != h.sid}"><span class="jenkins-!-margin-left-1">(${h.displayName})</span></j:if></td>
               <td><j:forEach var="p" items="${h.permissions}" varStatus="st">${p}<j:if test="${!st.last}">, </j:if></j:forEach></td>
             </tr>
           </j:forEach>
@@ -50,7 +55,7 @@
           </j:forEach>
         </tbody>
       </table>
-      Only the global authorization is scanned; per-folder and per-job entries are not listed.
+      <div>Only the global authorization is scanned; per-folder and per-job entries are not listed.</div>
     </j:otherwise>
   </j:choose>
 </j:jelly>
