@@ -155,6 +155,11 @@ def rejected_run(tag):
     return rid, dec
 
 
+def window_named(gid):
+    """D-86: the monitor names a window by its first 8 characters, with the full id in the title of that text."""
+    return gid[:8] in lib.monitor_text() and f'title="{gid}"' in lib.api("admin", "/manage/").text
+
+
 def sec_A():
     S.update(months())
     S["clock"] = lib.reset_clock()
@@ -254,7 +259,7 @@ def sec_K():
               and sums[m].get("requestsRejected") == b.get("requestsRejected", 0) + 1 for m, b in ((m2, {}), (m1, base))),
           summaries=sums, m1_before=base)
     check("K", "premise (D-58a): the administrator's monitor lists r30-ret-kept as changed under window d",
-          KEPT in mon and o["d"][0] in mon, monitor=mon[max(0, mon.find(KEPT) - 200):mon.find(KEPT) + 300])
+          KEPT in mon and window_named(o["d"][0]), monitor=mon[max(0, mon.find(KEPT) - 200):mon.find(KEPT) + 300])
     s = Session(A1, fresh=True)
     s.go(f"/batch-control/changes/?month={m2}")
     S["changes_old_before"] = s.text()
@@ -367,7 +372,7 @@ def sec_S():
     mon = lib.monitor_text()
     shot = lib.shot_page("admin", "/manage/", "R30-RT-S-08-monitor-still-lists", target="body")
     check("S", "[D-58a (5)] the monitor still lists r30-ret-kept as changed under window d although the change's month "
-          "was deleted", KEPT in mon and o["d"][0] in mon and KEPT in shot,
+          "was deleted", KEPT in mon and window_named(o["d"][0]) and KEPT in shot,
           monitor=mon[max(0, mon.find(KEPT) - 200):mon.find(KEPT) + 300])
 
 

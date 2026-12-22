@@ -1,5 +1,6 @@
 package io.jenkins.plugins.batchcontrol;
 
+import hudson.Functions;
 import hudson.model.AdministrativeMonitor;
 import hudson.model.FreeStyleProject;
 import hudson.model.Item;
@@ -65,8 +66,11 @@ public class AdminChecksTest {
     private static final String STRATEGY = "batch-control-strategy";
     private static final String CWG = ConfigureWithoutGrantMonitor.class.getName();
     private static final String GROUP = "<i>grp</i>";
-    /** Allowed by core's name check, so it reaches text and attributes. */
-    private static final String ODD_NAME = "q\"x'y";
+    /**
+     * Allowed by core's name check, so it reaches text and attributes. Windows cannot name a directory
+     * with a double quote, so there the name carries an ampersand instead, which must be escaped as well.
+     */
+    private static final String ODD_NAME = Functions.isWindows() ? "q&x'y" : "q\"x'y";
 
     private JenkinsRule j;
 
