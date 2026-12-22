@@ -253,7 +253,7 @@ Message content:
 |---|---|
 | Event title, request kind and id (and `ACTIVATE`/`HOLD`) | The reason text |
 | Job full name, or change request scope | The detail lines (change request actions, duration, name restriction; "Why it ended") |
-| Requester, designated approvers, decider/canceller when there is one | |
+| Requester; the decider or canceller when there is one, else the designated approvers (generic webhook: always both; D-88a) | |
 | The D-38a notices (requester lacks Build, item moved) | |
 | A link to the request page, when a Jenkins URL is configured | |
 
@@ -295,8 +295,8 @@ platform does not parse, and escapes where it must.
 | Channel | Payload | Where user text goes | What stops injection |
 |---|---|---|---|
 | Slack | One attachment with a status colour that holds Block Kit blocks (layout below), an optional top-level `blocks` with the group mention, and a top-level `text` fallback for notifications | `plain_text` objects and the `text` elements of `rich_text` blocks | Neither is parsed for mentions or links (a `rich_text` mention or link is its own element type, which the plugin never sends); the fallback `text` escapes `&`, `<`, `>`; `link_names` and `parse` are never sent; the link is a button whose `url` is built from the configured Jenkins URL, with a fixed label |
-| Microsoft Teams | Adaptive Card 1.4 in a `message` attachment (`contentUrl` sent as `null`, which Microsoft's webhook schema lists as required), for the Workflows template "Send webhook alerts to a channel" (formerly "Post to a channel when a webhook request is received") | `RichTextBlock` → `TextRun` | `TextRun` is not parsed as Markdown; no mention entities are sent, and every `<` in user text is followed by U+2060 WORD JOINER, because Workflows turns a plain `<at>…</at>` into a mention; the link is `Action.OpenUrl` |
-| Google Chat | `cardsV2` with a header and `decoratedText` widgets | widget `text` | Card text accepts an HTML subset, so `&`, `<`, `>`, `"` are HTML-escaped; header title, subtitle and labels are fixed plugin strings (their formatting is undocumented); no top-level `text` (where `<users/all>` would ping); `fallbackText`, which Google uses for mobile notifications, is `Batch Control: <channel title>`, plugin strings only; line breaks in card text are sent as `<br>`, after escaping; the link is an `openLink` button |
+| Microsoft Teams | Adaptive Card 1.4 in a `message` attachment (`contentUrl` sent as `null`, which Microsoft's webhook schema lists as required), for the Workflows template "Send webhook alerts to a channel" (formerly "Post to a channel when a webhook request is received"); layout below | `RichTextBlock` → `TextRun` | `TextRun` is not parsed as Markdown; no mention entities are sent, and every `<` in user text is followed by U+2060 WORD JOINER, because Workflows turns a plain `<at>…</at>` into a mention; the link is `Action.OpenUrl` |
+| Google Chat | `cardsV2` with a header and `decoratedText` widgets; layout below | widget `text` | Card text accepts an HTML subset, so `&`, `<`, `>`, `"` are HTML-escaped and the only tags are the plugin's own `<b>`, `</b>` and `<br>`; the header title is plugin words (its formatting is undocumented), and there is no subtitle or label; no top-level `text` (where `<users/all>` would ping); `fallbackText`, which Google uses for mobile notifications, is `Batch Control: <channel title>`, plugin strings only; line breaks in card text are sent as `<br>`, after escaping; the link is an `openLink` button |
 | Generic webhook | Fixed JSON document, schema version `1` | JSON string values | The receiver gets data, not markup; JSON encoding by the library, never by string concatenation |
 
 ### Slack message layout (owner decision, 2026-12-21)
@@ -307,8 +307,8 @@ channel: every line had the same weight, the job sat in the second column, the
 36-character request id wrapped, nothing told a pending request from a decided
 one, and the test message's link (to the Batch Control page) had the same
 label as a real request's. The owner compared three drafts on the demo's real
-messages and chose the status-colour card. Teams, Google Chat and the generic
-webhook are unchanged.
+messages and chose the status-colour card. Teams and Google Chat follow on
+2026-12-22 (next subsection); the generic webhook is unchanged.
 
 ```json
 {
@@ -350,9 +350,10 @@ webhook are unchanged.
      test message: `🧪 Test message from Batch Control`), capped at 150.
   2. `rich_text` with one `rich_text_section`, the people line. With a decider
      or canceller it starts with `<actor label> ` (bold), `<actor>`, `\n`.
-     Then, always: `Requested by ` (bold), `<requester>`, `\n`,
-     `Approvers ` (bold), `<approvers, joined with ", ">` (SPEC item 13 names
-     the designated approvers in every message). A part whose value is missing
+     Then `Requested by ` (bold), `<requester>`, and, only when there is no
+     decider or canceller, `\n`, `Approvers ` (bold), `<approvers, joined
+     with ", ">` (D-88a: after a decision the decider is what matters, and the
+     pending messages already named the set). A part whose value is missing
      is left out with its separator. Each label and each value is its own
      `text` element; the actor labels are the ones the other formats use
      (`Approved by`, `Rejected by`, `Cancelled by`, `By`).
@@ -377,6 +378,54 @@ webhook are unchanged.
 User text in `rich_text` gets the same treatment as in `plain_text`:
 neutralised (links and bidirectional controls, below), `<` followed by U+2060,
 and capped with a visible `…` (2,000 characters per value, 3,000 for the reason).
+
+### Teams and Google Chat layout (owner decision, 2026-12-22)
+
+The first Teams and Google Chat cards had one labelled line per fact
+(`Request: Run request <36-character id>`, `Job: …`, `Requester: …`) under a
+fixed title, the same weight for every line and the same button for every
+event. The owner compared two drafts per platform, asked for less on each
+card, and chose a status band for Teams and the event in the header for
+Google Chat. Both carry what the Slack card carries, in the same order: the
+event with its symbol, the job, one line per role (D-88a decides whether the
+approvers are among them), the notices, the reason and details with
+`includeReason`, the button, and the short id. Symbols, button labels and the
+pending state are the Slack table's; the platform's own colour words replace
+the hex colours (pending and a window ending: `warning`; approved: `good`;
+rejected: `attention`; the rest and the test message: grey).
+
+Microsoft Teams (every text a `TextRun` inside a `RichTextBlock`, as before):
+
+  1. A `Container` with `bleed` true and the status `style` (`warning`,
+     `good`, `attention`, or `emphasis` for grey) holding a `RichTextBlock`
+     with `<symbol> <channel title>` (`weight` `Bolder`, `color` the status
+     word, `default` for grey) and, except on the test message, a second one
+     with the job or scope (`Bolder`, `size` `Medium`).
+  2. One `RichTextBlock` per role: `<label> ` (`Bolder`) and the value.
+  3. One italic `RichTextBlock` per notice.
+  4. With `includeReason` and a reason: a `Container` with `style`
+     `emphasis` holding `Reason: ` (`Bolder`) and the reason.
+  5. With `includeReason` and detail lines: one `RichTextBlock` with the lines.
+  6. `<request kind> <first 8 characters of the id>`, `isSubtle` true, `size`
+     `Small`.
+  7. `actions`: one `Action.OpenUrl` titled with the status's button label,
+     `style` `positive` while a decision is awaited, when a Jenkins URL is
+     configured.
+
+Google Chat (user text only in `decoratedText.text`, HTML-escaped, as before):
+
+  1. `header.title`: `<symbol> <channel title>`; no subtitle, no image.
+  2. Except on the test message, a `decoratedText` with `<b><job or
+     scope></b>`.
+  3. One `decoratedText` with the roles, each `<b><label></b> <value>`, joined
+     with `<br>`.
+  4. One `decoratedText` per notice; with `includeReason`, `<b>Reason:</b>
+     <reason>` and the detail lines joined with `<br>`.
+  5. When a Jenkins URL is configured, a `buttonList` with one button
+     labelled with the status's button label.
+  6. A `decoratedText` with `<request kind> <first 8 characters of the id>`.
+
+  `fallbackText` stays `Batch Control: <channel title>`.
 
 Fields that are not parsed for markup can still be auto-linked by a client: a
 bare `https://…`, `www.…`, `name.example` or `a@b.example` in a display name
