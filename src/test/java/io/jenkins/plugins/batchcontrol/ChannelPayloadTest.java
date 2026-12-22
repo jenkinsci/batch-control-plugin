@@ -484,7 +484,8 @@ public class ChannelPayloadTest {
         String id = submitRunOk(j, "u1", job, "month-end close", "a1");
         String shortId = id.substring(0, 8);
         for (String m : new String[] {mSlack, mTeams, mChat, mGeneric}) {
-            Map<String, Object> p = receiver.await(m, m.equals(mSlack) ? shortId : id).json();
+            // without a link the chat cards hold the short id only (design 7)
+            Map<String, Object> p = receiver.await(m, m.equals(mGeneric) ? id : shortId).json();
             for (String v : textValues(p)) {
                 assertFalse(v.contains("://"), "without a configured Jenkins URL the link is left out; found " + v);
             }
@@ -493,8 +494,8 @@ public class ChannelPayloadTest {
         assertTrue(slackIdContext(slack, "Slack").endsWith(" " + shortId), "Slack: premise: the message is the request's (its id context)");
         assertTrue(slackButtons(slack).isEmpty(), "Slack: no button");
         assertFalse(slackCardTypes(slack, "Slack").contains("actions"), "Slack: no actions block: " + slackCardTypes(slack, "Slack"));
-        assertTrue(teamsOpenUrls(receiver.await(mTeams, id).json()).isEmpty(), "Teams: no Action.OpenUrl");
-        assertTrue(chatOpenLinks(receiver.await(mChat, id).json()).isEmpty(), "Google Chat: no openLink");
+        assertTrue(teamsOpenUrls(receiver.await(mTeams, shortId).json()).isEmpty(), "Teams: no Action.OpenUrl");
+        assertTrue(chatOpenLinks(receiver.await(mChat, shortId).json()).isEmpty(), "Google Chat: no openLink");
         Map<String, Object> generic = receiver.await(mGeneric, id).json();
         assertTrue(generic.containsKey("url") && generic.get("url") == null, "generic: url is present and null");
     }

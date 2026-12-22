@@ -142,7 +142,8 @@ public class ChannelInjectionTest {
         install(reasoned(mention), reasoned(new SlackChannel("slack-plain", "plain-hook")));
         String id = createAndApprove();
 
-        for (Hit hit : twoMessages(m, id)) {
+        List<Hit> slackHits = twoMessages(m, id);
+        for (Hit hit : slackHits) {
             assertJsonPost(hit, "Slack");
             Map<String, Object> p = hit.json();
             slackStructure(p, "Slack");
@@ -157,7 +158,7 @@ public class ChannelInjectionTest {
             slackOnlyLinkIsTheButton(p, "Slack");
             assertTrue(strings(p).stream().anyMatch(s -> s.value.contains("<!subteam^" + GROUP + ">")),
                     "Slack: the configured group is mentioned as <!subteam^" + GROUP + ">: " + strings(p));
-            requireNamed(p);
+            requireNamed(p, hit == slackHits.get(1));
         }
         for (Hit hit : twoMessages(mPlain, id)) {
             slackMention(hit.json(), null, "Slack without a group");
@@ -177,11 +178,12 @@ public class ChannelInjectionTest {
         install(reasoned(new TeamsChannel("teams", "teams-hook")));
         String id = createAndApprove();
 
-        for (Hit hit : twoMessages(m, id)) {
+        List<Hit> hits = twoMessages(m, id);
+        for (Hit hit : hits) {
             assertJsonPost(hit, "Teams");
             Map<String, Object> p = hit.json();
             teamsCard(p, "Teams");
-            for (String token : tokensOf(p)) {
+            for (String token : tokensOf(p, hit == hits.get(1))) {
                 teamsOnlyInTextRuns(p, token, "Teams");
             }
             teamsNoMentionMarkup(p, TOKENS, "Teams");
@@ -203,11 +205,12 @@ public class ChannelInjectionTest {
         install(reasoned(new GoogleChatChannel("chat", "chat-hook")));
         String id = createAndApprove();
 
-        for (Hit hit : twoMessages(m, id)) {
+        List<Hit> hits = twoMessages(m, id);
+        for (Hit hit : hits) {
             assertJsonPost(hit, "Google Chat");
             Map<String, Object> p = hit.json();
             chatCard(p, "Google Chat");
-            for (String token : tokensOf(p)) {
+            for (String token : tokensOf(p, hit == hits.get(1))) {
                 chatOnlyInDecoratedText(p, token, "Google Chat");
             }
             chatFixedLabels(p, TOKENS, "Google Chat");
@@ -402,8 +405,8 @@ public class ChannelInjectionTest {
     }
 
     /** The tokens this payload carries; each payload must carry the job and every display name it names. */
-    private static List<String> tokensOf(Map<String, Object> p) {
-        requireNamed(p);
+    private static List<String> tokensOf(Map<String, Object> p, boolean approved) {
+        requireNamed(p, approved);
         return tokensPresent(p);
     }
 
@@ -412,12 +415,16 @@ public class ChannelInjectionTest {
         return TOKENS.stream().filter(t -> !containing(strings(p), t).isEmpty()).toList();
     }
 
-    /** Premise (SPEC 13 criterion 3): the payload names the job, the requester and both approvers. */
-    private static void requireNamed(Map<String, Object> p) {
+    /**
+     * Premise (SPEC 13 criterion 3, D-88a): the payload names the job, the requester and both
+     * approvers; the APPROVED one the job, the requester and the decider a2 (DNBTOKEN) only.
+     */
+    private static void requireNamed(Map<String, Object> p, boolean approved) {
         List<String> present = tokensPresent(p);
-        for (String required : new String[] {"INJJOB", "DNUTOKEN", "DNATOKEN", "DNBTOKEN"}) {
-            assertTrue(present.contains(required), "premise: the message names " + required + " (job, requester, approvers); strings: "
-                    + strings(p));
+        List<String> required = approved ? List.of("INJJOB", "DNUTOKEN", "DNBTOKEN") : List.of("INJJOB", "DNUTOKEN", "DNATOKEN", "DNBTOKEN");
+        for (String token : required) {
+            assertTrue(present.contains(token), "premise: the message names " + token + " (job, requester, approvers or decider);"
+                    + " strings: " + strings(p));
         }
     }
 }
