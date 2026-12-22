@@ -176,7 +176,7 @@ public class ChannelUxTest {
      * T-13-102 (UX-1): a request created for [a1] and then routed to [a2] reaches each type twice.
      * REQUEST_CREATED carries "New request awaiting a decision" and APPROVERS_CHANGED "Request
      * routed to new approvers" where a title appears: the Slack header block and fallback
-     * {@code text}, the first Teams {@code TextRun}, the Google Chat header subtitle (exactly) and
+     * {@code text}, the first Teams {@code TextRun}, the Google Chat header title (after U+23F3, exactly) and
      * the generic {@code title} (exactly). No string of any payload holds "your decision" or
      * "routed to you". Premise: the generic deliveries are REQUEST_CREATED then APPROVERS_CHANGED
      * (each channel keeps the order, one queue per channel).
@@ -215,7 +215,8 @@ public class ChannelUxTest {
             Map<String, Object> chat = receiver.awaitWhere(mChat, h -> h.body().contains(id), 2).get(k).json();
             @SuppressWarnings("unchecked")
             Map<String, Object> header = (Map<String, Object>) chatCard(chat, "Google Chat " + event).get("header");
-            assertEquals(title, header.get("subtitle"), "Google Chat " + event + ": the header subtitle is the channel title");
+            assertEquals("\u23F3 " + title, header.get("title"), "Google Chat " + event + ": the header title is the symbol and the"
+                    + " channel title");
 
             Map<String, Object> genericBody = generic.get(k).json();
             assertEquals(title, genericBody.get("title"), "generic " + event + ": title is the channel title");
