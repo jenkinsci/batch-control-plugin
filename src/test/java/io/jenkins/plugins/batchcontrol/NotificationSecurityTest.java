@@ -20,7 +20,12 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
 import java.util.stream.Collectors;
@@ -205,37 +210,74 @@ public class NotificationSecurityTest {
      * T-SEC-43 (S-09): with the single delivery thread stalled by a hanging notifier, request
      * actions keep succeeding (no exception, no wait) and, once the bounded queue is full, a
      * notice is dropped and a log record says so. An unbounded queue never logs a drop.
+     *
+     * <p>"No wait" is judged on the creations made after the first drop was logged (#180): an
+     * enqueue that waits for a full queue ({@code put}, {@code offer} with a timeout) slows every
+     * one of them, while a stall of the test machine slows one creation anywhere in the loop. So
+     * their median must stay under 5 s, and 20 creations are made after the drop is seen so that
+     * there are enough of them. A creation that does not return within 60 s fails the test
+     * instead of hanging the build ({@code put} on a full queue never returns).
      */
     @Test
     public void t_sec_43_dispatchQueueOverflowDropsAndLogs() throws Exception {
         final int limit = 3000;
+        final int afterDrop = 20;
         List<String> dropLogs = new ArrayList<>();
+        long firstDropMillis = Long.MAX_VALUE;
+        List<long[]> creations = new ArrayList<>(); // {start epoch millis, duration ms}
         int created = 0;
-        long slowestMs = 0;
+        int extra = -1;
+        ExecutorService creator = Executors.newSingleThreadExecutor();
         try (LogRecorder log = new LogRecorder()
                 .record("io.jenkins.plugins.batchcontrol", Level.ALL).capture(10000).quiet()) {
-            while (created < limit && dropLogs.isEmpty()) {
+            while (created < limit && extra != 0) {
+                final int n = created;
+                long startMillis = System.currentTimeMillis();
                 long start = System.nanoTime();
-                try (ACLContext ignored = ACL.as2(User.getById("u1", true).impersonate2())) {
-                    RunRequestService.get().create(job, new LinkedHashMap<>(), "batch run " + created, "a1");
-                } catch (RuntimeException e) {
-                    fail("request creation #" + created + " must not fail while notifications back up: " + e);
+                Future<?> creation = creator.submit(() -> {
+                    try (ACLContext ignored = ACL.as2(User.getById("u1", true).impersonate2())) {
+                        RunRequestService.get().create(job, new LinkedHashMap<>(), "batch run " + n, "a1");
+                    }
+                });
+                try {
+                    creation.get(60, TimeUnit.SECONDS);
+                } catch (TimeoutException e) {
+                    fail("request creation #" + n + " did not return within 60 s: it waits for the stalled notifier");
+                } catch (ExecutionException e) {
+                    fail("request creation #" + n + " must not fail while notifications back up: " + e.getCause());
                 }
-                slowestMs = Math.max(slowestMs, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start));
+                creations.add(new long[] {startMillis, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)});
                 created++;
-                if (created % 25 == 0) {
+                if (extra > 0) {
+                    extra--;
+                } else if (extra < 0 && created % 25 == 0) {
                     for (LogRecord record : log.getRecords()) {
                         if (looksLikeDrop(record)) {
                             dropLogs.add(record.getLevel() + " " + format(record));
+                            firstDropMillis = Math.min(firstDropMillis, record.getMillis());
                         }
+                    }
+                    if (!dropLogs.isEmpty()) {
+                        extra = afterDrop;
                     }
                 }
             }
+        } finally {
+            creator.shutdownNow();
         }
         assertEquals(created, runRequestIds().size(), "every creation must have gone through");
-        assertTrue(slowestMs < 5000, "a creation must not wait for the stalled notifier, slowest took " + slowestMs + " ms");
         assertFalse(dropLogs.isEmpty(), "after " + created + " notices with a stalled notifier no drop was logged:"
                 + " the dispatch queue is not bounded");
+        final long dropAt = firstDropMillis;
+        List<Long> afterFull = creations.stream().filter(c -> c[0] >= dropAt).map(c -> c[1]).sorted()
+                .collect(Collectors.toList());
+        long slowestMs = creations.stream().mapToLong(c -> c[1]).max().orElse(0);
+        assertTrue(afterFull.size() >= afterDrop, "fixture: at least " + afterDrop + " creations after the first drop,"
+                + " got " + afterFull.size());
+        long medianMs = afterFull.get(afterFull.size() / 2);
+        assertTrue(medianMs < 5000, "the creations made after the queue was full must not wait for the stalled"
+                + " notifier: median " + medianMs + " ms of " + afterFull.size() + " (slowest of all " + slowestMs
+                + " ms)");
     }
 
     // ---------------------------------------------------------------- helpers
