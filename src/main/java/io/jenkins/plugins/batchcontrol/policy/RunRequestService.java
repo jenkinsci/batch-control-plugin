@@ -701,7 +701,9 @@ public final class RunRequestService {
      * the build would not receive what the approver saw. A defined parameter without a stored value
      * is accepted only when it has no default either, as when the request was made: the request
      * could not have held a value for it then (a file parameter left empty, say). A default that
-     * cannot be computed counts as a default (fail closed).
+     * cannot be computed counts as a default (fail closed). A request that holds no values at all
+     * is scheduled without a ParametersAction, so core gives the build every default, as it gives
+     * any build; only a removed parameter could differ, and it holds none.
      */
     @CheckForNull
     static String definitionsProblem(RunRequest request, Job<?, ?> job) {
@@ -712,7 +714,7 @@ public final class RunRequestService {
         for (ParameterDefinition definition : property == null ? List.<ParameterDefinition>of()
                 : property.getParameterDefinitions()) {
             defined.add(definition.getName());
-            if (!stored.contains(definition.getName()) && hasDefault(definition)) {
+            if (!stored.isEmpty() && !stored.contains(definition.getName()) && hasDefault(definition)) {
                 added.add(definition.getName());
             }
         }

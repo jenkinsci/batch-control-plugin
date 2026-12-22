@@ -71,6 +71,10 @@ public class RunRequestWebTest {
         cfg.save();
 
         job = j.createFreeStyleProject("batch-x");
+        // The requests below hold DATE: the job defines it, as a request's parameters must be the
+        // job's (SPEC 5, #164).
+        job.addProperty(new hudson.model.ParametersDefinitionProperty(
+                new hudson.model.StringParameterDefinition("DATE", "2000-01-01")));
         job.addProperty(new BatchControlJobProperty(true));
         plainJob = j.createFreeStyleProject("plain-x");
         plainJob.addProperty(new BatchControlJobProperty(true));
