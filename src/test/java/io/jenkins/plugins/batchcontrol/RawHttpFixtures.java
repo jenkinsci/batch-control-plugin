@@ -10,6 +10,7 @@ import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import jenkins.security.ApiTokenProperty;
@@ -61,8 +62,11 @@ final class RawHttpFixtures {
      * POSTs to {@code relative} under {@code jenkins} and returns the status code of the answer.
      * With {@code chunked} the body is sent in chunks without a length; otherwise the caller's
      * headers must carry the {@code Content-Length} (which may declare more than {@code body} holds,
-     * to probe a refusal decided from the declared length). Writing stops quietly if the server
-     * closes early; the answer's status line is read with a 60-second limit.
+     * to probe a refusal decided from the declared length). Without {@code chunked} the head and
+     * the body go out in one write, so a small request is in the server's hands before it can
+     * answer (#107: on Windows a refusal sent while the body was still being written closed the
+     * connection under the client). Writing stops quietly if the server closes early; the answer's
+     * status line is read with a 60-second limit.
      */
     static int post(URL jenkins, String relative, List<String[]> headers, byte[] body, boolean chunked) throws IOException {
         URL target = new URL(jenkins, relative);
@@ -82,8 +86,9 @@ final class RawHttpFixtures {
             }
             head.append("\r\n");
             try {
-                out.write(head.toString().getBytes(StandardCharsets.ISO_8859_1));
+                byte[] headBytes = head.toString().getBytes(StandardCharsets.ISO_8859_1);
                 if (chunked) {
+                    out.write(headBytes);
                     for (int at = 0; at < body.length; at += 8192) {
                         int n = Math.min(8192, body.length - at);
                         out.write((Integer.toHexString(n) + "\r\n").getBytes(StandardCharsets.ISO_8859_1));
@@ -92,7 +97,9 @@ final class RawHttpFixtures {
                     }
                     out.write("0\r\n\r\n".getBytes(StandardCharsets.ISO_8859_1));
                 } else {
-                    out.write(body);
+                    byte[] request = Arrays.copyOf(headBytes, headBytes.length + body.length);
+                    System.arraycopy(body, 0, request, headBytes.length, body.length);
+                    out.write(request);
                 }
                 out.flush();
             } catch (IOException closedEarly) {
