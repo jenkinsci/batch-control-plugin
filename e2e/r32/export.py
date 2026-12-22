@@ -1599,9 +1599,17 @@ def sec_N():
                              data={"credentialsId": "r32-hook-url", "signingCredentialsId": "r32-hook-secret"}).status_code,
     }
     time.sleep(2)
+    # The webhook target keeps delivering what the timer job writes, so a POST in this window is no evidence by itself.
+    # What the refused calls would have sent is told apart: a test batch (X-Batch-Control-Event export-test) and the
+    # resent month M-1 (event ids "<stream>/<M-1>/..."); a retry sends nothing a normal delivery would not.
+    sent = lib.deliveries()
+    tests = [x for x in sent if x["h"].get("x-batch-control-event") == "export-test"]
+    resent = [e["eventId"] for x in sent for e in ((x.get("body") or {}).get("events") or [])
+              if f"/{S['mo']['m1']}/" in str(e.get("eventId"))]
     check("N", "[SPEC 14 D-89 #8] as manager, exportRetry, exportResend, testConnection and sendTestBatch answer 403 and "
-               "change nothing (no resend record, no POST at the receiver)", set(codes.values()) == {403}
-          and not cfg_changes_since(since, "resend from") and not lib.deliveries(), codes=codes)
+               "change nothing (no resend record; the receiver got no test batch and no event of the resent month)",
+          set(codes.values()) == {403} and not cfg_changes_since(since, "resend from") and not tests and not resent,
+          codes=codes, test_batches=len(tests), resent=resent[:5], posts=len(sent))
     gets = {"exportRetry": api("admin", lib.CONFIG + "exportRetry?target=audit-main").status_code,
             "exportResend": api("admin", lib.CONFIG + f"exportResend?target=audit-main&month={S['mo']['m1']}").status_code,
             "testConnection": api("admin", f"/descriptorByName/{lib.EX}.DatabaseExportTarget/testConnection").status_code,
@@ -2202,9 +2210,17 @@ def sec_P():
           records=[(r["user"], r["detail"][:500]) for r in recs], targets=tc,
           values_found=[k for k, v in values.items() if v in detail], secrets=secrets_in(detail))
     st = all_caught_up(["my84", "mdb114", "pg-cmp"], timeout=240)
-    s.go(lib.CONFIG)
-    p = s.page
-    boxes = {n: lib.status_box(p, n) for n in ("my84", "mdb114")}
+    # A record written after the targets caught up (a timer job's run, say) shows as "Sending the newest
+    # records." until it is sent, so the page is read again until both blocks settle (at most 60 s).
+    settled = re.compile(r"^Delivering\. Last delivered .+\. Nothing unsent\.$")
+    deadline = time.time() + 60
+    while True:
+        s.go(lib.CONFIG)
+        p = s.page
+        boxes = {n: lib.status_box(p, n) for n in ("my84", "mdb114")}
+        if all(k == "DELIVERING" and settled.match(t) for k, t in boxes.values()) or time.time() > deadline:
+            break
+        time.sleep(2)
     html = p.content()
     blk_my = lib.chunk_of(p, "my84")
     lib.shoot(s, blk_my, "R32-P-mysql-delivering")
@@ -2214,8 +2230,7 @@ def sec_P():
     log = jenkins_log()
     check("P", "[design 8] after Save both MySQL / MariaDB blocks say 'Delivering. Last delivered <time>. Nothing "
                "unsent.'; no database password and no JDBC URL in the page or the Jenkins log",
-          all(k == "DELIVERING" and re.match(r"^Delivering\. Last delivered .+\. Nothing unsent\.$", t) for k, t in
-              boxes.values()) and not secrets_in(html) and "jdbc:" not in html and not secrets_in(log)
+          all(k == "DELIVERING" and settled.match(t) for k, t in boxes.values()) and not secrets_in(html) and "jdbc:" not in html and not secrets_in(log)
           and "jdbc:mariadb" not in log, status=st, boxes=boxes, page=secrets_in(html), log=secrets_in(log),
           jdbc_in_log="jdbc:mariadb" in log)
     s.done()

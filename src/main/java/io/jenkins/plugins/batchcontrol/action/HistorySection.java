@@ -40,6 +40,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Predicate;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 import jenkins.model.Jenkins;
 import net.sf.json.JSONObject;
 import org.kohsuke.accmod.Restricted;
@@ -88,6 +90,8 @@ public class HistorySection implements ModelObject, StaplerProxy {
 
     /** Most CSV exports that may run at the same time, instance-wide (S-05). */
     public static final int MAX_CONCURRENT_EXPORTS = 2;
+
+    private static final Logger LOGGER = Logger.getLogger(HistorySection.class.getName());
 
     private static final java.util.concurrent.Semaphore CSV_EXPORTS =
             new java.util.concurrent.Semaphore(MAX_CONCURRENT_EXPORTS);
@@ -177,6 +181,15 @@ public class HistorySection implements ModelObject, StaplerProxy {
             return;
         }
         if (HttpVerbs.refuseNonGet(req, rsp)) {
+            return;
+        }
+        // #167: the screen lists nothing for dates it refuses, so the export of the same query
+        // is refused with the screen's message instead of exporting the fallback period.
+        FilterParser.Filter f = getFilter();
+        if (!f.isValid()) {
+            String message = f.getFromError() == null ? f.getToError()
+                    : f.getToError() == null ? f.getFromError() : f.getFromError() + " " + f.getToError();
+            rsp.sendError(HttpServletResponse.SC_BAD_REQUEST, message);
             return;
         }
         // S-05: an export has no span cap (it must be complete), so bound how many run at once
@@ -283,9 +296,9 @@ public class HistorySection implements ModelObject, StaplerProxy {
         // Every cell still goes through CsvWriter's formula escaping. Filtering runs on the
         // in-memory summaries; each matching request's XML is loaded only to write its row.
         for (RequestSummary summary : matchingRequestSummaries()) {
-            RunRequest q = RunRequestService.get().load(summary.id());
+            RunRequest q = readableRequest(summary.id());
             if (q == null) {
-                continue; // deleted by retention since the summary was read
+                continue; // deleted by retention since the summary was read, or unreadable
             }
             csv.row(q.getId(), q.getJobFullName(), RunLinks.formatParameters(q.getParameters()),
                     q.getReason(), q.getRequester(), Approvers.csv(q.getApprovers()), q.getStatus(),
@@ -427,6 +440,21 @@ public class HistorySection implements ModelObject, StaplerProxy {
                 && f.matchesUser(c.getUser());
     }
 
+    /**
+     * The run request {@code id}, or {@code null} when it is gone or its file cannot be read (#165):
+     * the request is left out, as the Run Requests screen leaves it out, instead of breaking the
+     * whole page or export.
+     */
+    @CheckForNull
+    private static RunRequest readableRequest(String id) {
+        try {
+            return RunRequestService.get().load(id);
+        } catch (RuntimeException e) {
+            LOGGER.log(Level.WARNING, e, () -> "Skipping the run request '" + id + "' in History: its file cannot be read");
+            return null;
+        }
+    }
+
     /** Request summaries matching the filter (by creation time), newest first. */
     private List<RequestSummary> matchingRequestSummaries() {
         FilterParser.Filter f = getFilter();
@@ -511,7 +539,7 @@ public class HistorySection implements ModelObject, StaplerProxy {
                     List<RequestSummary> all = matchingRequestSummaries();
                     List<RunRequest> rows = new ArrayList<>();
                     for (RequestSummary summary : Paging.slice(all, getPage())) {
-                        RunRequest q = RunRequestService.get().load(summary.id());
+                        RunRequest q = readableRequest(summary.id());
                         if (q != null) {
                             rows.add(q);
                         }

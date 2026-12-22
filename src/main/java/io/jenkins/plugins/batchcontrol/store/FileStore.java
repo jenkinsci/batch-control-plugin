@@ -1094,7 +1094,15 @@ public final class FileStore implements Store {
     public List<Incident> listIncidents(YearMonth month) {
         List<Incident> incidents = new ArrayList<>();
         for (String id : parseLines(incidentIndexDir(), month, json -> optString(json, "id"))) {
-            Incident incident = loadIncident(id);
+            Incident incident;
+            try {
+                incident = loadIncident(id);
+            } catch (RuntimeException e) {
+                // #165: as pageIncidents, one file that cannot be read must not break the History exports.
+                LOGGER.log(Level.WARNING, "Skipping the incident '" + id + "': its file cannot be read;"
+                        + " it is left out until it can be read", e);
+                continue;
+            }
             if (incident != null) {
                 incidents.add(incident);
             }
@@ -1327,7 +1335,14 @@ public final class FileStore implements Store {
             }
             // Confirm against the file: the index is derived data.
             String id = entry.summary().id();
-            RunRequest request = loadRunRequest(id);
+            RunRequest request;
+            try {
+                request = loadRunRequest(id);
+            } catch (RuntimeException e) {
+                // #165: its index entry stays, so the next pass reads it again.
+                skipUnreadableClosed("run request", id, e);
+                continue;
+            }
             if (request != null) {
                 idx.put(request);
                 EntityIndex.RunEntry fresh = idx.runRequests.get(id);
@@ -1352,7 +1367,14 @@ public final class FileStore implements Store {
                 continue;
             }
             String id = entry.id();
-            Grant grant = loadGrant(id);
+            Grant grant;
+            try {
+                grant = loadGrant(id);
+            } catch (RuntimeException e) {
+                // #165: its index entry stays, so the next pass reads it again.
+                skipUnreadableClosed("grant", id, e);
+                continue;
+            }
             if (grant != null) {
                 idx.put(grant);
                 EntityIndex.GrantEntry fresh = idx.grants.get(id);
@@ -1385,7 +1407,14 @@ public final class FileStore implements Store {
                 continue;
             }
             String id = entry.id();
-            GrantRequest request = loadGrantRequest(id);
+            GrantRequest request;
+            try {
+                request = loadGrantRequest(id);
+            } catch (RuntimeException e) {
+                // #165: its index entry stays, so the next pass reads it again.
+                skipUnreadableClosed("grant request", id, e);
+                continue;
+            }
             if (request != null) {
                 idx.put(request);
                 EntityIndex.GrantRequestEntry fresh = idx.grantRequests.get(id);
@@ -1408,7 +1437,14 @@ public final class FileStore implements Store {
                 continue;
             }
             String id = entry.id();
-            ActivationRequest request = loadActivationRequest(id);
+            ActivationRequest request;
+            try {
+                request = loadActivationRequest(id);
+            } catch (RuntimeException e) {
+                // #165: its index entry stays, so the next pass reads it again.
+                skipUnreadableClosed("activation request", id, e);
+                continue;
+            }
             if (request != null) {
                 idx.put(request);
                 EntityIndex.GrantRequestEntry fresh = idx.activationRequests.get(id);
@@ -1740,6 +1776,15 @@ public final class FileStore implements Store {
         }
         LOGGER.log(Level.WARNING, "Skipping the " + what + " '" + stem + "' (" + file
                 + "): its file cannot be read; it is left out until it can be read and Jenkins is restarted", e);
+    }
+
+    /**
+     * Logs that retention leaves the closed {@code what} {@code id} alone because its file cannot be read
+     * (#165): the file is kept, the rest of the pass goes on, and the next pass reads it again.
+     */
+    private static void skipUnreadableClosed(String what, String id, RuntimeException e) {
+        LOGGER.log(Level.WARNING, "Retention skips the closed " + what + " '" + id + "': its file cannot be read;"
+                + " it is kept and read again on the next pass", e);
     }
 
     /**

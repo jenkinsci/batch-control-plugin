@@ -213,13 +213,13 @@ def clock_offset(samples=5):
 
 
 def records_since(mark, pred=None):
-    """Change records appended after `mark` (the record count of this month's change log when it was taken)."""
-    rows = changes()
-    return [r for r in rows[mark:] if pred is None or pred(r)]
+    """Change records stamped at or after `mark` (the controller time returned by records_mark()), from every month
+    since the mark's (#168)."""
+    return L19.changes_since(mark, pred)
 
 
 def records_mark():
-    return len(changes())
+    return L19.changes_mark()
 
 
 # ---------------------------------------------------------------- windows

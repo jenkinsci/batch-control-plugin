@@ -121,10 +121,9 @@ return f.exists() ? f.getText('UTF-8') : ''""")
 
 
 def records_for(target, since=0):
-    """This month's change records whose target is `target` (at or after the epoch millis `since`), oldest first; a
-    CONFIGURE record carries its stored diff under "diff"."""
-    rows = changes(lambda r: r.get("target") == target)
-    rows = [r for r in rows if since == 0 or record_millis(r) >= since]
+    """Change records whose target is `target` (at or after the epoch millis `since`, read from every month since
+    then; #168), oldest first; a CONFIGURE record carries its stored diff under "diff"."""
+    rows = changes(lambda r: r.get("target") == target, since_ms=since or None)
     for r in rows:
         if r.get("type") == "CONFIGURE" and "diff" not in r:
             r["diff"] = diff_of(r.get("id"))

@@ -1800,8 +1800,15 @@ D-89). "Design section" refers to
     because the plugin that provides that parameter type was removed or
     downgraded while the request was open, or whose values file
     (`requests/run/<id>.values.xml`, item 32) is missing or cannot be read
-    at all (D-72b, D-74). A request file that a development build wrote
-    before typed values were introduced holds only the masked display values.
+    at all (D-72b, D-74). The same holds when the job's parameters changed
+    while the request was open (#164): a parameter the job no longer
+    defines would be dropped by Jenkins, and one it defines since the
+    request would get no value, not even its default. A parameter added
+    since that has no default either (a file parameter, say) does not
+    count, because the request could not have held a value for it. Nor
+    does a request that holds no values at all: its build gets every
+    default, as any build without parameters given does. A
+    request file that a development build wrote before typed values were introduced holds only the masked display values.
     It is not converted, as older grant files are not (D-69), and if it has
     parameters it cannot be approved; a request without parameters is
     unaffected. No released version of the plugin ever wrote such files, so

@@ -89,13 +89,13 @@ def now_ms():
 
 
 def changes_since(mark, pred=None):
-    """Change records appended after `mark` (the record count returned by changes_mark())."""
-    rows = changes()
-    return [r for r in rows[mark:] if pred is None or pred(r)]
+    """Change records stamped at or after `mark` (the controller time returned by changes_mark()), from every month
+    since the mark's (#168: a count of this month's records meant nothing after a month boundary)."""
+    return _l.changes(pred, since_ms=mark)
 
 
 def changes_mark():
-    return len(changes())
+    return _l.now_ms()
 
 
 def set_property(job, approval=True, timer=True, upstream=True, allowed=""):

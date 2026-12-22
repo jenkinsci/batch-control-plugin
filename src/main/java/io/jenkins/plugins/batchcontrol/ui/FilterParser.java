@@ -59,8 +59,8 @@ public final class FilterParser {
         LocalDate from = parseDate(rawFrom);
         LocalDate to = parseDate(rawTo);
         // e2e-04 FD-11: a date that was given but cannot be used, or a reversed range, is
-        // reported next to its field (the screen then lists nothing). The fallback values below
-        // stay as before for the CSV exports and any other caller that ignores the errors.
+        // reported next to its field (the screen then lists nothing, and the CSV exports refuse
+        // it, #167). The fallback values below stay for any caller that ignores the errors.
         // The echoed input is length-capped here and escaped by the page (Jelly default).
         String fromError = given(rawFrom) && from == null ? dateMessage(rawFrom) : null;
         String toError = given(rawTo) && to == null ? dateMessage(rawTo) : null;
