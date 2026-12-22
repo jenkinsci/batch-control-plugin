@@ -111,7 +111,7 @@ docker compose down       # stop; `docker compose up` continues with the same da
 docker compose down -v    # stop and delete everything: builds, requests, history
 ```
 
-`docker image rm batch-control-demo:1545.v013d127dfcf5` removes the image as
+`docker image rm batch-control-demo:1936.ve64a_9a_de5564` removes the image as
 well.
 
 ## What is in it
@@ -120,7 +120,7 @@ well.
 |---|---|
 | `docker-compose.yml` | One Jenkins service on 127.0.0.1, a volume for `JENKINS_HOME` |
 | `Dockerfile` | `jenkins/jenkins:2.580.2-lts-jdk21` with the plugins, jobs and `casc.yaml` |
-| `plugins.txt` | Batch Control `1545.v013d127dfcf5`, matrix-auth, Configuration as Code and their dependencies, every version pinned |
+| `plugins.txt` | Batch Control `1936.ve64a_9a_de5564`, matrix-auth, Configuration as Code and their dependencies, every version pinned |
 | `casc.yaml` | The three users, their permissions and the Batch Control settings |
 | `jobs/` | The folder `batch` and its two jobs, copied into `JENKINS_HOME` on the first start |
 
