@@ -68,9 +68,9 @@ public class AdminChecksTest {
     private static final String GROUP = "<i>grp</i>";
     /**
      * Allowed by core's name check, so it reaches text and attributes. Windows cannot name a directory
-     * with a double quote, so there the name carries an ampersand instead, which must be escaped as well.
+     * with a double quote, and core refuses an ampersand, so there the name carries apostrophes only.
      */
-    private static final String ODD_NAME = Functions.isWindows() ? "q&x'y" : "q\"x'y";
+    private static final String ODD_NAME = Functions.isWindows() ? "q'x'y" : "q\"x'y";
 
     private JenkinsRule j;
 
