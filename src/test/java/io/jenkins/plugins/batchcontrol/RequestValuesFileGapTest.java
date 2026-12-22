@@ -44,7 +44,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *
  * <p>Basis: SPEC 5 D-74 "A request with parameters whose values file is missing or unreadable
  * cannot be approved or run. Typed values live in a separate values file per request, which is
- * deleted when ... the request ends"; LIMITATIONS 51 "approval ... refused for a request whose
+ * deleted when ... the request ends"; LIMITATIONS 93 "approval ... refused for a request whose
  * stored values ... include a value Jenkins can no longer load ... A refused approval leaves the
  * request PENDING with the reason shown above the form, and the approver can still reject it";
  * SPEC 7 (the requester may cancel a PENDING request). Faults: a values file swapped for another
@@ -124,7 +124,7 @@ public class RequestValuesFileGapTest {
     }
 
     /**
-     * T-GAP-142 (L1-09 case 3; LIMITATIONS 51): one value in A's values file loses its
+     * T-GAP-142 (L1-09 case 3; LIMITATIONS 93): one value in A's values file loses its
      * {@code <name>} element. a1's approval is refused with a plain message (no server error) and A
      * stays PENDING with nothing run; rejecting it still works. Guard: B, unedited, is approved and
      * runs.
