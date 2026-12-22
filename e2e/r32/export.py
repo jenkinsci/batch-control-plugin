@@ -2202,9 +2202,17 @@ def sec_P():
           records=[(r["user"], r["detail"][:500]) for r in recs], targets=tc,
           values_found=[k for k, v in values.items() if v in detail], secrets=secrets_in(detail))
     st = all_caught_up(["my84", "mdb114", "pg-cmp"], timeout=240)
-    s.go(lib.CONFIG)
-    p = s.page
-    boxes = {n: lib.status_box(p, n) for n in ("my84", "mdb114")}
+    # A record written after the targets caught up (a timer job's run, say) shows as "Sending the newest
+    # records." until it is sent, so the page is read again until both blocks settle (at most 60 s).
+    settled = re.compile(r"^Delivering\. Last delivered .+\. Nothing unsent\.$")
+    deadline = time.time() + 60
+    while True:
+        s.go(lib.CONFIG)
+        p = s.page
+        boxes = {n: lib.status_box(p, n) for n in ("my84", "mdb114")}
+        if all(k == "DELIVERING" and settled.match(t) for k, t in boxes.values()) or time.time() > deadline:
+            break
+        time.sleep(2)
     html = p.content()
     blk_my = lib.chunk_of(p, "my84")
     lib.shoot(s, blk_my, "R32-P-mysql-delivering")
@@ -2214,8 +2222,7 @@ def sec_P():
     log = jenkins_log()
     check("P", "[design 8] after Save both MySQL / MariaDB blocks say 'Delivering. Last delivered <time>. Nothing "
                "unsent.'; no database password and no JDBC URL in the page or the Jenkins log",
-          all(k == "DELIVERING" and re.match(r"^Delivering\. Last delivered .+\. Nothing unsent\.$", t) for k, t in
-              boxes.values()) and not secrets_in(html) and "jdbc:" not in html and not secrets_in(log)
+          all(k == "DELIVERING" and settled.match(t) for k, t in boxes.values()) and not secrets_in(html) and "jdbc:" not in html and not secrets_in(log)
           and "jdbc:mariadb" not in log, status=st, boxes=boxes, page=secrets_in(html), log=secrets_in(log),
           jdbc_in_log="jdbc:mariadb" in log)
     s.done()
