@@ -166,10 +166,21 @@ return rows.join('\\n')""")
 
 
 # ---------------------------------------------------------------- change records
-def changes(pred=None):
-    """This month's change records (batch-control/changes/<yyyy-MM>.jsonl of the controller's clock)."""
-    raw = gv("""def f = new File(jenkins.model.Jenkins.get().rootDir, 'batch-control/changes/' + java.time.YearMonth.now().toString() + '.jsonl')
-return f.exists() ? f.text : ''""")
+def changes(pred=None, since_ms=None):
+    """Change records (batch-control/changes/<yyyy-MM>.jsonl), oldest month first, from the month before the
+    controller's current one through the current one; with `since_ms` (epoch millis, from now_ms()), from the month
+    before that instant's instead, and only the records stamped at or after it.
+
+    #168: the CI controller runs in Asia/Seoul, so a month ends at 15:00 UTC; a record written just before midnight is
+    in the month that has just ended when the check reads it. The month before is read as well for the same reason when
+    `since_ms` is given (zones can differ); the stamp filter keeps the result exact."""
+    start = "java.time.YearMonth.now().minusMonths(1)" if since_ms is None else (
+        f"java.time.YearMonth.from(java.time.Instant.ofEpochMilli({int(since_ms)}L)"
+        ".atZone(java.time.ZoneId.systemDefault())).minusMonths(1)")
+    raw = gv(f"""def root = new File(jenkins.model.Jenkins.get().rootDir, 'batch-control/changes')
+def lo = ({start}).toString(); def hi = java.time.YearMonth.now().toString()
+return (root.listFiles() ?: []).findAll {{ it.name ==~ /\\d{{4}}-\\d{{2}}\\.jsonl/ && it.name.substring(0, 7) >= lo
+  && it.name.substring(0, 7) <= hi }}.sort {{ it.name }}.collect {{ it.getText('UTF-8') }}.join('\\n')""")
     rows = []
     for line in raw.splitlines():
         line = line.strip()
@@ -178,7 +189,29 @@ return f.exists() ? f.text : ''""")
                 rows.append(json.loads(line))
             except ValueError:
                 pass
+    if since_ms is not None:
+        rows = [r for r in rows if at_ms(r) >= since_ms]
     return [r for r in rows if pred is None or pred(r)]
+
+
+def now_ms():
+    """The controller's clock in epoch millis: the mark to pass to changes(since_ms=...) before an action."""
+    return int(gv("return System.currentTimeMillis()"))
+
+
+def at_ms(r):
+    """Epoch millis of a record's `at` (epoch millis, an {epochSecond, nano} object or an ISO-8601 instant); 0 when it
+    cannot be read."""
+    at = r.get("at")
+    if isinstance(at, (int, float)):
+        return int(at)
+    if isinstance(at, dict):
+        return int(at.get("epochSecond", 0)) * 1000 + int(at.get("nano", 0)) // 1_000_000
+    try:
+        from datetime import datetime
+        return int(datetime.fromisoformat(str(at).replace("Z", "+00:00")).timestamp() * 1000)
+    except ValueError:
+        return 0
 
 
 def violations(target, user=None):
