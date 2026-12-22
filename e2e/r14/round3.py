@@ -336,9 +336,14 @@ def sec_B():
             s.done()
             continue
         tabs = badge_counts(s)
-        ov = {"tables": s.page.locator("#main-panel table").count(),
-              "alerts": s.page.locator("#main-panel .jenkins-alert, #main-panel .alert, #main-panel .jenkins-notice").count(),
-              "text": re.sub(r"\s+", " ", s.text())[:220]}
+        # D-86 amends D-67: an administrator's overview may hold the "Administrator checks" section, whose findings
+        # are alerts and tables; only what is outside it counts here
+        ov = s.page.evaluate("""() => { const out = e => !e.closest('section[aria-labelledby="administrator-checks"]');
+          const m = document.querySelector('#main-panel'); return {
+            tables: [...m.querySelectorAll('table')].filter(out).length,
+            alerts: [...m.querySelectorAll('.jenkins-alert, .alert, .jenkins-notice')].filter(out).length,
+            admin_checks: !!m.querySelector('section[aria-labelledby="administrator-checks"]')}; }""")
+        ov["text"] = re.sub(r"\s+", " ", s.text())[:220]
         s.shot("#main-panel", f"R3-B-{user}-overview")
         cmp = {}
         for tab, kind in (("Run Requests", "run"), ("Activations", "activation"), ("Grants", "grant")):
