@@ -179,8 +179,8 @@ def changes(pred=None, since_ms=None):
         ".atZone(java.time.ZoneId.systemDefault())).minusMonths(1)")
     raw = gv(f"""def root = new File(jenkins.model.Jenkins.get().rootDir, 'batch-control/changes')
 def lo = ({start}).toString(); def hi = java.time.YearMonth.now().toString()
-return (root.listFiles() ?: []).findAll {{ it.name ==~ /\\d{{4}}-\\d{{2}}\\.jsonl/ && it.name.substring(0, 7) >= lo
-  && it.name.substring(0, 7) <= hi }}.sort {{ it.name }}.collect {{ it.getText('UTF-8') }}.join('\\n')""")
+return (root.listFiles() ?: []).findAll {{ it.name ==~ /\\d{{4}}-\\d{{2}}\\.jsonl/ && it.name.substring(0, 7) >= lo &&
+  it.name.substring(0, 7) <= hi }}.sort {{ it.name }}.collect {{ it.getText('UTF-8') }}.join('\\n')""")
     rows = []
     for line in raw.splitlines():
         line = line.strip()
