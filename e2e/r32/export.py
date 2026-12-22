@@ -1599,9 +1599,17 @@ def sec_N():
                              data={"credentialsId": "r32-hook-url", "signingCredentialsId": "r32-hook-secret"}).status_code,
     }
     time.sleep(2)
+    # The webhook target keeps delivering what the timer job writes, so a POST in this window is no evidence by itself.
+    # What the refused calls would have sent is told apart: a test batch (X-Batch-Control-Event export-test) and the
+    # resent month M-1 (event ids "<stream>/<M-1>/..."); a retry sends nothing a normal delivery would not.
+    sent = lib.deliveries()
+    tests = [x for x in sent if x["h"].get("x-batch-control-event") == "export-test"]
+    resent = [e["eventId"] for x in sent for e in ((x.get("body") or {}).get("events") or [])
+              if f"/{S['mo']['m1']}/" in str(e.get("eventId"))]
     check("N", "[SPEC 14 D-89 #8] as manager, exportRetry, exportResend, testConnection and sendTestBatch answer 403 and "
-               "change nothing (no resend record, no POST at the receiver)", set(codes.values()) == {403}
-          and not cfg_changes_since(since, "resend from") and not lib.deliveries(), codes=codes)
+               "change nothing (no resend record; the receiver got no test batch and no event of the resent month)",
+          set(codes.values()) == {403} and not cfg_changes_since(since, "resend from") and not tests and not resent,
+          codes=codes, test_batches=len(tests), resent=resent[:5], posts=len(sent))
     gets = {"exportRetry": api("admin", lib.CONFIG + "exportRetry?target=audit-main").status_code,
             "exportResend": api("admin", lib.CONFIG + f"exportResend?target=audit-main&month={S['mo']['m1']}").status_code,
             "testConnection": api("admin", f"/descriptorByName/{lib.EX}.DatabaseExportTarget/testConnection").status_code,
