@@ -13,6 +13,26 @@
 
 ---
 
+## 2026-12-23 — Issue queue, #166, per-feature docs and D-86 merged
+- Issue queue of 2026-12-21 merged, each fork-green and admin-merged (owner rule of 2026-12-22):
+  - #167 (#228), the e2e section P/N settle fix (#230), #169 (#229), #165 (#231), #168 (#232), #164 (#233), #107 (#234).
+- claude-36: #227 (D-88a chat cards) merged and release 1936.ve64a_9a_de5564 cut from main e64a9ade; demo pinned to it (#238).
+- #166 merged (#235): the role variant forwards role-strategy's principal search (T-02-220, T-02-221, note 427). Unreleased.
+- Per-feature documentation merged (#236): `docs/features/`, 22 pages and an index.
+  - Five writers, then three independent reviewers checked every page against the code; about 30 findings fixed.
+  - Behaviour that is still an open decision (P-08, P-09, P-13/P-14, P-15, T-07-25, D-13 and the `ACTIVATED` records) is marked as current behaviour that may change.
+  - `docs/features/` is not in the CLAUDE.md ownership table yet.
+- D-86 Administrator checks merged (#239), no longer held: the October branch cherry-picked onto main plus the polish the owner approved then.
+  - AdminChecksTest red 6/6 on the test-only commit, green with the implementation; e2e `r27-admin-checks` in "admin and role strategy".
+  - The changed-under-a-window items are a table with 8-character window ids; four tests and four e2e scripts read table rows now (16 tests fail with the old selectors).
+  - T-08-282 names its job `q'x'y` on Windows.
+  - CI: the Windows record export job failed once with MariaDB not starting in 30 s; it passed on a rerun.
+- Waiting for the owner (found while writing the docs):
+  - SPEC/ARCHITECTURE text behind settled decisions: SPEC 10 (D-67), SPEC 5 and D-57 (D-38a), the ChangeRecord type list, ARCHITECTURE ID format (D-68), "JCasC later", windows matrix-only (D-35a).
+  - SPEC 13 (incident notification), 14 (request API) and 15 (multi-step approval) promise more than their criteria; three unrelated criteria sit under item 15.
+  - P-02 (permission implication) as documented in `docs/features/reference/permissions.md`.
+- Open requests: USER-GUIDE and LIMITATIONS 59/72 predate D-88a; LIMITATIONS 32; help files for runControlEnabled, emailNotifications and channel events; TEST-MATRIX 407-408 (LIMITATIONS 93), T-06a-16, T-10-06.
+
 ## 2026-12-22 — Chat cards: Slack status card merged (#224); Teams and Google Chat slimmed, D-88a
 - #224 merged (cd3041c6), owner decisions of 2026-12-21 and 2026-12-22:
   - the Slack status-colour card (design 7, T-13-134..140, note 419);
