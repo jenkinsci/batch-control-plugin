@@ -694,6 +694,57 @@ public final class RunRequestService {
                 + " approver saw. Reject it and ask the requester to submit the run again.";
     }
 
+    /**
+     * #164: why the stored values of {@code request} no longer fit the parameters {@code job} defines
+     * now, or {@code null} when they do. Core drops a value whose parameter is no longer defined, and
+     * gives a parameter defined since the request no value at all, not even its default; either way
+     * the build would not receive what the approver saw. A defined parameter without a stored value
+     * is accepted only when it has no default either, as when the request was made: the request
+     * could not have held a value for it then (a file parameter left empty, say). A default that
+     * cannot be computed counts as a default (fail closed).
+     */
+    @CheckForNull
+    static String definitionsProblem(RunRequest request, Job<?, ?> job) {
+        Set<String> stored = request.getParameters().keySet();
+        ParametersDefinitionProperty property = job.getProperty(ParametersDefinitionProperty.class);
+        Set<String> defined = new java.util.LinkedHashSet<>();
+        List<String> added = new ArrayList<>();
+        for (ParameterDefinition definition : property == null ? List.<ParameterDefinition>of()
+                : property.getParameterDefinitions()) {
+            defined.add(definition.getName());
+            if (!stored.contains(definition.getName()) && hasDefault(definition)) {
+                added.add(definition.getName());
+            }
+        }
+        List<String> gone = new ArrayList<>();
+        for (String name : stored) {
+            if (!defined.contains(name)) {
+                gone.add(name);
+            }
+        }
+        if (gone.isEmpty() && added.isEmpty()) {
+            return null;
+        }
+        List<String> changes = new ArrayList<>();
+        if (!gone.isEmpty()) {
+            changes.add("no longer defines " + gone);
+        }
+        if (!added.isEmpty()) {
+            changes.add("now also defines " + added);
+        }
+        return "The job '" + request.getJobFullName() + "' " + String.join(" and ", changes) + " since request "
+                + request.getId() + " was submitted, so it cannot be approved or run: the build must receive exactly"
+                + " the values the approver saw. Reject it and ask the requester to submit the run again.";
+    }
+
+    private static boolean hasDefault(ParameterDefinition definition) {
+        try {
+            return definition.getDefaultParameterValue() != null;
+        } catch (RuntimeException e) {
+            return true;
+        }
+    }
+
     // ---------------------------------------------------------------- decisions (SPEC 3, 5)
 
     /**
@@ -743,7 +794,8 @@ public final class RunRequestService {
             // catches a job that is gone without that event having reached the request, for example a
             // job that did not load. A job re-created under the name after a deletion whose
             // invalidation the request missed is caught by the missed-invalidation check above.
-            if (ApprovalPolicy.jobForPolicy(request.getJobFullName()) == null) {
+            Job<?, ?> target = ApprovalPolicy.jobForPolicy(request.getJobFullName());
+            if (target == null) {
                 throw new IllegalStateException(jobMissingMessage(request));
             }
             // D-55 (e2e-04 FD-06): an approval of a disabled job could never start, so it is
@@ -755,8 +807,12 @@ public final class RunRequestService {
             // D-72b (1): the values the build would receive, read and checked before the commit.
             values = requireValues(id);
             String problem = valuesProblem(request, values);
+            if (problem == null) {
+                problem = definitionsProblem(request, target); // #164: and still fit the job's parameters
+            }
             if (problem != null) {
-                LOGGER.warning(() -> "Refused to approve run request " + id + ": " + problem);
+                String refusal = problem;
+                LOGGER.warning(() -> "Refused to approve run request " + id + ": " + refusal);
                 throw new IllegalStateException(problem);
             }
             request.setStatus(RequestStatus.APPROVED);
@@ -1729,8 +1785,12 @@ public final class RunRequestService {
                 return;
             }
             String problem = valuesProblem(request, values);
+            if (problem == null) {
+                problem = definitionsProblem(request, job); // #164: the job may have changed since approval
+            }
             if (problem != null) {
-                LOGGER.warning(() -> "Approved run request " + request.getId() + " was not submitted: " + problem);
+                String refusal = problem;
+                LOGGER.warning(() -> "Approved run request " + request.getId() + " was not submitted: " + refusal);
                 return;
             }
             List<Action> actions = new ArrayList<>();
