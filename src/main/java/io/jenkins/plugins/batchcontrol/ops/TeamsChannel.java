@@ -18,7 +18,8 @@ import org.kohsuke.stapler.DataBoundConstructor;
  * mention entities are sent (no {@code msteams} key), and every {@code <} is followed by a WORD
  * JOINER (U+2060), because Workflows turns a plain {@code <at>...</at>} into a real mention (Office
  * 365 Connector issue #416). User text also loses its bidirectional controls and has its URLs,
- * domains and addresses broken ({@link ChannelMessage#chatText}). The link is an {@code Action.OpenUrl} titled {@code Open in Jenkins}.
+ * domains and addresses broken ({@link ChannelMessage#chatText}). The link is an {@code Action.OpenUrl} titled
+ * with what to do ({@code Review request}, {@code View request}, {@code Open Batch Control}).
  * Workflows answers 202 before it renders the card; a card error shows only in the flow's run
  * history.
  */
@@ -46,12 +47,28 @@ public class TeamsChannel extends NotificationChannel {
                 + " in the flow's run history.";
     }
 
+    /**
+     * The status band card (design 7, owner decision 2026-12-22): a band tinted by the event's state
+     * holding the event and the job, one line per role, the notices, the reason and details with
+     * {@code includeReason}, the short id, and one action whose title says what to do.
+     */
     @Override
     String body(ChannelMessage message) {
+        ChannelMessage.Status status = message.status();
+        boolean test = message.getEvent() == null;
+
+        JSONArray band = new JSONArray();
+        JSONObject title = run(status.symbol + " " + message.getTitle(), "Bolder", null);
+        title.put("color", status.tone == ChannelMessage.Tone.GREY ? "default" : toneWord(status.tone));
+        band.add(richText(title));
+        if (!test) {
+            band.add(richText(run(message.subject(), "Bolder", "Medium")));
+        }
         JSONArray body = new JSONArray();
-        body.add(richText(run(message.getTitle(), "Bolder", "Medium")));
-        for (ChannelMessage.Field field : message.fields()) {
-            body.add(richText(run(field.label() + ": ", "Bolder", null), run(field.value(), null, null)));
+        body.add(container(band, status.tone == ChannelMessage.Tone.GREY ? "emphasis" : toneWord(status.tone), true));
+
+        for (ChannelMessage.Field role : message.roles()) {
+            body.add(richText(run(role.label() + " ", "Bolder", null), run(role.value(), null, null)));
         }
         for (String notice : message.notices()) {
             JSONObject run = run(notice, null, null);
@@ -60,20 +77,28 @@ public class TeamsChannel extends NotificationChannel {
         }
         String reason = message.reason();
         if (reason != null) {
-            body.add(richText(run("Reason: ", "Bolder", null), run(reason, null, null)));
+            JSONArray quote = new JSONArray();
+            quote.add(richText(run("Reason: ", "Bolder", null), run(reason, null, null)));
+            body.add(container(quote, "emphasis", false));
         }
         List<String> details = message.details();
         if (!details.isEmpty()) {
             body.add(richText(run(String.join("\n", details), null, null)));
         }
+        JSONObject id = run(message.idLine(), null, "Small");
+        id.put("isSubtle", true);
+        body.add(richText(id));
 
         JSONArray actions = new JSONArray();
         String url = message.url();
         if (url != null) {
             JSONObject open = new JSONObject();
             open.put("type", "Action.OpenUrl");
-            open.put("title", "Open in Jenkins");
+            open.put("title", status.button);
             open.put("url", url);
+            if (status.primary) {
+                open.put("style", "positive");
+            }
             actions.add(open);
         }
 
@@ -97,6 +122,30 @@ public class TeamsChannel extends NotificationChannel {
         payload.put("type", "message");
         payload.put("attachments", attachments);
         return payload.toString();
+    }
+
+    /** The Adaptive Card colour and container word of a card's colour family (WARNING, GOOD, ATTENTION). */
+    private static String toneWord(ChannelMessage.Tone tone) {
+        switch (tone) {
+            case WARNING:
+                return "warning";
+            case GOOD:
+                return "good";
+            default:
+                return "attention";
+        }
+    }
+
+    /** A {@code Container} with a style; {@code bleed} takes it to the card's edges. */
+    private static JSONObject container(JSONArray items, String style, boolean bleed) {
+        JSONObject container = new JSONObject();
+        container.put("type", "Container");
+        container.put("style", style);
+        if (bleed) {
+            container.put("bleed", true);
+        }
+        container.put("items", items);
+        return container;
     }
 
     private static JSONObject richText(JSONObject... runs) {

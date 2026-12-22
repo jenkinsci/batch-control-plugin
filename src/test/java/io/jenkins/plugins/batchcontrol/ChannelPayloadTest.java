@@ -27,6 +27,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import jenkins.model.Jenkins;
@@ -56,6 +57,17 @@ import static io.jenkins.plugins.batchcontrol.ChannelFixtures.marker;
 import static io.jenkins.plugins.batchcontrol.ChannelFixtures.secretText;
 import static io.jenkins.plugins.batchcontrol.ChannelFixtures.strings;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.CHAT_FALLBACK_PREFIX;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.TEAMS_ATTENTION;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.TEAMS_GOOD;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.TEAMS_WARNING;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.chatButtonTexts;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.chatHeaderTitle;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.chatTexts;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.teamsAction;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.teamsBand;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.teamsBlocks;
+import static io.jenkins.plugins.batchcontrol.ChannelPayloads.teamsLines;
+import static io.jenkins.plugins.batchcontrol.ChannelFixtures.objects;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.CHAT_PLATFORMS;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.GENERIC_KEYS;
 import static io.jenkins.plugins.batchcontrol.ChannelPayloads.SLACK_ACTION_ID;
@@ -237,7 +249,8 @@ public class ChannelPayloadTest {
     /**
      * T-13-29: Teams receives the Workflows message with one Adaptive Card 1.4 attachment; the job,
      * requester and approvers appear only as TextRun text inside a RichTextBlock; no msteams key;
-     * the link is an {@code Action.OpenUrl} titled {@code Open in Jenkins} on the configured URL.
+     * the link is an {@code Action.OpenUrl} titled {@code Review request} (a decision is awaited;
+     * design 7, note 424) on the configured URL.
      */
     @Test
     public void t_13_29_teamsPayloadStructure() throws Exception {
@@ -251,14 +264,14 @@ public class ChannelPayloadTest {
             teamsOnlyInTextRuns(p, name, "Teams");
         }
         List<Map<String, Object>> open = teamsOpenUrls(p);
-        assertTrue(open.stream().anyMatch(a -> "Open in Jenkins".equals(a.get("title")) && String.valueOf(a.get("url")).startsWith(CONFIGURED_URL)
+        assertTrue(open.stream().anyMatch(a -> SLACK_REVIEW.equals(a.get("title")) && String.valueOf(a.get("url")).startsWith(CONFIGURED_URL)
                 && String.valueOf(a.get("url")).contains("batch-control/requests/" + id)),
-                "Teams: the link is an Action.OpenUrl titled Open in Jenkins on the configured URL; actions: " + open);
+                "Teams: the link is an Action.OpenUrl titled Review request on the configured URL; actions: " + open);
     }
 
     /**
      * T-13-30: Google Chat receives {@code cardsV2} with card id {@code batch-control}, no
-     * top-level text, the fixed header title {@code Batch Control}; user text only in
+     * top-level text, a header title without subtitle; user text only in
      * {@code decoratedText.text}, never in a topLabel or the header; the link is a
      * {@code buttonList} button whose {@code onClick.openLink.url} is on the configured URL.
      */
@@ -369,7 +382,8 @@ public class ChannelPayloadTest {
      * T-13-51: the generic webhook names requester and designated approvers on every event and the
      * decider or canceller as actor: APPROVED by a2 (actor a2), REJECTED by a1 (actor a1),
      * CANCELLED by the requester (actor u1); the chat platforms name requester and approvers by
-     * display name and, on APPROVED, the decider.
+     * display name on REQUEST_CREATED and, on APPROVED, the job, the requester and the decider but
+     * not the other designated approver (D-88a, note 424).
      */
     @Test
     public void t_13_51_messageNamesRequesterApproversAndDecider() throws Exception {
@@ -387,14 +401,23 @@ public class ChannelPayloadTest {
         assertActor("REJECTED", rejected, "a1", Set.of("a1", "a2"));
         assertActor("CANCELLED", cancelled, "u1", Set.of("a1"));
 
-        // the chat platforms: the second delivery for the approved request is its APPROVED message
-        Map<String, Object> slack = receiver.awaitWhere(mSlack, h -> h.body().contains(approved), 2).get(1).json();
-        Map<String, Object> teams = receiver.awaitWhere(mTeams, h -> h.body().contains(approved), 2).get(1).json();
-        Map<String, Object> chat = receiver.awaitWhere(mChat, h -> h.body().contains(approved), 2).get(1).json();
+        // the chat platforms: the first delivery is REQUEST_CREATED, the second the APPROVED message
+        List<Hit> slack = receiver.awaitWhere(mSlack, h -> h.body().contains(approved), 2);
+        List<Hit> teams = receiver.awaitWhere(mTeams, h -> h.body().contains(approved), 2);
+        List<Hit> chat = receiver.awaitWhere(mChat, h -> h.body().contains(approved), 2);
         for (String name : NAMES) {
-            slackOnlyInTextSlots(slack, name, "Slack APPROVED");
-            teamsOnlyInTextRuns(teams, name, "Teams APPROVED");
-            chatOnlyInDecoratedText(chat, name, "Google Chat APPROVED");
+            slackOnlyInTextSlots(slack.get(0).json(), name, "Slack REQUEST_CREATED");
+            teamsOnlyInTextRuns(teams.get(0).json(), name, "Teams REQUEST_CREATED");
+            chatOnlyInDecoratedText(chat.get(0).json(), name, "Google Chat REQUEST_CREATED");
+        }
+        for (String name : List.of("batch-x", "Una Requester", "Abel Approver")) {
+            slackOnlyInTextSlots(slack.get(1).json(), name, "Slack APPROVED");
+            teamsOnlyInTextRuns(teams.get(1).json(), name, "Teams APPROVED");
+            chatOnlyInDecoratedText(chat.get(1).json(), name, "Google Chat APPROVED");
+        }
+        for (List<Hit> hits : List.of(slack, teams, chat)) {
+            assertFalse(hits.get(1).body().contains("Alma Approver"), "APPROVED: the approver who did not decide is not named"
+                    + " (D-88a): " + hits.get(1).body());
         }
     }
 
@@ -461,7 +484,8 @@ public class ChannelPayloadTest {
         String id = submitRunOk(j, "u1", job, "month-end close", "a1");
         String shortId = id.substring(0, 8);
         for (String m : new String[] {mSlack, mTeams, mChat, mGeneric}) {
-            Map<String, Object> p = receiver.await(m, m.equals(mSlack) ? shortId : id).json();
+            // without a link the chat cards hold the short id only (design 7)
+            Map<String, Object> p = receiver.await(m, m.equals(mGeneric) ? id : shortId).json();
             for (String v : textValues(p)) {
                 assertFalse(v.contains("://"), "without a configured Jenkins URL the link is left out; found " + v);
             }
@@ -470,8 +494,8 @@ public class ChannelPayloadTest {
         assertTrue(slackIdContext(slack, "Slack").endsWith(" " + shortId), "Slack: premise: the message is the request's (its id context)");
         assertTrue(slackButtons(slack).isEmpty(), "Slack: no button");
         assertFalse(slackCardTypes(slack, "Slack").contains("actions"), "Slack: no actions block: " + slackCardTypes(slack, "Slack"));
-        assertTrue(teamsOpenUrls(receiver.await(mTeams, id).json()).isEmpty(), "Teams: no Action.OpenUrl");
-        assertTrue(chatOpenLinks(receiver.await(mChat, id).json()).isEmpty(), "Google Chat: no openLink");
+        assertTrue(teamsOpenUrls(receiver.await(mTeams, shortId).json()).isEmpty(), "Teams: no Action.OpenUrl");
+        assertTrue(chatOpenLinks(receiver.await(mChat, shortId).json()).isEmpty(), "Google Chat: no openLink");
         Map<String, Object> generic = receiver.await(mGeneric, id).json();
         assertTrue(generic.containsKey("url") && generic.get("url") == null, "generic: url is present and null");
     }
@@ -705,9 +729,9 @@ public class ChannelPayloadTest {
      * carries {@code <users/all>} and a URL (the reason, the display names of u1, a1 and a2, and
      * the job's display name; the job's own name carries a host name, as Jenkins refuses {@code <},
      * {@code >}, {@code /} and {@code :} in item names) never reaches it, nor does the request id.
-     * Guards: the value is {@code Batch Control: } followed by the card's own header subtitle; each
-     * body names the job, the requester, the approver and the reason, in decoratedText only, so
-     * the user text was there to leak.
+     * Guards: the card's header title ends with the same channel title; each body names the job,
+     * the requester, the approver (CANCELLED: the canceller instead, D-88a) and the reason, in
+     * decoratedText only, so the user text was there to leak.
      */
     @Test
     public void t_13_129_googleChatFallbackTextHoldsPluginStringsOnly() throws Exception {
@@ -734,13 +758,13 @@ public class ChannelPayloadTest {
         assertChatFallback(routed, "APPROVERS_CHANGED", ChannelUxTest.CHANNEL_APPROVERS_CHANGED, id,
                 List.of("PCJOB", "PCREQ", "PCAPB", "PCRSN"));
         assertChatFallback(cancelled, "CANCELLED", NotificationEvent.CANCELLED.getChannelTitle(), id,
-                List.of("PCJOB", "PCREQ", "PCAPB", "PCRSN"));
+                List.of("PCJOB", "PCREQ", "PCRSN"));
     }
 
     /**
      * T-13-130 (PC-2, PC-3): the administrator's Google Chat "Send test message" posts one sample
-     * whose {@code fallbackText} is exactly {@code Batch Control: } followed by the title the test
-     * card shows in its header subtitle (not blank), with no top-level {@code text}; it holds
+     * whose {@code fallbackText} is exactly {@code Batch Control: Test message from Batch Control},
+     * the title its header shows after the symbol, with no top-level {@code text}; it holds
      * neither of the sample's ids nor a URL; no decoratedText.text holds a raw line break. Guard:
      * the sample names {@code sample-requester} and {@code sample-approver} (T-13-95), so they
      * were there to leak.
@@ -749,10 +773,7 @@ public class ChannelPayloadTest {
     public void t_13_130_googleChatTestMessageFallbackText() throws Exception {
         String what = "Google Chat test message";
         Map<String, Object> sample = testMessage(ChannelFixtures.CHAT_TYPE, mChat, "chat-hook");
-        Map<String, Object> card = chatCard(sample, what);
-        @SuppressWarnings("unchecked")
-        String subtitle = String.valueOf(((Map<String, Object>) card.get("header")).get("subtitle"));
-        assertFalse(subtitle.isBlank(), what + ": premise: the test card shows a title in its header subtitle");
+        assertEquals(SLACK_TEST_TUBE + " " + SLACK_TEST_TITLE, chatHeaderTitle(sample, what), what + ": premise: the header title");
         for (String id : new String[] {"sample-requester", "sample-approver"}) {
             assertFalse(containing(strings(sample), id).isEmpty(), what + ": guard: the sample names " + id + "; strings: "
                     + strings(sample));
@@ -763,7 +784,7 @@ public class ChannelPayloadTest {
             assertFalse(fallback.contains(forbidden), what + ": fallbackText holds plugin strings only, found '" + forbidden
                     + "' in: " + fallback);
         }
-        assertEquals(CHAT_FALLBACK_PREFIX + subtitle, fallback, what + ": fallbackText is 'Batch Control: ' and the test card's title");
+        assertEquals(CHAT_FALLBACK_PREFIX + SLACK_TEST_TITLE, fallback, what + ": fallbackText is 'Batch Control: ' and the test card's title");
         chatNoRawLineBreaks(sample, what);
     }
 
@@ -902,8 +923,8 @@ public class ChannelPayloadTest {
      * Without an actor (REQUEST_CREATED): {@code Requested by }, {@code Una Requester}, the
      * separator {@code "\n"} (each pair on its own line), {@code Approvers }, and Alma Approver and Abel Approver
      * joined with {@code ", "}. Twin, with an actor (APPROVED by a2): {@code Approved by },
-     * {@code Abel Approver}, the separator, then the same five elements (SPEC 13 names the
-     * designated approvers in every message).
+     * {@code Abel Approver}, the separator, {@code Requested by }, {@code Una Requester} and no
+     * approvers (D-88a, note 424).
      */
     @Test
     public void t_13_137_slackPeopleLineWithAndWithoutAnActor() throws Exception {
@@ -922,9 +943,9 @@ public class ChannelPayloadTest {
                 what + ": the designated approvers joined with \", \": " + approvers);
 
         what = "Slack APPROVED";
-        assertEquals(List.of("Approved by ", "Abel Approver", SLACK_SEPARATOR, "Requested by ", "Una Requester", SLACK_SEPARATOR,
-                "Approvers ", approvers), slackPeopleLineShape(slackPeopleLine(slackMessage(id, 1), what), what),
-                what + ": the people line with an actor names the approvers too");
+        assertEquals(List.of("Approved by ", "Abel Approver", SLACK_SEPARATOR, "Requested by ", "Una Requester"),
+                slackPeopleLineShape(slackPeopleLine(slackMessage(id, 1), what), what),
+                what + ": the people line with an actor names the decider and the requester, not the approvers");
     }
 
     /**
@@ -1024,7 +1045,226 @@ public class ChannelPayloadTest {
         slackOnlyInTextSlots(created, "RSNFALLBACK", "Slack REQUEST_CREATED (premise: the card quotes the reason)");
     }
 
+    // ================================================================== Teams and Google Chat cards (design 7, owner decision 2026-12-22; note 424)
+
+    /**
+     * T-13-141: each Teams card opens with a bleeding status band ({@code Container}): its
+     * {@code style} and the title run's {@code color} are {@code warning} for REQUEST_CREATED,
+     * {@code good} for APPROVED, {@code attention} for REJECTED, and {@code emphasis} and
+     * {@code default} for CANCELLED; the band's lines are {@code <symbol> <channel title>} (bold)
+     * and {@code batch-x} (bold, medium). Below it, one line per role, the label bold and the value
+     * not: REQUEST_CREATED {@code Requested by Una Requester}, {@code Approvers <a1, a2>}; APPROVED
+     * {@code Approved by Abel Approver}, {@code Requested by Una Requester}, no approvers (D-88a);
+     * then {@code Run request <8>} (subtle, small) as the last line. The one {@code Action.OpenUrl}
+     * is {@code Review request} with {@code style} {@code positive} while a decision is awaited,
+     * {@code View request} without style after it. Guard: the full id is only in the action's url.
+     */
+    @Test
+    public void t_13_141_teamsStatusBandCard() throws Exception {
+        install(new TeamsChannel("ops-teams", "teams-hook"));
+        String approved = submitRunOk(j, "u1", job, "first batch", "a1", "a2");
+        assertSuccess(decideRun(j, "a2", approved, "approve", "ok"), "fixture: a2 approves");
+        j.waitUntilNoActivity();
+        String rejected = submitRunOk(j, "u1", job, "second batch", "a1", "a2");
+        assertSuccess(decideRun(j, "a1", rejected, "reject", "no"), "fixture: a1 rejects");
+        String cancelled = submitRunOk(j, "u1", job, "third batch", "a1");
+        cancelRunRequest("u1", cancelled);
+
+        String what = "Teams REQUEST_CREATED";
+        Map<String, Object> created = message(mTeams, approved, 0);
+        List<String> people = assertTeamsCard(created, NotificationEvent.REQUEST_CREATED, TEAMS_WARNING, TEAMS_WARNING,
+                SLACK_HOURGLASS, SLACK_REVIEW, "positive", approved);
+        assertEquals(2, people.size(), what + ": no actor, so two roles: " + people);
+        assertEquals("Requested by Una Requester", people.get(0), what + ": the requester line");
+        assertTrue(Set.of("Approvers Alma Approver, Abel Approver", "Approvers Abel Approver, Alma Approver").contains(people.get(1)),
+                what + ": the approvers line: " + people.get(1));
+
+        assertEquals(List.of("Approved by Abel Approver", "Requested by Una Requester"), assertTeamsCard(message(mTeams, approved, 1),
+                NotificationEvent.APPROVED, TEAMS_GOOD, TEAMS_GOOD, SLACK_CHECK, SLACK_VIEW, null, approved),
+                "Teams APPROVED: the decider and the requester, not the approvers (D-88a)");
+        assertEquals(List.of("Rejected by Alma Approver", "Requested by Una Requester"), assertTeamsCard(message(mTeams, rejected, 1),
+                NotificationEvent.REJECTED, TEAMS_ATTENTION, TEAMS_ATTENTION, SLACK_NO_ENTRY, SLACK_VIEW, null, rejected),
+                "Teams REJECTED: the decider and the requester");
+        assertEquals(List.of("Cancelled by Una Requester", "Requested by Una Requester"), assertTeamsCard(message(mTeams, cancelled, 1),
+                NotificationEvent.CANCELLED, "emphasis", "default", SLACK_WHITE_CIRCLE, SLACK_VIEW, null, cancelled),
+                "Teams CANCELLED: the canceller and the requester");
+    }
+
+    /**
+     * T-13-142: each Google Chat card's header title is {@code <symbol> <channel title>}; its
+     * decoratedText widgets are, in order, {@code <b>batch-x</b>}, the roles ({@code <b>label</b>
+     * value}, joined with {@code <br>}) and {@code Run request <8>}; one button, {@code Review
+     * request} while a decision is awaited and {@code View request} after it, on the request page.
+     * REQUEST_CREATED names the requester and the approvers; APPROVED and REJECTED the decider and
+     * the requester, not the approvers (D-88a).
+     */
+    @Test
+    public void t_13_142_googleChatEventHeaderCard() throws Exception {
+        install(new GoogleChatChannel("ops-chat", "chat-hook"));
+        String approved = submitRunOk(j, "u1", job, "first batch", "a1", "a2");
+        assertSuccess(decideRun(j, "a2", approved, "approve", "ok"), "fixture: a2 approves");
+        j.waitUntilNoActivity();
+        String rejected = submitRunOk(j, "u1", job, "second batch", "a1");
+        assertSuccess(decideRun(j, "a1", rejected, "reject", "no"), "fixture: a1 rejects");
+
+        String what = "Google Chat REQUEST_CREATED";
+        Map<String, Object> created = message(mChat, approved, 0);
+        String people = assertChatCard(created, NotificationEvent.REQUEST_CREATED, SLACK_HOURGLASS, SLACK_REVIEW, approved);
+        assertTrue(Set.of("<b>Requested by</b> Una Requester<br><b>Approvers</b> Alma Approver, Abel Approver",
+                "<b>Requested by</b> Una Requester<br><b>Approvers</b> Abel Approver, Alma Approver").contains(people),
+                what + ": the roles: " + people);
+        assertEquals("<b>Approved by</b> Abel Approver<br><b>Requested by</b> Una Requester",
+                assertChatCard(message(mChat, approved, 1), NotificationEvent.APPROVED, SLACK_CHECK, SLACK_VIEW, approved),
+                "Google Chat APPROVED: the decider and the requester, not the approvers (D-88a)");
+        assertEquals("<b>Rejected by</b> Alma Approver<br><b>Requested by</b> Una Requester",
+                assertChatCard(message(mChat, rejected, 1), NotificationEvent.REJECTED, SLACK_NO_ENTRY, SLACK_VIEW, rejected),
+                "Google Chat REJECTED: the decider and the requester");
+    }
+
+    /**
+     * T-13-143: the administrator's "Send test message" on Teams is a grey card: the band's
+     * {@code style} {@code emphasis} holds the one line {@code <U+1F9EA> Test message from Batch
+     * Control} (no job); the action is {@code Open Batch Control} without style, on
+     * {@code <configured URL>batch-control/}; the last line is {@code Run request TEST}. On Google
+     * Chat the header title is the same line, no widget names the sample job, the only button is
+     * {@code Open Batch Control} and the last widget is {@code Run request TEST}. Guard: both
+     * samples name {@code sample-requester}.
+     */
+    @Test
+    public void t_13_143_teamsAndGoogleChatTestMessageCards() throws Exception {
+        String what = "Teams test message";
+        Map<String, Object> teams = testMessage(ChannelFixtures.TEAMS_TYPE, mTeams, "teams-hook");
+        Map<String, Object> band = teamsBand(teamsCard(teams, what), what);
+        assertEquals("emphasis", band.get("style"), what + ": the band is grey");
+        assertEquals(List.of(SLACK_TEST_TUBE + " " + SLACK_TEST_TITLE), teamsLines(band), what + ": the band holds the title only");
+        Map<String, Object> action = teamsAction(teams, what);
+        assertEquals(SLACK_OPEN_BATCH_CONTROL, action.get("title"), what + ": the action's title");
+        assertFalse(action.containsKey("style"), what + ": the action has no style: " + action);
+        assertEquals(CONFIGURED_URL + "batch-control/", action.get("url"), what + ": the action opens the Batch Control page");
+        List<String> lines = teamsLines(teamsCard(teams, what).get("body"));
+        assertEquals("Run request TEST", lines.get(lines.size() - 1), what + ": the id line is last");
+        assertFalse(containing(strings(teams), "sample-requester").isEmpty(), what + ": guard: the sample names its requester");
+
+        what = "Google Chat test message";
+        Map<String, Object> chat = testMessage(ChannelFixtures.CHAT_TYPE, mChat, "chat-hook");
+        assertEquals(SLACK_TEST_TUBE + " " + SLACK_TEST_TITLE, chatHeaderTitle(chat, what), what + ": the header title");
+        assertTrue(containing(strings(chat), "sample-job").isEmpty(), what + ": the test card names no job: " + strings(chat));
+        assertEquals(List.of(SLACK_OPEN_BATCH_CONTROL), chatButtonTexts(chat), what + ": the one button");
+        assertEquals(List.of(CONFIGURED_URL + "batch-control/"), chatOpenLinks(chat), what + ": the button opens the Batch Control page");
+        List<String> texts = chatTexts(chat);
+        assertEquals("Run request TEST", texts.get(texts.size() - 1), what + ": the id line is last");
+        assertFalse(containing(strings(chat), "sample-requester").isEmpty(), what + ": guard: the sample names its requester");
+    }
+
+    /**
+     * T-13-144: with {@code includeReason} the Teams card holds a {@code Container} with
+     * {@code style} {@code emphasis} whose one line is {@code Reason: <reason>} ({@code Reason: }
+     * bold), and the Google Chat card a decoratedText {@code <b>Reason:</b> <reason>}. Twin: the
+     * same request on channels without includeReason names the reason nowhere.
+     */
+    @Test
+    public void t_13_144_teamsAndGoogleChatReasonOnlyWithIncludeReason() throws Exception {
+        String mTeamsPlain = marker("teams-plain");
+        String mChatPlain = marker("chat-plain");
+        secretText("teams-plain-hook", receiver.url(mTeamsPlain));
+        secretText("chat-plain-hook", receiver.url(mChatPlain));
+        TeamsChannel teams = new TeamsChannel("ops-teams", "teams-hook");
+        teams.setIncludeReason(true);
+        GoogleChatChannel chat = new GoogleChatChannel("ops-chat", "chat-hook");
+        chat.setIncludeReason(true);
+        install(teams, chat, new TeamsChannel("teams-plain", "teams-plain-hook"), new GoogleChatChannel("chat-plain", "chat-plain-hook"));
+        String reason = "RSNCARD month-end close";
+        String id = submitRunOk(j, "u1", job, reason, "a1");
+
+        String what = "Teams with includeReason";
+        Map<String, Object> withTeams = receiver.await(mTeams, id).json();
+        List<Map<String, Object>> quotes = objects(teamsCard(withTeams, what).get("body")).stream()
+                .filter(o -> "Container".equals(o.get("type")) && "emphasis".equals(o.get("style"))).collect(Collectors.toList());
+        assertEquals(1, quotes.size(), what + ": one emphasis container (the band of a pending request is warning)");
+        assertEquals(List.of("Reason: " + reason), teamsLines(quotes.get(0)), what + ": the quote");
+        Map<String, Object> label = teamsBlocks(quotes.get(0)).get(0).get(0);
+        assertEquals("Bolder", label.get("weight"), what + ": the label is bold: " + label);
+        assertTrue(chatTexts(receiver.await(mChat, id).json()).contains("<b>Reason:</b> " + reason),
+                "Google Chat with includeReason: the reason widget");
+
+        assertTrue(containing(strings(receiver.await(mTeamsPlain, id).json()), "RSNCARD").isEmpty(), "Teams twin: no reason");
+        assertTrue(containing(strings(receiver.await(mChatPlain, id).json()), "RSNCARD").isEmpty(), "Google Chat twin: no reason");
+    }
+
     // ---------------------------------------------------------------- helpers
+
+    /** The {@code k}-th message on {@code m} for request {@code id} (0: REQUEST_CREATED; one queue per channel keeps the order). */
+    private Map<String, Object> message(String m, String id, int k) throws Exception {
+        return receiver.awaitWhere(m, h -> h.body().contains(id), k + 1).get(k).json();
+    }
+
+    /**
+     * The Teams card of {@code event} on batch-x: the band's style and title colour, its lines
+     * {@code <symbol> <channel title>} (bold) and {@code batch-x} (bold, medium); the role lines
+     * with bold labels; the id line last (subtle, small); the one action with {@code title}, the
+     * {@code style} (null: no style key) and the request page. Returns the role lines.
+     */
+    @SuppressWarnings("unchecked")
+    private static List<String> assertTeamsCard(Map<String, Object> p, NotificationEvent event, String style, String color,
+            String symbol, String title, String actionStyle, String id) {
+        String what = "Teams " + event;
+        Map<String, Object> card = teamsCard(p, what);
+        Map<String, Object> band = teamsBand(card, what);
+        assertEquals(style, band.get("style"), what + ": the band's style");
+        assertEquals(List.of(symbol + " " + event.getChannelTitle(), "batch-x"), teamsLines(band), what + ": the band's lines");
+        List<List<Map<String, Object>>> bandBlocks = teamsBlocks(band);
+        Map<String, Object> titleRun = bandBlocks.get(0).get(0);
+        assertEquals("Bolder", titleRun.get("weight"), what + ": the title is bold");
+        assertEquals(color, titleRun.get("color"), what + ": the title's colour");
+        Map<String, Object> jobRun = bandBlocks.get(1).get(0);
+        assertEquals("Bolder", jobRun.get("weight"), what + ": the job is bold");
+        assertEquals("Medium", jobRun.get("size"), what + ": the job is medium");
+
+        List<Object> body = (List<Object>) card.get("body");
+        List<List<Map<String, Object>>> rest = teamsBlocks(body.subList(1, body.size()));
+        List<String> lines = teamsLines(body.subList(1, body.size()));
+        assertEquals("Run request " + id.substring(0, 8), lines.get(lines.size() - 1), what + ": the id line is last");
+        Map<String, Object> idRun = rest.get(rest.size() - 1).get(0);
+        assertEquals(Boolean.TRUE, idRun.get("isSubtle"), what + ": the id line is subtle");
+        assertEquals("Small", idRun.get("size"), what + ": the id line is small");
+        for (List<Map<String, Object>> runs : rest.subList(0, rest.size() - 1)) {
+            assertEquals(2, runs.size(), what + ": a role line is a label and a value: " + runs);
+            assertEquals("Bolder", runs.get(0).get("weight"), what + ": the label is bold: " + runs);
+            assertFalse(runs.get(1).containsKey("weight"), what + ": the value is not bold: " + runs);
+        }
+
+        Map<String, Object> action = teamsAction(p, what);
+        assertEquals(title, action.get("title"), what + ": the action's title");
+        if (actionStyle == null) {
+            assertFalse(action.containsKey("style"), what + ": the action has no style: " + action);
+        } else {
+            assertEquals(actionStyle, action.get("style"), what + ": the action's style");
+        }
+        assertTrue(String.valueOf(action.get("url")).startsWith(CONFIGURED_URL + "batch-control/requests/" + id),
+                what + ": the action opens the request page: " + action);
+        assertEquals(1, containing(strings(p), id).size(), what + ": guard: the full id is only in the action's url");
+        return lines.subList(0, lines.size() - 1);
+    }
+
+    /**
+     * The Google Chat card of {@code event} on batch-x: the header title; the widgets
+     * {@code <b>batch-x</b>}, the roles and the id line, in that order; the one button with
+     * {@code label} on the request page. Returns the roles widget.
+     */
+    private static String assertChatCard(Map<String, Object> p, NotificationEvent event, String symbol, String label, String id) {
+        String what = "Google Chat " + event;
+        assertEquals(symbol + " " + event.getChannelTitle(), chatHeaderTitle(p, what), what + ": the header title");
+        List<String> texts = chatTexts(p);
+        assertEquals(3, texts.size(), what + ": the job, the roles and the id line: " + texts);
+        assertEquals("<b>batch-x</b>", texts.get(0), what + ": the job");
+        assertEquals("Run request " + id.substring(0, 8), texts.get(2), what + ": the id line");
+        assertEquals(List.of(label), chatButtonTexts(p), what + ": the one button");
+        List<String> links = chatOpenLinks(p);
+        assertTrue(links.size() == 1 && links.get(0).startsWith(CONFIGURED_URL + "batch-control/requests/" + id),
+                what + ": the button opens the request page: " + links);
+        chatNoRawLineBreaks(p, what);
+        return texts.get(1);
+    }
 
     /** The {@code k}-th Slack message for request {@code id} (0: REQUEST_CREATED; one queue per channel keeps the order). */
     private Map<String, Object> slackMessage(String id, int k) throws Exception {
@@ -1087,7 +1327,7 @@ public class ChannelPayloadTest {
     /**
      * PC-2 on one Google Chat body: premises first (the card, and each user token named in
      * decoratedText only), then the fallbackText: no user token, mention, URL or request id in it,
-     * exactly {@code Batch Control: <title>}, and the same as the prefix and the header subtitle.
+     * exactly {@code Batch Control: <title>}, and the header title ends with that title.
      */
     @SuppressWarnings("unchecked")
     private static void assertChatFallback(Map<String, Object> p, String event, String title, String id, List<String> tokens) {
@@ -1105,8 +1345,8 @@ public class ChannelPayloadTest {
             assertFalse(fallback.contains(f), what + ": fallbackText holds plugin strings only (PC-2), found '" + f + "' in: " + fallback);
         }
         assertEquals(CHAT_FALLBACK_PREFIX + title, fallback, what + ": fallbackText is exactly 'Batch Control: <channel title>'");
-        assertEquals(CHAT_FALLBACK_PREFIX + ((Map<String, Object>) card.get("header")).get("subtitle"), fallback,
-                what + ": guard: fallbackText names the card's own title (the header subtitle)");
+        String header = String.valueOf(((Map<String, Object>) card.get("header")).get("title"));
+        assertTrue(header.endsWith(" " + title), what + ": guard: the header title is the symbol and the same title: " + header);
     }
 
     /** A Google Chat and a generic channel, both with includeReason. */

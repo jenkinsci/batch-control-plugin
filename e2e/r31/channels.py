@@ -201,10 +201,11 @@ def received(kind=None):
             doc = None
         hdr = CaseInsensitiveDict({h[0]: h[1] for h in r["headers"]})
         strs = list(strings(doc)) if doc is not None else []
-        # Slack (design 7, 2026-12-22): the title leads the header and the fallback ("<title>: <job>", "<title>: Run
-        # request <short id>"), so a Slack payload matches on the prefix; the other types hold the title as a string
+        # design 7 (2026-12-22): Slack's header and fallback hold "<symbol> <title>: <job>" and "<title>: Run request
+        # <short id>", the Teams band and the Google Chat header "<symbol> <title>"; the generic title is the title
         event = hdr.get("X-Batch-Control-Event") or next(
-            (e for e, t in TITLES.items() if t in strs or (k == "slack" and any(x.startswith(t + ": ") for x in strs))), None)
+            (e for e, t in TITLES.items()
+             if any(x == t or x.startswith(t + ": ") or x.endswith(" " + t) or f" {t}: " in x for x in strs)), None)
         out.append(dict(kind=k, path=r["path"], t=r["t"], headers=hdr, body=body, text=text, doc=doc, event=event,
                         remote=r["remote"], method=r["method"], seq=r["seq"]))
     return out
@@ -923,8 +924,8 @@ def sec_D():
     check("D", "[1] the receiver got one test sample per type, with the fixed sample data; the generic one is event TEST "
           "and signed (the guide's snippet verifies it)",
           all(len(v) == 1 for v in by_kind.values())
-          # the Slack card names no job on the test message (design 7), only the sample people and "Run request TEST"
-          and all(("sample-requester" in v[0]["text"] and "Run request TEST" in v[0]["text"]) if k == "slack"
+          # the chat cards name no job on the test message (design 7), only the sample people and "Run request TEST"
+          and all(("sample-requester" in v[0]["text"] and "Run request TEST" in v[0]["text"]) if k != "generic"
                   else "example/sample-job" in v[0]["text"] for k, v in by_kind.items())
           and g is not None and g["headers"].get("X-Batch-Control-Event") == "TEST"
           and verify(SIG_SECRET, g["headers"], g["body"]),
@@ -1232,7 +1233,10 @@ def layout(page):
 def content_checks(sec, ev, rid, found, requester_name, requester_id, actor=None, actor_id=None, reason=None):
     jurl = STATE["jurl"]
     link = f"{jurl}batch-control/requests/{rid}"
-    names = [requester_name, "E2E Approver One", "E2E Approver Two"]
+    approvers = ["E2E Approver One", "E2E Approver Two"]
+    # D-88a: a chat message with a decider or canceller names them and the requester, not the designated approvers
+    names = [requester_name] + ([actor] if actor else approvers)
+    absent = [a for a in approvers if actor and a != actor]
     verify = guide_verifier()
     for kind, rows in found.items():
         if not rows:
@@ -1256,7 +1260,7 @@ def content_checks(sec, ev, rid, found, requester_name, requester_id, actor=None
             check(sec, f"[3] generic {ev}: the USER-GUIDE's is_authentic() accepts the delivery as received and refuses "
                   "the body with one byte more", sig and not tamper)
             continue
-        has_names = all(any(n in x for x in strs) for n in names)
+        has_names = all(any(n in x for x in strs) for n in names) and not any(a in x for a in absent for x in strs)
         has_link = any(link in x for x in strs)
         has_reason = any("R31-FLOW" in x for x in strs)
         actor_ok = True
@@ -1268,13 +1272,18 @@ def content_checks(sec, ev, rid, found, requester_name, requester_id, actor=None
                                and [e.get("text") for e in o.get("elements", [])][:2] == [f"{label} ", actor]
                                for o in objects(d))
             elif kind == "teams":
+                # design 7 (owner decision 2026-12-22): one RichTextBlock per role, the bold label and the value
                 actor_ok = any(o.get("type") == "RichTextBlock" and [i.get("text") for i in o.get("inlines", [])]
-                               == [f"{label}: ", actor] for o in objects(d))
+                               == [f"{label} ", actor] for o in objects(d))
             else:
-                actor_ok = any(o.get("topLabel") == label and o.get("text") == actor for o in objects(d))
+                # the roles widget: "<b>label</b> value" lines joined with <br>, the actor's first
+                actor_ok = any(isinstance(o.get("decoratedText"), dict)
+                               and o["decoratedText"].get("text", "").startswith(f"<b>{label}</b> {actor}<br>")
+                               for o in objects(d))
         want_reason = kind != "slack"
-        check(sec, f"[3] {kind} {ev}: the job, '{requester_name}', both approvers"
-              + (f", '{actor}' as the {ev.lower()} actor" if actor else "") + ", the request link; reason "
+        check(sec, f"[3] {kind} {ev}: the job, '{requester_name}'"
+              + (f", '{actor}' as the {ev.lower()} actor and no other approver (D-88a)" if actor else ", both approvers")
+              + ", the request link; reason "
               + ("included" if want_reason else "absent (includeReason off)"),
               any(JOB in x for x in strs) and has_names and has_link and actor_ok and has_reason == want_reason,
               names=has_names, link=has_link, actor=actor_ok, reason=has_reason, bytes=len(txt))
@@ -1282,14 +1291,14 @@ def content_checks(sec, ev, rid, found, requester_name, requester_id, actor=None
 
 def title_of(kind, d):
     """Where each type shows the event's title (UX-1): Slack's header block and fallback text, the first Teams
-    TextRun, the Google Chat card header's subtitle, the generic webhook's title."""
+    TextRun, the Google Chat card header's title, the generic webhook's title."""
     if kind == "slack":
         hdr = next((o for o in objects(d) if o.get("type") == "header"), {})
         return [(hdr.get("text") or {}).get("text"), d.get("text")]
     if kind == "teams":
         return [next((o.get("text") for o in objects(d) if o.get("type") == "TextRun"), None)]
     if kind == "gchat":
-        return [next((o["header"].get("subtitle") for o in objects(d) if isinstance(o.get("header"), dict)), None)]
+        return [next((o["header"].get("title") for o in objects(d) if isinstance(o.get("header"), dict)), None)]
     return [d.get("title")]
 
 
@@ -1302,9 +1311,9 @@ def title_checks(sec, ev, rid, found):
     ok = (all(found.values())
           and all(want in (t or "") for t in got.get("slack", [None]))
           and want in (got.get("teams", [None])[0] or "")
-          and got.get("gchat", [None])[0] == want and got.get("generic", [None])[0] == want)
+          and (got.get("gchat", [None])[0] or "").endswith(" " + want) and got.get("generic", [None])[0] == want)
     check(sec, f"[UX-1] {ev} of {rid}: the channel title '{want}' in Slack's header block and fallback text, the first "
-          "Teams TextRun, the Google Chat header subtitle (exactly) and the generic title (exactly)", ok, titles=got)
+          "Teams TextRun, the Google Chat header title (after the symbol) and the generic title (exactly)", ok, titles=got)
 
 
 def no_second_person(sec, what):
@@ -1461,7 +1470,7 @@ def sec_G():
             check("G", "[4] Teams: the name and the reason are TextRuns in which every '<' is followed by U+2060; no "
                   "'<at' anywhere", ok, unjoined=bad[:3])
         else:
-            texts = [o.get("text", "") for o in objects(d) if "decoratedText" not in o and "topLabel" in o]
+            texts = [o["decoratedText"].get("text", "") for o in objects(d) if isinstance(o.get("decoratedText"), dict)]
             ok = (any("&lt;!channel&gt;" in x and "&lt;at&gt;x&lt;/at&gt;" in x for x in texts)
                   and not any("<at>" in x or "<!channel>" in x for x in strs)
                   and any("R31RSN" in x for x in texts))

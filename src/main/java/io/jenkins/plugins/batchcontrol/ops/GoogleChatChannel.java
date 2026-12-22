@@ -1,6 +1,7 @@
 package io.jenkins.plugins.batchcontrol.ops;
 
 import hudson.Extension;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.regex.Pattern;
 import net.sf.json.JSONArray;
@@ -14,8 +15,8 @@ import org.kohsuke.stapler.DataBoundConstructor;
  * <p>Neutralisation (D-88 section 7): card text accepts an HTML subset, so every user-controlled
  * value goes only into a {@code decoratedText.text} with {@code &}, {@code <}, {@code >} and
  * {@code "} HTML-escaped, after its bidirectional controls are removed and its URLs, domains and
- * addresses broken ({@link ChannelMessage#chatText}); its line breaks then become {@code <br>}. The header title is the
- * fixed {@code Batch Control}, the subtitle the plugin's event title, and every {@code topLabel} a fixed label. There
+ * addresses broken ({@link ChannelMessage#chatText}); its line breaks then become {@code <br>}. The only tags are the
+ * plugin's own {@code <b>} and {@code <br>}. The header title is plugin words (the symbol and the event title). There
  * is no top-level {@code text} (where {@code <users/all>} would ping everyone); the top-level {@code fallbackText}, used
  * for mobile notifications, is {@code Batch Control: <event title>}, plugin strings only. The link is a button with
  * {@code onClick.openLink}.
@@ -41,22 +42,35 @@ public class GoogleChatChannel extends NotificationChannel {
         return "googleChat";
     }
 
+    /**
+     * The event-header card (design 7, owner decision 2026-12-22): the event with its symbol as the
+     * header, then the job, the roles (one per line), the notices, the reason and details with
+     * {@code includeReason}, one button saying what to do, and the short id.
+     */
     @Override
     String body(ChannelMessage message) {
+        ChannelMessage.Status status = message.status();
         JSONArray widgets = new JSONArray();
-        for (ChannelMessage.Field field : message.fields()) {
-            widgets.add(decoratedText(field.label(), field.value()));
+        if (message.getEvent() != null) {
+            widgets.add(decoratedText("<b>" + ChannelMessage.cap(message.subject(), MAX_TEXT, GoogleChatChannel::cardText) + "</b>"));
+        }
+        List<String> roles = new ArrayList<>();
+        for (ChannelMessage.Field role : message.roles()) {
+            roles.add("<b>" + role.label() + "</b> " + ChannelMessage.cap(role.value(), MAX_TEXT, GoogleChatChannel::cardText));
+        }
+        if (!roles.isEmpty()) {
+            widgets.add(decoratedText(String.join("<br>", roles)));
         }
         for (String notice : message.notices()) {
-            widgets.add(decoratedText("Notice", notice));
+            widgets.add(decoratedText(ChannelMessage.cap(notice, MAX_TEXT, GoogleChatChannel::cardText)));
         }
         String reason = message.reason();
         if (reason != null) {
-            widgets.add(decoratedText("Reason", reason));
+            widgets.add(decoratedText("<b>Reason:</b> " + ChannelMessage.cap(reason, MAX_TEXT, GoogleChatChannel::cardText)));
         }
         List<String> details = message.details();
         if (!details.isEmpty()) {
-            widgets.add(decoratedText("Details", String.join("\n", details)));
+            widgets.add(decoratedText(ChannelMessage.cap(String.join("\n", details), MAX_TEXT, GoogleChatChannel::cardText)));
         }
         String url = message.url();
         if (url != null) {
@@ -65,7 +79,7 @@ public class GoogleChatChannel extends NotificationChannel {
             JSONObject onClick = new JSONObject();
             onClick.put("openLink", openLink);
             JSONObject button = new JSONObject();
-            button.put("text", "Open request");
+            button.put("text", status.button);
             button.put("onClick", onClick);
             JSONArray buttons = new JSONArray();
             buttons.add(button);
@@ -75,6 +89,7 @@ public class GoogleChatChannel extends NotificationChannel {
             widget.put("buttonList", buttonList);
             widgets.add(widget);
         }
+        widgets.add(decoratedText(cardText(message.idLine())));
 
         JSONObject section = new JSONObject();
         section.put("widgets", widgets);
@@ -82,8 +97,7 @@ public class GoogleChatChannel extends NotificationChannel {
         sections.add(section);
 
         JSONObject header = new JSONObject();
-        header.put("title", HEADER_TITLE);
-        header.put("subtitle", message.getTitle());
+        header.put("title", status.symbol + " " + message.getTitle());
 
         JSONObject card = new JSONObject();
         card.put("header", header);
@@ -102,17 +116,19 @@ public class GoogleChatChannel extends NotificationChannel {
         return payload.toString();
     }
 
-    /** {@code Batch Control: <channel title>}, the same title the header subtitle shows. */
+    /** {@code Batch Control: <channel title>}, the title the header shows after the symbol. */
     static String fallbackText(ChannelMessage message) {
         return HEADER_TITLE + ": " + message.getTitle();
     }
 
-    /** A {@code decoratedText} widget: a fixed label and the value as card text ({@link #cardText}), wrapped. */
-    private static JSONObject decoratedText(String label, String value) {
+    /**
+     * A {@code decoratedText} widget holding {@code html}, wrapped: card text whose user values the
+     * caller has capped and escaped ({@link #cardText}; D-88 A8: capped before escaping, so a value
+     * never ends inside an entity or a {@code <br>}), around the plugin's own {@code <b>} and {@code <br>}.
+     */
+    private static JSONObject decoratedText(String html) {
         JSONObject text = new JSONObject();
-        text.put("topLabel", label);
-        // D-88 A8: capped before escaping, so a field never ends inside an entity or a <br>.
-        text.put("text", ChannelMessage.cap(value, MAX_TEXT, GoogleChatChannel::cardText));
+        text.put("text", html);
         text.put("wrapText", true);
         JSONObject widget = new JSONObject();
         widget.put("decoratedText", text);

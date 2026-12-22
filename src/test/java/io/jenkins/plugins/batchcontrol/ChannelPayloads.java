@@ -540,7 +540,10 @@ final class ChannelPayloads {
 
     // ------------------------------------------------------------------ Google Chat
 
-    /** {@code {"cardsV2":[{"cardId":"batch-control","card":{...}}]}}, no top-level text, header title fixed. Returns the card. */
+    /**
+     * {@code {"cardsV2":[{"cardId":"batch-control","card":{...}}]}}, no top-level text, a header with a
+     * title and no subtitle (design 7, "Teams and Google Chat layout"). Returns the card.
+     */
     @SuppressWarnings("unchecked")
     static Map<String, Object> chatCard(Map<String, Object> p, String what) {
         assertFalse(p.containsKey("text"), what + ": no top-level text may be sent (where <users/all> would ping)");
@@ -550,8 +553,8 @@ final class ChannelPayloads {
         assertEquals("batch-control", entry.get("cardId"), what + ": cardId");
         Map<String, Object> card = at(entry, "card", Map.class, what);
         Map<String, Object> header = at(card, "header", Map.class, what);
-        assertEquals("Batch Control", header.get("title"), what + ": the header title is fixed");
-        assertFalse(at(header, "subtitle", String.class, what).isEmpty(), what + ": the header subtitle is the event title");
+        assertFalse(at(header, "title", String.class, what).isEmpty(), what + ": the header has a title");
+        assertFalse(header.containsKey("subtitle"), what + ": the header has no subtitle: " + header);
         return card;
     }
 
@@ -741,10 +744,76 @@ final class ChannelPayloads {
         for (Str s : texts) {
             assertFalse(s.value.indexOf('\n') >= 0 || s.value.indexOf('\r') >= 0, what + ": no line break may be left in"
                     + " decoratedText.text (PC-3: each is sent as <br>), at " + s.path + ": " + showBreaks(s.value));
-            String rest = s.value.replace("<br>", "");
-            assertFalse(rest.contains("<") || rest.contains(">"), what + ": apart from <br>, decoratedText.text must stay"
+            String rest = s.value.replace("<br>", "").replace("<b>", "").replace("</b>", "");
+            assertFalse(rest.contains("<") || rest.contains(">"), what + ": apart from <br>, <b> and </b>, decoratedText.text must stay"
                     + " HTML-escaped, at " + s.path + ": " + showBreaks(s.value));
         }
+    }
+
+    // ------------------------------------------------------------------ Teams and Google Chat cards (note 424)
+    //
+    // docs/DESIGN-CHAT-NOTIFICATIONS.md section 7, "Teams and Google Chat layout (owner decision, 2026-12-22)".
+
+    /** The Teams status words of the design: the band's container style and the title run's colour. */
+    static final String TEAMS_WARNING = "warning";
+    static final String TEAMS_GOOD = "good";
+    static final String TEAMS_ATTENTION = "attention";
+
+    /** The first body element of a Teams card: the status band, a bleeding Container. */
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> teamsBand(Map<String, Object> card, String what) {
+        Object first = at(card, "body", List.class, what).get(0);
+        assertTrue(first instanceof Map && "Container".equals(((Map<String, Object>) first).get("type")),
+                what + ": the card opens with the status band (a Container): " + first);
+        Map<String, Object> band = (Map<String, Object>) first;
+        assertEquals(Boolean.TRUE, band.get("bleed"), what + ": the band bleeds to the card's edges: " + band);
+        return band;
+    }
+
+    /** The TextRuns of each RichTextBlock under {@code node}, one list per block, in order. */
+    @SuppressWarnings("unchecked")
+    static List<List<Map<String, Object>>> teamsBlocks(Object node) {
+        List<List<Map<String, Object>>> out = new ArrayList<>();
+        for (Map<String, Object> o : objects(node)) {
+            if ("RichTextBlock".equals(o.get("type"))) {
+                List<Map<String, Object>> runs = new ArrayList<>();
+                for (Object inline : (List<Object>) o.get("inlines")) {
+                    runs.add((Map<String, Object>) inline);
+                }
+                out.add(runs);
+            }
+        }
+        return out;
+    }
+
+    /** The texts of each RichTextBlock under {@code node}, concatenated per block, in order. */
+    static List<String> teamsLines(Object node) {
+        return teamsBlocks(node).stream().map(runs -> runs.stream().map(r -> String.valueOf(r.get("text")))
+                .collect(Collectors.joining())).collect(Collectors.toList());
+    }
+
+    /** The one {@code Action.OpenUrl} of a Teams card. */
+    static Map<String, Object> teamsAction(Map<String, Object> p, String what) {
+        List<Map<String, Object>> open = teamsOpenUrls(p);
+        assertEquals(1, open.size(), what + ": one Action.OpenUrl: " + open);
+        return open.get(0);
+    }
+
+    /** The header title of a Google Chat card. */
+    @SuppressWarnings("unchecked")
+    static String chatHeaderTitle(Map<String, Object> p, String what) {
+        return String.valueOf(((Map<String, Object>) chatCard(p, what).get("header")).get("title"));
+    }
+
+    /** The {@code decoratedText.text} values of a Google Chat card, in order. */
+    static List<String> chatTexts(Map<String, Object> p) {
+        return chatDecoratedTexts(p).stream().map(s -> s.value).collect(Collectors.toList());
+    }
+
+    /** The texts of the buttons in a Google Chat card's {@code buttonList}s. */
+    static List<String> chatButtonTexts(Map<String, Object> p) {
+        return strings(p).stream().filter(s -> "text".equals(s.key) && s.path.contains(".buttonList."))
+                .map(s -> s.value).collect(Collectors.toList());
     }
 
     /** {@code value} with its line breaks written as {@code \r} and {@code \n}, for a readable failure message. */
