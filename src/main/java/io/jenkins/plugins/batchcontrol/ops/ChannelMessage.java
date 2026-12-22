@@ -131,28 +131,100 @@ final class ChannelMessage {
     record Field(String label, String value) {
     }
 
+    /** Characters of the request id a card shows (design 7); the full id stays in the link. */
+    static final int SHORT_ID = 8;
+
     /**
-     * The facts every chat format shows, in order (D-88 section 6): the request, the job or scope,
-     * the requester, the designated approvers and the decider or canceller. Values are plain text
-     * with user ids shown as display names and line breaks folded; the user-controlled ones (job or
-     * scope, names) are neutralised ({@link #chatText}), the request line is the plugin's own. Each
-     * format then caps and escapes them for its platform.
+     * The roles a card names, one per line (design 7, D-88a): the decider or canceller when there is
+     * one, then the requester, then the designated approvers only when there is no decider or
+     * canceller (after a decision the decider is what matters, and the pending messages named the
+     * set). A role without a value is left out. Values are plain text with user ids shown as display
+     * names, line breaks folded and neutralised ({@link #chatText}); each format caps and escapes them.
      */
-    List<Field> fields() {
-        Notification n = notification;
-        List<Field> fields = new ArrayList<>();
-        fields.add(new Field("Request", kindLabel(n) + " " + n.getRequestId()));
-        fields.add(new Field(subjectLabel(n), subject()));
-        if (requester() != null) {
-            fields.add(new Field("Requester", requester()));
+    List<Field> roles() {
+        List<Field> roles = new ArrayList<>();
+        String actor = actor();
+        if (actor != null) {
+            roles.add(new Field(actorLabel(event), actor));
         }
-        if (!n.getApprovers().isEmpty()) {
-            fields.add(new Field("Approvers", approvers()));
+        String requester = requester();
+        if (requester != null && !requester.isEmpty()) {
+            roles.add(new Field("Requested by", requester));
         }
-        if (actor() != null) {
-            fields.add(new Field(actorLabel(event), actor()));
+        String approvers = approvers();
+        if (actor == null && !approvers.isEmpty()) {
+            roles.add(new Field("Approvers", approvers));
         }
-        return fields;
+        return roles;
+    }
+
+    /** {@code <request kind> <first 8 characters of the id>}, the card's id line (design 7). */
+    String idLine() {
+        return kindLabel(notification) + " " + shortId(notification.getRequestId());
+    }
+
+    /** The first {@value #SHORT_ID} characters of a request id. */
+    static String shortId(String id) {
+        return id.length() <= SHORT_ID ? id : id.substring(0, SHORT_ID);
+    }
+
+    /** The card state of this message's event (design 7); the test sample is {@link Status#TEST}. */
+    Status status() {
+        return Status.of(event);
+    }
+
+    /** A card's colour family (design 7): each format maps it to its own colour or style word. */
+    enum Tone {
+        WARNING, GOOD, ATTENTION, GREY
+    }
+
+    /** The colour family, symbol and button of an event's card (design 7); the test message is grey. */
+    enum Status {
+        PENDING(Tone.WARNING, "⏳", "Review request", true),
+        WINDOW_ENDING(Tone.WARNING, "⏳", "View request", false),
+        APPROVED(Tone.GOOD, "✅", "View request", false),
+        REJECTED(Tone.ATTENTION, "⛔", "View request", false),
+        CANCELLED(Tone.GREY, "⚪", "View request", false),
+        EXPIRED(Tone.GREY, "⌛", "View request", false),
+        INVALIDATED(Tone.GREY, "⚠", "View request", false),
+        TEST(Tone.GREY, new String(Character.toChars(0x1F9EA)), "Open Batch Control", false);
+
+        final Tone tone;
+        final String symbol;
+        final String button;
+        /** Whether a decision is awaited: the button is the card's main action. */
+        final boolean primary;
+
+        Status(Tone tone, String symbol, String button, boolean primary) {
+            this.tone = tone;
+            this.symbol = symbol;
+            this.button = button;
+            this.primary = primary;
+        }
+
+        static Status of(@CheckForNull NotificationEvent event) {
+            if (event == null) {
+                return TEST;
+            }
+            switch (event) {
+                case REQUEST_CREATED:
+                case APPROVERS_CHANGED:
+                case EXPIRING:
+                    return PENDING;
+                case GRANT_EXPIRING:
+                    return WINDOW_ENDING;
+                case APPROVED:
+                    return APPROVED;
+                case REJECTED:
+                    return REJECTED;
+                case CANCELLED:
+                    return CANCELLED;
+                case EXPIRED:
+                    return EXPIRED;
+                default:
+                    return INVALIDATED;
+            }
+        }
     }
 
     /** The job full name or the change request scope, one line, neutralised. */
@@ -357,10 +429,6 @@ final class ChannelMessage {
             return n.getAction() == null ? "Activation request" : oneLine(n.getAction()) + " activation request";
         }
         return "Run request";
-    }
-
-    static String subjectLabel(Notification n) {
-        return Notification.KIND_GRANT.equals(n.getKind()) ? "Scope" : "Job";
     }
 
     static String actorLabel(@CheckForNull NotificationEvent event) {

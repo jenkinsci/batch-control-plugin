@@ -1,6 +1,5 @@
 package io.jenkins.plugins.batchcontrol.ops;
 
-import edu.umd.cs.findbugs.annotations.CheckForNull;
 import hudson.Extension;
 import hudson.Util;
 import hudson.util.FormValidation;
@@ -52,9 +51,6 @@ public class SlackChannel extends NotificationChannel {
     /** Between the people line's pairs: each pair on its own line, so a narrow window wraps inside a pair only. */
     static final String SEPARATOR = "\n";
 
-    /** Characters of the request id shown on the card. */
-    static final int SHORT_ID = 8;
-
     private String mentionGroupId;
 
     @DataBoundConstructor
@@ -101,8 +97,7 @@ public class SlackChannel extends NotificationChannel {
      */
     @Override
     String body(ChannelMessage message) {
-        Notification n = message.getNotification();
-        Status status = Status.of(message.getEvent());
+        ChannelMessage.Status status = message.status();
         boolean test = message.getEvent() == null;
 
         JSONArray top = new JSONArray();
@@ -117,11 +112,9 @@ public class SlackChannel extends NotificationChannel {
 
         JSONArray card = new JSONArray();
         JSONArray people = new JSONArray();
-        if (message.actor() != null) {
-            addPair(people, ChannelMessage.actorLabel(message.getEvent()), message.actor());
+        for (ChannelMessage.Field role : message.roles()) {
+            addPair(people, role.label(), role.value());
         }
-        addPair(people, "Requested by", message.requester());
-        addPair(people, "Approvers", message.approvers());
         if (!people.isEmpty()) {
             card.add(richText("rich_text_section", people));
         }
@@ -167,13 +160,13 @@ public class SlackChannel extends NotificationChannel {
             card.add(actions);
         }
 
-        String shortId = ChannelMessage.kindLabel(n) + " " + shortId(n.getRequestId());
+        String shortId = message.idLine();
         JSONArray idLine = new JSONArray();
         idLine.add(plainText(shortId, MAX_FIELD));
         card.add(context(idLine));
 
         JSONObject attachment = new JSONObject();
-        attachment.put("color", status.color);
+        attachment.put("color", color(status.tone));
         attachment.put("blocks", card);
         JSONArray attachments = new JSONArray();
         attachments.add(attachment);
@@ -189,59 +182,22 @@ public class SlackChannel extends NotificationChannel {
         return payload.toString();
     }
 
-    /** The colour, symbol and button of an event's card (design 7); the test message is grey. */
-    private enum Status {
-        PENDING("#ECB22E", "⏳", "Review request", true),
-        WINDOW_ENDING("#ECB22E", "⏳", "View request", false),
-        APPROVED("#2EB67D", "✅", "View request", false),
-        REJECTED("#E01E5A", "⛔", "View request", false),
-        CANCELLED("#868686", "⚪", "View request", false),
-        EXPIRED("#868686", "⌛", "View request", false),
-        INVALIDATED("#868686", "⚠", "View request", false),
-        TEST("#868686", new String(Character.toChars(0x1F9EA)), "Open Batch Control", false);
-
-        final String color;
-        final String symbol;
-        final String button;
-        final boolean primary;
-
-        Status(String color, String symbol, String button, boolean primary) {
-            this.color = color;
-            this.symbol = symbol;
-            this.button = button;
-            this.primary = primary;
-        }
-
-        static Status of(@CheckForNull NotificationEvent event) {
-            if (event == null) {
-                return TEST;
-            }
-            switch (event) {
-                case REQUEST_CREATED:
-                case APPROVERS_CHANGED:
-                case EXPIRING:
-                    return PENDING;
-                case GRANT_EXPIRING:
-                    return WINDOW_ENDING;
-                case APPROVED:
-                    return APPROVED;
-                case REJECTED:
-                    return REJECTED;
-                case CANCELLED:
-                    return CANCELLED;
-                case EXPIRED:
-                    return EXPIRED;
-                default:
-                    return INVALIDATED;
-            }
+    /** The attachment colour of a card's colour family (design 7). */
+    static String color(ChannelMessage.Tone tone) {
+        switch (tone) {
+            case WARNING:
+                return "#ECB22E";
+            case GOOD:
+                return "#2EB67D";
+            case ATTENTION:
+                return "#E01E5A";
+            default:
+                return "#868686";
         }
     }
 
-    /** A bold label and its value, after a separator when the line already holds a pair; nothing when the value is empty. */
-    private static void addPair(JSONArray people, String label, @CheckForNull String value) {
-        if (value == null || value.isEmpty()) {
-            return;
-        }
+    /** A bold label and its value, after a separator when the line already holds a pair. */
+    private static void addPair(JSONArray people, String label, String value) {
         if (!people.isEmpty()) {
             people.add(textElement(SEPARATOR, false));
         }
@@ -284,11 +240,6 @@ public class SlackChannel extends NotificationChannel {
         context.put("type", "context");
         context.put("elements", elements);
         return context;
-    }
-
-    /** The first 8 characters of a request id; the full id stays in the button's link. */
-    static String shortId(String id) {
-        return id.length() <= SHORT_ID ? id : id.substring(0, SHORT_ID);
     }
 
     /**
