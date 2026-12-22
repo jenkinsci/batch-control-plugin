@@ -455,6 +455,9 @@ def _monitor_def04(listed=True, **visit):
     return {"before": "BatchControlMatrixAuthorizationStrategy", "plain": "GlobalMatrixAuthorizationStrategy", "warned": True,
             "dialog": True, "after_cancel": "GlobalMatrixAuthorizationStrategy", "after_ok": "BatchControlMatrixAuthorizationStrategy",
             "install_gone": True, "restored": "BatchControlMatrixAuthorizationStrategy", "console": [],
+            "warned_confer": True, "dialog_text": "Install the Batch Control variant? Per-item authorization properties on folders, jobs and agents become effective",
+            "entries_plain": ["hudson.model.Hudson.Read|admin"], "entries_after_ok": ["hudson.model.Hudson.Read|admin"],
+            "cwg_names_configurer": True,
             "r31": {"listed": listed}, "layout_global": dict(lay, **visit), "layout_bc": dict(lay, **visit, before_install=False)}
 
 
@@ -992,7 +995,13 @@ def synthetic():
            "after_cancel": "GlobalMatrixAuthorizationStrategy", "after_ok": "BatchControlMatrixAuthorizationStrategy", "install_gone": True,
            "restored": "BatchControlMatrixAuthorizationStrategy", "mark_links": 1, "after_mark_cancel": 1, "after_mark_ok": 0,
            "mark_links_on_page": [["team", 200]], "console": [],
-           **{k: v for k, v in _monitor_def04().items() if k in ("r31", "layout_global", "layout_bc")}}], {}, "pass", None),
+           **{k: v for k, v in _monitor_def04().items() if k in ("r31", "layout_global", "layout_bc", "warned_confer", "dialog_text", "entries_plain", "entries_after_ok", "cwg_names_configurer")}}], {}, "pass", None),
+        ("monitor: Install dropped a granted entry (#118)", "monitor",
+         [dict(_monitor_def04(), entries_after_ok=[])], {}, "fail", "install-entries-kept"),
+        ("monitor: no grants-do-not-confer warning (#118)", "monitor",
+         [dict(_monitor_def04(), warned_confer=False)], {}, "fail", "install-confer-warning"),
+        ("monitor: configure-without-grant monitor silent (#118)", "monitor",
+         [dict(_monitor_def04(), cwg_names_configurer=False)], {}, "fail", "configure-without-grant-monitor"),
         ("misc: the move refusal page answers 403 with its links", "misc",
          [{"sec": "R", "case": "move refusal", "role": "mover1", "window": IDS["req_pending"], "move_page": 200,
            "destinations": ["/ops", "/team"], "status": 403, "links": [["z", "/job/prod/job/z/", 200]], "still_in_prod": 200}], {}, "pass", None),
