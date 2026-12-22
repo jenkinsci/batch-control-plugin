@@ -166,7 +166,7 @@ Snapshot*Test
 BoundedReadTest FileStoreFailSoftTest LegacySnapshotPlantTest MonthFileGapTest
 MonthBucketZoneTest
 OversizedLineTest RecordIsolationGapTest RecordLookupPathTest RestartRecoveryTest
-SharingRetryTest UnreadableOpenRequestGapTest
+SharingRetryTest UnreadableEntityHistoryTest UnreadableOpenRequestGapTest
 PathCodec*Test
 Retention*Test
 Store*Test
