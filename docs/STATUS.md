@@ -13,6 +13,25 @@
 
 ---
 
+## 2026-12-22 — Chat cards: Slack status card merged (#224); Teams and Google Chat slimmed, D-88a
+- #224 merged (cd3041c6), owner decisions of 2026-12-21 and 2026-12-22:
+  - the Slack status-colour card (design 7, T-13-134..140, note 419);
+  - one role per line;
+  - checked on the demo's real Slack workspace.
+  - Its matrix note moved from 416 to 419 after #223 took 416..418.
+- `feat/chat-cards-slim` (fork PR YongGoose/batch-control-plugin#84) carries:
+  - the owner-approved SPEC 13 criterion 3 and D-88a (1909e192): chat messages name the designated approvers only until someone decides; the generic webhook keeps them;
+  - Teams: a status band (`Container` style by state);
+  - Google Chat: the event in the header, no subtitle, no labels;
+  - all three: the short id and a button that says what to do (design 7, da00585a).
+- Tests: T-13-141..144 and changed rows (note 424).
+  - Red run: 13 of 36.
+  - After the implementation all 13 `Channel*Test` classes pass, 121 tests.
+  - e2e r31 updated.
+  - The demo Slack shows an approved card without the approvers line.
+- Not covered: Teams and Google Chat in a real client (payload tests only).
+- Next: upstream PR and merge, then a release (owner approved), the demo back on the release, and the `demo/` pin bumped from 1545.
+
 ## 2026-12-21 — D-89 merged (#221); MySQL / MariaDB (#220) ready for review
 - #221 merged on 78 of 78 green after the owner approved D-89a and the ARCHITECTURE text (e039cd6f). Its first run on that head failed two ways, and neither was a D-89 defect:
   - the e2e casc-db compare read the stream files before the rows, fixed in a47a7143;
