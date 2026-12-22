@@ -50,6 +50,12 @@ installed, with every role and assignment (decisions D-35f and D-35g). The varia
 pages' validation to role-strategy's own code, so the pages behave as they do on the plain
 role-based strategy. Batch Control does not load next to an older role-strategy.
 
+> [!NOTE]
+> Not yet released: role-strategy 928 and newer add a user and group search to **Assign Roles**. The
+> variant forwards the search to role-strategy, so it works as on the plain strategy for users who
+> may manage roles (test T-02-221, issue #166). With role-strategy 927, which has no search, the page
+> has none under either strategy.
+
 ## Prerequisites
 
 - `Overall/Administer`.
