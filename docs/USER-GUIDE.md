@@ -239,8 +239,9 @@ job's page shows a notice naming the switch to anyone who can read the job.
 
 The same fields and checks are in two places:
 
-- **Batch Control → Configuration** (`/batch-control-configuration/`), in the
-  Batch Control page's sidebar ([The screens](#the-screens)). It needs only
+- **Batch Control → Configuration** (`/batch-control-configuration/`), the
+  **Configuration** button at the top of the Batch Control page ([The
+  screens](#the-screens)). It needs only
   `BatchControl/Manage`, so a holder without `Overall/Administer`, to whom
   Manage Jenkins is not open, configures the plugin here. It is also listed as
   **Batch Control** on Manage Jenkins.
@@ -309,7 +310,12 @@ is on; run control and recording need neither.
   variant**, which converts the configuration in one click with every entry kept
   (there is no such button on the Security page). The monitor warns and offers
   the reinstall whenever change control is on without a variant, for example
-  after a plain strategy is selected on the Security page.
+  after a plain strategy is selected on the Security page. Its **Dismiss**
+  button hides it from **Manage Jenkins** for good, install button and
+  warnings included; turn it back on under **Manage Jenkins → System →
+  Administrative monitors** (tick **Batch Control: grants need a Batch
+  Control authorization strategy** and save), or use the same findings and
+  controls under **Administrator checks** on the Batch Control overview.
 - From Jenkins' built-in global "Matrix-based security", read [the conversion
   note](#converting-from-the-global-matrix-strategy-turns-on-per-item-permissions)
   first.
@@ -389,9 +395,9 @@ as saving the same values on the job's configure page does:
 - The save is recorded as one `CONFIGURE` change by the account the build runs
   as: SYSTEM, unless Authorize Project or another queue item authenticator sets
   one.
-- The step needs no permission window, because Jenkins checks no permission
-  when the step saves the job. That is how Jenkins works, and Batch Control
-  does not change it.
+- The step needs no permission window: the save happens inside the build, and
+  its `CONFIGURE` record names no window. Batch Control does not change who may
+  run a Pipeline that calls the step.
 - Activation is not affected: a job that is not activated stays not activated,
   whatever the step sets ([Activation](#activation-putting-a-job-into-service)).
 - A later run of the step without `batchControl` removes the property; the
@@ -411,7 +417,7 @@ deployment template, but its init scripts show each of these four steps.
 
 Everything is on the **Batch Control** page, `/batch-control/`. On Jenkins 2.568
 its entry is not in the dashboard's left sidebar: open the **☰** (More actions)
-menu in the page header and choose **Batch Control**. The page's own sidebar
+menu in the page header and choose **Batch Control**. The page's tab bar
 lists only the sections the user may act on; a user with no Batch Control
 permission gets no entry and a 404 at that URL. Records live in
 `$JENKINS_HOME/batch-control/`, separately from builds, so they outlive build
@@ -534,8 +540,10 @@ sign-in or mapping of Jenkins users to chat users is involved.
   notifications**; use either or both.
 - **One message per event per channel.** A channel subscribes to events, not to
   recipients: it receives each subscribed event once, whoever the event is
-  addressed to. The message names the designated approvers but does not mention
-  them, because a webhook cannot map a Jenkins user to a chat user; a Slack
+  addressed to. The message names the designated approvers, except that after
+  an approval, rejection or cancellation Slack, Teams and Google Chat name who
+  did it instead; the generic webhook always carries the approvers. Names are never mentions, because a webhook cannot map a
+  Jenkins user to a chat user; a Slack
   channel can mention one user group instead ([step
   3](#3-add-the-channel)). "Request approved" in a shared channel also tells
   the other approvers that the request is already decided, since the first
@@ -599,8 +607,8 @@ not match what you see, the platform's own documentation is the authority.
   `https://chat.googleapis.com/`. Incoming webhooks need a Business or
   Enterprise Google Workspace account, and an organisation can turn them off:
   if **Add webhooks** cannot be clicked, yours has. Google Chat turns an
-  `http://` button link into `https://`, so the message's **Open request**
-  button works only when the Jenkins URL (**Manage Jenkins → System**, Jenkins
+  `http://` button link into `https://`, so the message's button (**Review
+  request** or **View request**) works only when the Jenkins URL (**Manage Jenkins → System**, Jenkins
   Location) also answers with `https://` in place of `http://`. Otherwise the
   button opens a page that does not load, and approvers find the request under
   **Batch Control** instead.
@@ -740,7 +748,7 @@ above; a receiver should answer it with a `2xx` and otherwise ignore it.
 |---|---|
 | The event's title, and the request's kind and id | The reason text |
 | The job, or the change request's scope | The detail lines |
-| The requester, the designated approvers, and who approved, rejected or cancelled | |
+| The requester, and the designated approvers; after an approval, rejection or cancellation, who did it instead of the approvers (the generic webhook always keeps the approvers) | |
 | The plugin's notices, for example that the requester does not hold `Item/Build` on the job | |
 | A link to the request's page, when the Jenkins URL is set | |
 
@@ -752,7 +760,7 @@ domain names and e-mail addresses for this, so such text does not paste back
 exactly ([Limitations](LIMITATIONS.md#chat-and-webhook-notifications)). Long
 values are shortened with a visible `…`. Slack messages show no link previews.
 In Google Chat, a reason written over several lines keeps its line breaks, and
-the **Open request** button needs a Jenkins URL that answers over HTTPS
+the message's button needs a Jenkins URL that answers over HTTPS
 ([step 1](#1-get-the-webhook-url)).
 
 ### Configuration as Code
