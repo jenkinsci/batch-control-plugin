@@ -1432,7 +1432,7 @@ channels ([user guide](USER-GUIDE.md#chat-and-webhook-notifications), D-88).
     (`2000,10000`), use at most their first two entries: a delivery is never
     retried more than twice, and further entries are ignored with one
     `WARNING` naming the property (SPEC 13, D-88).
-72. **Google Chat's Open request button needs an HTTPS Jenkins URL.** Google
+72. **Google Chat's button needs an HTTPS Jenkins URL.** Google
     Chat converts an `http://` link on a card's button into `https://`, so
     with a Jenkins URL (Manage Jenkins → System, Jenkins Location) that
     starts with `http://`, the button opens the same address over HTTPS. It

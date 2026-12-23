@@ -534,10 +534,9 @@ sign-in or mapping of Jenkins users to chat users is involved.
   notifications**; use either or both.
 - **One message per event per channel.** A channel subscribes to events, not to
   recipients: it receives each subscribed event once, whoever the event is
-  addressed to. The message names the designated approvers but does not mention
-  them, because a webhook cannot map a Jenkins user to a chat user; a Slack
-  channel can mention one user group instead ([step
-  3](#3-add-the-channel)). "Request approved" in a shared channel also tells
+  addressed to. The message names users but does not mention them, because a
+  webhook cannot map a Jenkins user to a chat user; a Slack channel can mention
+  one user group instead ([step 3](#3-add-the-channel)). "Request approved" in a shared channel also tells
   the other approvers that the request is already decided, since the first
   decision wins ([More than one approver](#more-than-one-approver)).
 - **The decision stays in Jenkins.** A message has no Approve or Reject button.
@@ -599,9 +598,9 @@ not match what you see, the platform's own documentation is the authority.
   `https://chat.googleapis.com/`. Incoming webhooks need a Business or
   Enterprise Google Workspace account, and an organisation can turn them off:
   if **Add webhooks** cannot be clicked, yours has. Google Chat turns an
-  `http://` button link into `https://`, so the message's **Open request**
-  button works only when the Jenkins URL (**Manage Jenkins → System**, Jenkins
-  Location) also answers with `https://` in place of `http://`. Otherwise the
+  `http://` button link into `https://`, so the message's button works only
+  when the Jenkins URL (**Manage Jenkins → System**, Jenkins Location) also
+  answers with `https://` in place of `http://`. Otherwise the
   button opens a page that does not load, and approvers find the request under
   **Batch Control** instead.
 - **Generic JSON webhook.** The URL of an endpoint you run that accepts a
@@ -738,9 +737,9 @@ above; a receiver should answer it with a `2xx` and otherwise ignore it.
 
 | Always | Only with "Include the request's reason and details" |
 |---|---|
-| The event's title, and the request's kind and id | The reason text |
+| The event's title, and the request's kind and the first 8 characters of its id | The reason text |
 | The job, or the change request's scope | The detail lines |
-| The requester, the designated approvers, and who approved, rejected or cancelled | |
+| The requester, and who approved, rejected or cancelled; the designated approvers while nobody has (the generic webhook always sends them) | |
 | The plugin's notices, for example that the requester does not hold `Item/Build` on the job | |
 | A link to the request's page, when the Jenkins URL is set | |
 
@@ -752,8 +751,10 @@ domain names and e-mail addresses for this, so such text does not paste back
 exactly ([Limitations](LIMITATIONS.md#chat-and-webhook-notifications)). Long
 values are shortened with a visible `…`. Slack messages show no link previews.
 In Google Chat, a reason written over several lines keeps its line breaks, and
-the **Open request** button needs a Jenkins URL that answers over HTTPS
-([step 1](#1-get-the-webhook-url)).
+the button needs a Jenkins URL that answers over HTTPS
+([step 1](#1-get-the-webhook-url)). How each platform lays the message out, with
+its symbols, colours and buttons, is in
+[Chat and webhook notifications](features/chat-and-webhook-notifications.md#how-it-works).
 
 ### Configuration as Code
 
