@@ -910,6 +910,18 @@ def judge_targeted(name, rows, ctx=None):
             if got != want or not r.get("warned") or not r.get("dialog") or not r.get("install_gone"):
                 j.fail("install", dict(got, expected=want, warned=r.get("warned"), dialog=r.get("dialog"),
                                        install_gone=r.get("install_gone")))
+            # #118: the plain strategy warns grants confer nothing, the D-35d dialog says per-item properties
+            # become effective, Install keeps every granted entry, and the configure-without-grant monitor
+            # names the seeded standing configurer once the Batch Control strategy is back.
+            if not r.get("warned_confer"):
+                j.fail("install-confer-warning", {"alerts": r.get("alerts")})
+            if "Per-item authorization properties" not in (r.get("dialog_text") or ""):
+                j.fail("install-dialog-text", {"dialog_text": r.get("dialog_text")})
+            if not r.get("entries_plain") or r.get("entries_after_ok") != r.get("entries_plain"):
+                j.fail("install-entries-kept", {"plain": len(r.get("entries_plain") or []),
+                                                "after_ok": len(r.get("entries_after_ok") or [])})
+            if not r.get("cwg_names_configurer"):
+                j.fail("configure-without-grant-monitor", {"cwg_names_configurer": r.get("cwg_names_configurer")})
             n = r.get("mark_links") or 0
             if n and (r.get("after_mark_cancel") != n or r.get("after_mark_ok") != n - 1
                       or [x for x in r.get("mark_links_on_page") or [] if x[1] >= 400]):

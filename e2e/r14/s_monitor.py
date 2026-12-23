@@ -21,6 +21,9 @@ and measures the monitor (MONITOR JS) on both /manage/ visits (global matrix wit
 Control strategy): each Mark as reviewed button sits on the last line of its item's text (vertical centres within 2 px)
 and starts right after it (gap 0..24 px), the controls' buttons share one top (2 px), the alert shows one icon outside
 its buttons and each button at most one. The arranged item is marked reviewed again at the end (REST) if still listed.
+#118: the row also records what the Install path must not lose or skip -- the "grants do not confer" warning on the
+plain strategy, the D-35d dialog text, every granted entry kept across the install, and (on the restored Batch
+Control strategy) the configure-without-grant monitor naming the seeded standing configurer.
 Judged at the end by ci/h1_rules.py (judge_targeted "monitor"). -> out/monitor.jsonl"""
 import re
 import urllib.parse
@@ -99,6 +102,13 @@ def listed_r31():
 return m != null && m.itemsChangedUnderGrant.contains('%s')""" % R31_ITEM).replace("Result: ", "") == "true"
 
 
+def entries():
+    """#118: every granted entry of the installed strategy, sorted, so Install can be checked to keep them all."""
+    out = groovy("""def s = jenkins.model.Jenkins.get().authorizationStrategy
+return s.getGrantedPermissionEntries().collectMany { p, es -> es.collect { e -> p.id + '|' + e.sid } }.sort().join('\n')""")
+    return out.replace("Result: ", "").strip().splitlines()
+
+
 def strategy():
     return groovy("return jenkins.model.Jenkins.get().getAuthorizationStrategy().getClass().simpleName").replace("Result: ", "")
 
@@ -117,6 +127,8 @@ j.setAuthorizationStrategy(g); j.save(); return j.authorizationStrategy.getClass
     al = s.page.locator(".jenkins-alert", has_text="Batch Control")
     row["alerts"] = [re.sub(r"\s+", " ", t)[:300] for t in al.all_inner_texts()]
     row["warned"] = any("Before you install:" in t for t in row["alerts"])
+    row["warned_confer"] = any("grants do not confer any permission" in re.sub(r"\s+", " ", t) for t in al.all_inner_texts())
+    row["entries_plain"] = entries()
     ctl = s.page.locator("#main-panel form button, #main-panel a[data-url], #main-panel button", has_text=re.compile("Install|Mark as reviewed"))
     row["controls"] = [re.sub(r"\s+", " ", t).strip() for t in ctl.all_inner_texts()]
     s.shot(".jenkins-alert", "S-monitor-global-matrix")
@@ -141,6 +153,7 @@ j.setAuthorizationStrategy(g); j.save(); return j.authorizationStrategy.getClass
         s.page.wait_for_load_state("load")
         row["landing"] = s.page.url.replace(BASE, "")
         row["after_ok"] = strategy()
+        row["entries_after_ok"] = entries()
         s.go("/manage/")
         row["install_gone"] = s.page.locator("#main-panel button, #main-panel a", has_text=re.compile(r"^\s*Install the Batch Control variant")).count() == 0
         s.shot("#main-panel", "S-after-install-global")
@@ -156,6 +169,8 @@ s = Session("admin")
 nc = len(s.console)
 s.go("/manage/")
 row["layout_bc"] = s.page.evaluate(MONITOR)
+row["cwg_names_configurer"] = any("configurer" in t and "outside the" in t
+                                  for t in s.page.locator(".jenkins-alert", has_text="Batch Control").all_inner_texts())
 s.shot("[data-monitor-id='batch-control-strategy']", "S-monitor-layout-batch-control")
 mr = s.page.locator("a[data-url*='markReviewed']")
 row["mark_links"] = mr.count()
