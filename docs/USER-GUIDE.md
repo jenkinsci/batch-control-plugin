@@ -741,7 +741,7 @@ above; a receiver should answer it with a `2xx` and otherwise ignore it.
 
 | Always | Only with "Include the request's reason and details" |
 |---|---|
-| The event's title, and the request's kind and id | The reason text |
+| The event's title, and the request's kind and the first 8 characters of its id | The reason text |
 | The job, or the change request's scope | The detail lines |
 | The requester, and the designated approvers; after an approval, rejection or cancellation, who did it instead of the approvers (the generic webhook always keeps the approvers) | |
 | The plugin's notices, for example that the requester does not hold `Item/Build` on the job | |
@@ -756,7 +756,9 @@ exactly ([Limitations](LIMITATIONS.md#chat-and-webhook-notifications)). Long
 values are shortened with a visible `…`. Slack messages show no link previews.
 In Google Chat, a reason written over several lines keeps its line breaks, and
 the message's button needs a Jenkins URL that answers over HTTPS
-([step 1](#1-get-the-webhook-url)).
+([step 1](#1-get-the-webhook-url)). How each platform lays the message out, with
+its symbols, colours and buttons, is in
+[Chat and webhook notifications](features/chat-and-webhook-notifications.md#how-it-works).
 
 ### Configuration as Code
 
