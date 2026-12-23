@@ -62,6 +62,16 @@ MONITOR = r"""() => {
                     dy: line ? Math.round(Math.abs(mid(bb) - mid(line)) * 10) / 10 : null,
                     gap: line ? Math.round(bb.left - line.right) : null});
   }
+  // D-86: the changed items are rows of a table; "Mark as reviewed" is in its item's row, in a cell of its own, and
+  // is not a form (core floats a form in a monitor body to the right edge)
+  for (const tr of a.querySelectorAll('tbody tr')) {
+    const btn = [...tr.querySelectorAll('a, button')].find(e => /Mark as reviewed/.test(e.innerText || ''));
+    if (!btn) continue;
+    const code = tr.querySelector('td code');
+    out.marks.push({item: (code || tr).innerText.trim().slice(0, 60), row: true, in_row: btn.closest('tr') === tr,
+                    form: !!btn.closest('form'), float: getComputedStyle(btn).float,
+                    nested: !!tr.querySelector('td ul'), button: r1(btn.getBoundingClientRect())});
+  }
   return out;
 }"""
 

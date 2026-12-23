@@ -821,7 +821,7 @@ LAYOUT_PAGES = ("/manage/batch-control-configuration/", "/manage/configure")
 
 def monitor_def04(j, r):
     """#31 DEF-04 (docs/reports/e2e-06.md): on both /manage/ visits the strategy monitor shows its arranged item; each
-    "Mark as reviewed" sits on the last line of its item's text (vertical centres within 2 px) right after it (gap 0..24
+    "Mark as reviewed" sits in its item's table row (D-86), not a form and not floated; in a list it sat on the last line of its item's text (vertical centres within 2 px) right after it (gap 0..24
     px, not floated to the right edge), the controls share one top (2 px), and the alert shows one icon outside its
     buttons ("Before you install" once showed a second one) and no button more than one."""
     if not (r.get("r31") or {}).get("listed"):
@@ -833,9 +833,14 @@ def monitor_def04(j, r):
             continue
         if visit == "layout_global" and not lay.get("before_install"):
             j.fail("def04-before-install-shown", {"visit": visit})
-        measured = [m for m in lay.get("marks") or [] if not m.get("nested") and m.get("line")]
-        if not measured:
+        # D-86: the items are table rows; the button is in its item's row, not a form and not floated
+        rows = [m for m in lay.get("marks") or [] if m.get("row")]
+        measured = [m for m in lay.get("marks") or [] if not m.get("row") and not m.get("nested") and m.get("line")]
+        if not measured and not rows:
             j.fail("def04-mark-measured", {"visit": visit, "marks": lay.get("marks")})
+        for m in rows:
+            if not m.get("in_row") or m.get("form") or m.get("float") not in ("none", None):
+                j.fail("def04-mark-in-row", {"visit": visit, "item": m.get("item")}, m)
         for m in measured:
             if m.get("dy") is None or m["dy"] > 2 or m.get("gap") is None or not 0 <= m["gap"] <= 24:
                 j.fail("def04-mark-beside-item", {"visit": visit, "item": m.get("item")}, m)

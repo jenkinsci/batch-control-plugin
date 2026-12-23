@@ -1,0 +1,6 @@
+<?jelly escape-by-default='true'?>
+<!-- D-86 (#7): the remedy control of the configure-without-grant findings, shared by the monitor
+     and the Administrator checks section of the Batch Control overview. -->
+<j:jelly xmlns:j="jelly:core">
+  <a class="jenkins-button" href="${rootURL}/manage/configureSecurity">Review authorization strategy</a>
+</j:jelly>

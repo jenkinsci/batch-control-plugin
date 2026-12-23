@@ -6,6 +6,7 @@ import io.jenkins.plugins.batchcontrol.ops.export.MysqlExportTarget;
 import io.jenkins.plugins.batchcontrol.ops.export.TlsMode;
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -232,6 +233,9 @@ final class ExportMysqlFixtures {
         private final Path work;
         private final Path socketDir;
         private final String adminPassword = "fixture-" + UUID.randomUUID().toString().replace("-", "");
+        /** How long a server may take to say it is ready for connections (MariaDB4j's default is 30 s). */
+        private static final int START_WAIT_MS = 120_000;
+
         private final AtomicInteger seq = new AtomicInteger();
         private volatile boolean running;
 
@@ -262,9 +266,23 @@ final class ExportMysqlFixtures {
             for (String arg : serverArgs) {
                 b.addArg(arg);
             }
-            Mdb m = new Mdb(DB.newEmbeddedDB(b.build()), work, socketDir);
+            DB db = DB.newEmbeddedDB(b.build());
+            patientStart(db);
+            Mdb m = new Mdb(db, work, socketDir);
             m.up();
             return m;
+        }
+
+        /**
+         * MariaDB4j waits 30 s for "ready for connections" and has no setting for it. A busy CI runner
+         * needed longer: on 2026-12-22 the server did not start in time three times, on Linux (JDK 21 and
+         * 25) and on Windows, in classes the change under test did not touch. The protected field is
+         * raised on this instance, so a restart of the same server (the outage test) waits as long.
+         */
+        private static void patientStart(DB db) throws ReflectiveOperationException {
+            Field wait = DB.class.getDeclaredField("dbStartMaxWaitInMS");
+            wait.setAccessible(true);
+            wait.setInt(db, START_WAIT_MS);
         }
 
         private void up() throws Exception {
