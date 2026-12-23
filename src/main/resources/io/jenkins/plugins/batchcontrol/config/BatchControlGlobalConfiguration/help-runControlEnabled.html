@@ -6,8 +6,9 @@
   "Approval required" page naming the request screen; a refused unattended trigger is declined
   quietly, because it has nobody to show a message to.
   <p>
-    Automatic triggers are <b>not</b> refused by default, so the jobs that already exist when this
-    switch is turned on keep running to their schedules:
+    Automatic triggers of a job in service (activated) are <b>not</b> refused by default. Every job
+    that already exists when this switch is turned on is in service, so it keeps running to its
+    schedule:
   </p>
   <ul>
     <li>cron (timer) runs pass unless the job's <b>Block cron (timer) triggers</b> is checked;</li>
@@ -19,9 +20,10 @@
     <b>Jobs created after this switch is on are the exception, and it is the thing to plan for.</b>
     While run control is on, every newly created job starts locked: <b>Require approval to run</b>,
     <b>Block cron (timer) triggers</b> and <b>Block upstream triggers</b> all on and the
-    allowed-upstream list empty, whoever created it and however. Creating a job does not put it into
-    service; turning a switch off in its configuration is what does, and that change is recorded
-    and, with change control on, needs a permission window. Values supplied when the job was created
+    allowed-upstream list empty, whoever created it and however, and it is not activated. Creating a
+    job does not put it into service, and neither does clearing those switches: no trigger starts it
+    until an approver approves an activation request (<b>Request activation</b> on the job's page),
+    and its unattended runs then still follow its own switches. Values supplied when the job was created
     do not survive — a <code>blockTimer=false</code> or an allowed-upstream list in a
     <code>config.xml</code> POST, a CLI <code>create-job</code>, a Job DSL seed or a copied job is
     overwritten, and only the job-level approver list is carried over.
