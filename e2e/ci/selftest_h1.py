@@ -456,7 +456,7 @@ def _monitor_def04(listed=True, **visit):
             "dialog": True, "after_cancel": "GlobalMatrixAuthorizationStrategy", "after_ok": "BatchControlMatrixAuthorizationStrategy",
             "install_gone": True, "restored": "BatchControlMatrixAuthorizationStrategy", "console": [],
             "warned_confer": True, "dialog_text": "Install the Batch Control variant? Per-item authorization properties on folders, jobs and agents become effective",
-            "entries_plain": ["hudson.model.Hudson.Read|admin"], "entries_after_ok": ["hudson.model.Hudson.Read|admin"],
+            "entries_plain": ["hudson.model.Hudson.Read|USER|admin"], "entries_after_ok": ["hudson.model.Hudson.Read|USER|admin"],
             "cwg_names_configurer": True,
             "r31": {"listed": listed}, "layout_global": dict(lay, **visit), "layout_bc": dict(lay, **visit, before_install=False)}
 
@@ -1000,6 +1000,10 @@ def synthetic():
          [dict(_monitor_def04(), entries_after_ok=[])], {}, "fail", "install-entries-kept"),
         ("monitor: no grants-do-not-confer warning (#118)", "monitor",
          [dict(_monitor_def04(), warned_confer=False)], {}, "fail", "install-confer-warning"),
+        ("monitor: Install turned a user entry into an either entry (#118)", "monitor",
+         [dict(_monitor_def04(), entries_after_ok=["hudson.model.Hudson.Read|EITHER|admin"])], {}, "fail", "install-entries-kept"),
+        ("monitor: dialog lacks the D-35d sentence (#118)", "monitor",
+         [dict(_monitor_def04(), dialog_text="Install the Batch Control variant?")], {}, "fail", "install-dialog-text"),
         ("monitor: configure-without-grant monitor silent (#118)", "monitor",
          [dict(_monitor_def04(), cwg_names_configurer=False)], {}, "fail", "configure-without-grant-monitor"),
         ("misc: the move refusal page answers 403 with its links", "misc",

@@ -198,8 +198,9 @@ public class MarkedRunRestartFollowUpTest {
     }
 
     /**
-     * Listed item full name -> its row, as the administrator sees the list. An item is a list item of the
-     * monitor's outer list whose name is in a {@code code} element (linked or not); review controls are
+     * Listed item full name -> its row, as the administrator sees the list. An item is a row of the
+     * monitor's table (D-86) whose first cell holds the name in a {@code code} element (linked or not) and
+     * the list of its replayed runs; review controls are
      * elements with a {@code data-url} naming {@code markReviewed}, or forms posting to it with an
      * {@code item} field.
      */
@@ -212,9 +213,13 @@ public class MarkedRunRestartFollowUpTest {
         if (monitor == null) {
             return out;
         }
-        for (DomNode li : monitor.querySelectorAll("li")) {
+        for (DomNode li : monitor.querySelectorAll("tbody tr")) {
+            DomNode cell = li.querySelector("td");
+            if (cell == null) {
+                continue;
+            }
             DomNode code = null;
-            for (DomNode child : li.getChildren()) {
+            for (DomNode child : cell.getChildren()) {
                 if (child instanceof DomElement e && "code".equals(e.getTagName())) {
                     code = e;
                 } else if (child instanceof DomElement e && "a".equals(e.getTagName()) && e.querySelector("code") != null) {
@@ -225,7 +230,7 @@ public class MarkedRunRestartFollowUpTest {
                 continue;
             }
             Row row = new Row();
-            for (DomNode child : li.getChildren()) {
+            for (DomNode child : cell.getChildren()) {
                 if (child instanceof DomElement e && "ul".equals(e.getTagName())) {
                     for (DomElement a : e.getElementsByTagName("a")) {
                         if (a.hasAttribute("href")) {

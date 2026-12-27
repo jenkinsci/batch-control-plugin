@@ -65,6 +65,16 @@ MONITOR = r"""() => {
                     dy: line ? Math.round(Math.abs(mid(bb) - mid(line)) * 10) / 10 : null,
                     gap: line ? Math.round(bb.left - line.right) : null});
   }
+  // D-86: the changed items are rows of a table; "Mark as reviewed" is in its item's row, in a cell of its own, and
+  // is not a form (core floats a form in a monitor body to the right edge)
+  for (const tr of a.querySelectorAll('tbody tr')) {
+    const btn = [...tr.querySelectorAll('a, button')].find(e => /Mark as reviewed/.test(e.innerText || ''));
+    if (!btn) continue;
+    const code = tr.querySelector('td code');
+    out.marks.push({item: (code || tr).innerText.trim().slice(0, 60), row: true, in_row: btn.closest('tr') === tr,
+                    form: !!btn.closest('form'), float: getComputedStyle(btn).float,
+                    nested: !!tr.querySelector('td ul'), button: r1(btn.getBoundingClientRect())});
+  }
   return out;
 }"""
 
@@ -95,7 +105,7 @@ return m != null && m.itemsChangedUnderGrant.contains('%s')""" % R31_ITEM).repla
 def entries():
     """#118: every granted entry of the installed strategy, sorted, so Install can be checked to keep them all."""
     out = groovy("""def s = jenkins.model.Jenkins.get().authorizationStrategy
-return s.getGrantedPermissionEntries().collectMany { p, es -> es.collect { e -> p.id + '|' + e.sid } }.sort().join('\n')""")
+return s.getGrantedPermissionEntries().collectMany { p, es -> es.collect { e -> p.id + '|' + e.type + '|' + e.sid } }.sort().join('\n')""")
     return out.replace("Result: ", "").strip().splitlines()
 
 
@@ -159,8 +169,9 @@ s = Session("admin")
 nc = len(s.console)
 s.go("/manage/")
 row["layout_bc"] = s.page.evaluate(MONITOR)
-row["cwg_names_configurer"] = any("configurer" in t and "outside the" in t
-                                  for t in s.page.locator(".jenkins-alert", has_text="Batch Control").all_inner_texts())
+cwg = s.page.locator("[data-monitor-id='io.jenkins.plugins.batchcontrol.ops.ConfigureWithoutGrantMonitor']")
+row["cwg_names_configurer"] = bool(cwg.count()) and "configurer" in [
+    t.strip() for t in cwg.first.locator("table td code").all_inner_texts()]
 s.shot("[data-monitor-id='batch-control-strategy']", "S-monitor-layout-batch-control")
 mr = s.page.locator("a[data-url*='markReviewed']")
 row["mark_links"] = mr.count()

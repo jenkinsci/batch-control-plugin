@@ -5,7 +5,7 @@
       <l:app-bar title="Change Records"/>
       <bc:tabs active="changes"/>
       <p class="jenkins-description">
-        Automatic audit trail of job creation, configuration, deletion, rename and move events.
+        Automatic audit trail of job changes (creation, configuration, deletion, rename, move), activations and holds, global configuration and strategy changes, and blocked attempts.
         Records are read-only.
       </p>
 

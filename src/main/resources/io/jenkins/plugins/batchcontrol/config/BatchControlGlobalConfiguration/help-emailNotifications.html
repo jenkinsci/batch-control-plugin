@@ -1,9 +1,12 @@
 <div>
   Send request notifications by e-mail through the Mailer plugin. Off by default.
   <p>
-    When on, the designated approvers are mailed when a request is created or its approvers are
-    changed, and the requester is mailed when it is approved, rejected or about to expire, and
-    before an active change window closes. The address is the one in each user's Mailer
+    When on, the designated approvers are mailed when a run, change, activation or hold request is
+    created or its approvers are changed, and the requester is mailed when it is approved, rejected
+    or about to expire; the holder of a change window is mailed before it closes. A request that
+    ends unused is mailed too: when it is cancelled (to the approvers of a pending request, and to
+    the requester if someone else cancelled it), and when it expires or is invalidated (to the
+    requester, and to the approvers if it was still pending). The address is the one in each user's Mailer
     settings; a user without one is skipped. Messages are plain text and carry the request id,
     the job or scope, the requester, the reason and a link.
   </p>

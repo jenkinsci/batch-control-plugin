@@ -479,7 +479,7 @@ public class WindowStoreFaultGapTest {
         if (monitor == null) {
             return out;
         }
-        for (DomNode n : monitor.querySelectorAll("li > a > code")) {
+        for (DomNode n : monitor.querySelectorAll("td > a > code")) {
             out.add(n.asNormalizedText().trim());
         }
         return out;

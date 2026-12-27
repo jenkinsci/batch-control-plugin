@@ -1,0 +1,61 @@
+<?jelly escape-by-default='true'?>
+<!-- D-86 (#7): the findings of the configure-without-grant monitor, shared by the monitor
+     (message.jelly) and the Administrator checks section of the Batch Control overview, which
+     shows them whether or not the monitor is enabled or dismissed. "it" is the monitor. User and
+     group names are user input: escaped by default, never raw. The table is sized by the plugin
+     stylesheet (no style attribute: CSP). -->
+<j:jelly xmlns:j="jelly:core" xmlns:st="jelly:stapler">
+  <st:adjunct includes="io.jenkins.plugins.batchcontrol.ui.batch-control"/>
+  <j:choose>
+    <j:when test="${it.strategyMissing}">
+      <strong>Batch Control:</strong> change control is enabled, but the installed
+      authorization strategy is not a Batch Control strategy, so change permission windows
+      (grants) can never apply. Choose "Batch Control: Project-based Matrix Authorization Strategy" or
+      "Batch Control: Role-Based Strategy" under Manage Jenkins, Security. Until then changes
+      are only recorded in the audit history.
+    </j:when>
+    <j:otherwise>
+      <!-- e2e re-audit DEF-29: users and groups in one table, each row naming its kind
+           ("User" or "Group"), its sid as written in the strategy and every permission found,
+           so a group entry reads exactly like a user entry. -->
+      <!-- D-86 polish: the text above and below the table is a block of its own, so the
+           table keeps its margin from both. -->
+      <div>
+        <strong>Batch Control:</strong> change control is enabled, but the entries below hold
+        Item Create/Configure/Delete/Move directly from the authorization strategy, outside the
+        just-in-time grant flow. Changes made through them bypass grant control and are only
+        recorded in the audit history.
+      </div>
+      <table class="jenkins-table jenkins-table--small batch-control-monitor-table">
+        <thead>
+          <tr>
+            <th scope="col">Kind</th>
+            <th scope="col">User or group</th>
+            <th scope="col">Standing permissions</th>
+          </tr>
+        </thead>
+        <tbody>
+          <j:forEach var="h" items="${it.standingUsers}">
+            <tr>
+              <td>User</td>
+              <!-- Jelly trims the space at the start of a text, so the display name is spaced by a margin. -->
+              <td><code>${h.sid}</code><j:if test="${h.displayName != h.sid}"><span class="jenkins-!-margin-left-1">(${h.displayName})</span></j:if></td>
+              <td><j:forEach var="p" items="${h.permissions}" varStatus="st">${p}<j:if test="${!st.last}">, </j:if></j:forEach></td>
+            </tr>
+          </j:forEach>
+          <j:forEach var="h" items="${it.standingGroups}">
+            <tr>
+              <td>Group</td>
+              <td>
+                <code>${h.sid}</code>
+                <j:if test="${h.sid == 'authenticated'}"> (every logged-in user)</j:if>
+              </td>
+              <td><j:forEach var="p" items="${h.permissions}" varStatus="st">${p}<j:if test="${!st.last}">, </j:if></j:forEach></td>
+            </tr>
+          </j:forEach>
+        </tbody>
+      </table>
+      <div>Only the global authorization is scanned; per-folder and per-job entries are not listed.</div>
+    </j:otherwise>
+  </j:choose>
+</j:jelly>

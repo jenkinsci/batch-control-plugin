@@ -146,6 +146,7 @@ Matrix*Test
 PermissionDescriptionTest PermissionNameTest PermissionsTest SystemBuildWarningTest
 # the administrative monitors: standing permissions, dismissal, redirects
 Monitor*Test
+AdminChecksTest
 Role*Test
 Strategy*Test
 # other plugins, present or absent

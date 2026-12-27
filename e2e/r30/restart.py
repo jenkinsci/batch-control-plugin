@@ -128,7 +128,7 @@ def marked_on_job_page(job, shot):
 def monitor_marked():
     s = Session("admin", fresh=True)
     s.go("/manage/")
-    items = s.page.evaluate("""() => [...document.querySelectorAll('.jenkins-alert li li a')].map(a => [a.textContent.trim(),
+    items = s.page.evaluate("""() => [...document.querySelectorAll('.jenkins-alert td li a')].map(a => [a.textContent.trim(),
       a.getAttribute('href')])""")
     s.done()
     return items
