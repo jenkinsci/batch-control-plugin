@@ -41,7 +41,7 @@ While both global switches are off, the plugin changes nothing in Jenkins.
 | [Chat and webhook notifications](chat-and-webhook-notifications.md) | Slack, Microsoft Teams, Google Chat and a signed generic webhook. |
 | [Record export](record-export.md) | A continuous copy of the records in PostgreSQL, MySQL, MariaDB or a webhook receiver. |
 | [Global settings](global-settings.md) | The switches and every setting on the Batch Control configuration page. |
-| [Authorization strategies](authorization-strategies.md) | The matrix-based and role-based strategies that change control needs. |
+| [Authorization strategies](authorization-strategies.md) | The matrix-based and role-based strategies that change control needs, their monitors and the administrator checks. |
 | [Configuration as Code](configuration-as-code.md) | Setting up Batch Control with JCasC. |
 | [Pipeline properties step](pipeline-step.md) | Setting a Pipeline job's Batch Control settings from its Jenkinsfile. |
 | [REST API and external integration](rest-api.md) | The read endpoints, how Jenkins' own build endpoints answer, and the push integrations. |
