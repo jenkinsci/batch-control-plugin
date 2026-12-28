@@ -498,8 +498,8 @@ public class GuardReviewGapTest {
         if (monitor == null) {
             return out;
         }
-        for (DomNode code : monitor.querySelectorAll("li > a > code")) {
-            DomElement li = (DomElement) code.getParentNode().getParentNode();
+        for (DomNode code : monitor.querySelectorAll("td > a > code")) {
+            DomElement li = (DomElement) code.getParentNode().getParentNode(); // the name cell of the row (D-86)
             List<String> runs = new ArrayList<>();
             for (DomElement child : li.getChildElements()) {
                 if ("ul".equals(child.getTagName())) {

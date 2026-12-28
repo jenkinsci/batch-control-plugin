@@ -3,6 +3,8 @@ package io.jenkins.plugins.batchcontrol.policy;
 import edu.umd.cs.findbugs.annotations.CheckForNull;
 import hudson.model.Action;
 import hudson.model.CauseAction;
+import hudson.model.Computer;
+import hudson.model.Executor;
 import hudson.model.Item;
 import hudson.model.Job;
 import hudson.model.ParameterDefinition;
@@ -13,6 +15,7 @@ import hudson.model.Queue;
 import hudson.model.Run;
 import hudson.model.SimpleParameterDefinition;
 import hudson.model.StringParameterValue;
+import hudson.model.queue.WorkUnit;
 import hudson.security.ACL;
 import hudson.security.ACLContext;
 import io.jenkins.plugins.batchcontrol.config.BatchControlGlobalConfiguration;
@@ -691,6 +694,59 @@ public final class RunRequestService {
                 + " approver saw. Reject it and ask the requester to submit the run again.";
     }
 
+    /**
+     * #164: why the stored values of {@code request} no longer fit the parameters {@code job} defines
+     * now, or {@code null} when they do. Core drops a value whose parameter is no longer defined, and
+     * gives a parameter defined since the request no value at all, not even its default; either way
+     * the build would not receive what the approver saw. A defined parameter without a stored value
+     * is accepted only when it has no default either, as when the request was made: the request
+     * could not have held a value for it then (a file parameter left empty, say). A default that
+     * cannot be computed counts as a default (fail closed). A request that holds no values at all
+     * is scheduled without a ParametersAction, so core gives the build every default, as it gives
+     * any build; only a removed parameter could differ, and it holds none.
+     */
+    @CheckForNull
+    static String definitionsProblem(RunRequest request, Job<?, ?> job) {
+        Set<String> stored = request.getParameters().keySet();
+        ParametersDefinitionProperty property = job.getProperty(ParametersDefinitionProperty.class);
+        Set<String> defined = new java.util.LinkedHashSet<>();
+        List<String> added = new ArrayList<>();
+        for (ParameterDefinition definition : property == null ? List.<ParameterDefinition>of()
+                : property.getParameterDefinitions()) {
+            defined.add(definition.getName());
+            if (!stored.isEmpty() && !stored.contains(definition.getName()) && hasDefault(definition)) {
+                added.add(definition.getName());
+            }
+        }
+        List<String> gone = new ArrayList<>();
+        for (String name : stored) {
+            if (!defined.contains(name)) {
+                gone.add(name);
+            }
+        }
+        if (gone.isEmpty() && added.isEmpty()) {
+            return null;
+        }
+        List<String> changes = new ArrayList<>();
+        if (!gone.isEmpty()) {
+            changes.add("no longer defines " + gone);
+        }
+        if (!added.isEmpty()) {
+            changes.add("now also defines " + added);
+        }
+        return "The job '" + request.getJobFullName() + "' " + String.join(" and ", changes) + " since request "
+                + request.getId() + " was submitted, so it cannot be approved or run: the build must receive exactly"
+                + " the values the approver saw. Reject it and ask the requester to submit the run again.";
+    }
+
+    private static boolean hasDefault(ParameterDefinition definition) {
+        try {
+            return definition.getDefaultParameterValue() != null;
+        } catch (RuntimeException e) {
+            return true;
+        }
+    }
+
     // ---------------------------------------------------------------- decisions (SPEC 3, 5)
 
     /**
@@ -740,7 +796,8 @@ public final class RunRequestService {
             // catches a job that is gone without that event having reached the request, for example a
             // job that did not load. A job re-created under the name after a deletion whose
             // invalidation the request missed is caught by the missed-invalidation check above.
-            if (ApprovalPolicy.jobForPolicy(request.getJobFullName()) == null) {
+            Job<?, ?> target = ApprovalPolicy.jobForPolicy(request.getJobFullName());
+            if (target == null) {
                 throw new IllegalStateException(jobMissingMessage(request));
             }
             // D-55 (e2e-04 FD-06): an approval of a disabled job could never start, so it is
@@ -752,8 +809,12 @@ public final class RunRequestService {
             // D-72b (1): the values the build would receive, read and checked before the commit.
             values = requireValues(id);
             String problem = valuesProblem(request, values);
+            if (problem == null) {
+                problem = definitionsProblem(request, target); // #164: and still fit the job's parameters
+            }
             if (problem != null) {
-                LOGGER.warning(() -> "Refused to approve run request " + id + ": " + problem);
+                String refusal = problem;
+                LOGGER.warning(() -> "Refused to approve run request " + id + ": " + refusal);
                 throw new IllegalStateException(problem);
             }
             request.setStatus(RequestStatus.APPROVED);
@@ -1031,6 +1092,48 @@ public final class RunRequestService {
     }
 
     /**
+     * Issue #206: why the build an executor is starting for the approved run of request
+     * {@code requestId} must stop before its first build step, or {@code null} if it may run.
+     *
+     * <p>It stops when the request was invalidated (D-21, #38) before the build fired
+     * {@code onStarted}, which is why it was never marked EXECUTED ({@link #markExecuted}): the
+     * reason is the request's invalidation reason. It also stops when the request is still APPROVED
+     * with no run because the build's job, or a folder above it, is being deleted
+     * ({@code deletionReason}): the build's run listener left it APPROVED, and the deletion ends it
+     * INVALIDATED once the job is gone ({@link #invalidateForDeletedItem}). A run that fired
+     * {@code onStarted} before the change is EXECUTED and never stops. Only reads; under this
+     * service's lock, so an invalidation or a start being written is seen whole.
+     *
+     * @param deletionReason the reason of a deletion of the build's job, or of a folder above it, that
+     *        is in progress ({@link #deletionReason}), or {@code null}
+     */
+    @CheckForNull
+    public String startingRunStopReason(String requestId, @CheckForNull String deletionReason) {
+        lock.lock();
+        try {
+            RunRequest request = loadCurrent(requestId);
+            if (request == null || request.getExecutedRunId() != null) {
+                return null;
+            }
+            if (request.getStatus() == RequestStatus.INVALIDATED) {
+                String reason = request.getInvalidationReason();
+                return reason == null || reason.isBlank() ? "the approval was invalidated" : reason;
+            }
+            return request.getStatus() == RequestStatus.APPROVED ? deletionReason : null;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * #38: the reason the run requests on {@code jobFullName} end with when {@code deletedFullName}
+     * is deleted: the job itself, or a folder above it.
+     */
+    public static String deletionReason(String deletedFullName, String jobFullName) {
+        return deletedFullName.equals(jobFullName) ? jobDeletedReason(jobFullName) : folderDeletedReason(deletedFullName);
+    }
+
+    /**
      * Writes the EXECUTED states that could not be written when their build started
      * ({@link #markExecuted}), with the deletion of the typed values file that goes with them. One
      * that still fails stays for the next attempt; one whose request has no file any more, or whose
@@ -1067,22 +1170,27 @@ public final class RunRequestService {
 
     /**
      * Expires overdue requests: PENDING past {@code pendingTimeoutHours} and APPROVED,
-     * never-executed requests past {@code approvedRunTimeoutMinutes} whose submission is not
-     * sitting in the queue right now.
+     * never-executed requests past {@code approvedRunTimeoutMinutes} whose run is not taken right
+     * now: its marker is neither on a queue item (waiting for an executor, T-07-17) nor on the
+     * current work unit of an executor that is starting its build (issue #204). An executor takes
+     * the item off the queue well before the build fires {@code onStarted}, which records the
+     * request EXECUTED ({@link #markExecuted}); in between the request is still APPROVED with no
+     * executed run, and its timeout has often passed precisely because it waited in the queue.
      *
-     * <p>Boundary-window hardening (spec-review-S2 MINOR 1): the queue snapshot is taken
-     * outside this service's lock (lock-order discipline with the queue gate), so a marker
+     * <p>Boundary-window hardening (spec-review-S2 MINOR 1): the snapshot of the taken runs is
+     * taken outside this service's lock (lock-order discipline with the queue gate), so a marker
      * consumed between the snapshot and the per-request lock acquisition is missing from the
      * snapshot even though the request WAS submitted in time. The consumption ticket
      * ({@code queuedAt}), re-read here under the lock, closes that window: a ticket claimed at
      * or after the snapshot instant proves the snapshot is stale for this request, so it is
      * skipped this cycle (the next cycle sees it in the queue, executed, or genuinely gone).
      *
-     * @param queuedRequestIds ids of requests that currently have a queue item carrying their
-     *        approval marker (collected by the caller outside this service's lock)
+     * @param takenRequestIds ids of requests whose approval marker is on a queue item or on an
+     *        executor's current work unit ({@link #takenMarkerRequestIds}, collected by the caller
+     *        outside this service's lock)
      * @param queueSnapshotAt the instant just before the caller collected the snapshot
      */
-    public void expireOverdue(Set<String> queuedRequestIds, Instant queueSnapshotAt) {
+    public void expireOverdue(Set<String> takenRequestIds, Instant queueSnapshotAt) {
         Instant now = BatchClock.now();
         for (RunRequest snapshot : store.listOpenRunRequests()) {
             RequestStatus status = snapshot.getStatus();
@@ -1105,19 +1213,19 @@ public final class RunRequestService {
                             + " expired (pending timeout)");
                 } else if (request.getStatus() == RequestStatus.APPROVED
                         && request.getExecutedRunId() == null
-                        && !queuedRequestIds.contains(request.getId())
+                        && !takenRequestIds.contains(request.getId())
                         && ticketNotFresherThan(request, queueSnapshotAt)
                         && approvedExpired(request, now)) {
                     boolean cancelled = request.getQueueCancelledAt() != null;
                     String reason = cancelled ? EndReasons.approvedRunCancelled() : EndReasons.approvedNotStarted();
                     request.setStatus(RequestStatus.EXPIRED);
                     request.setDecisionComment(EndReasons.withEarlierComment(reason, request.getDecisionComment()));
-                    // D-72: not in the queue and never executed. An unclaimed ticket (never queued,
-                    // or a submission refused after the gate claimed it, whose claim was released:
-                    // S7 M-1) means no build owns the values, so their files are disposed of. A
-                    // claimed ticket means the queue took them; when that queue item was cancelled
-                    // (D-72b (7)) the cancellation disposed of the files and the typed values were
-                    // removed then.
+                    // D-72: neither in the queue nor on a starting executor, and never executed. An
+                    // unclaimed ticket (never queued, or a submission refused after the gate claimed
+                    // it, whose claim was released: S7 M-1) means no build owns the values, so their
+                    // files are disposed of. A claimed ticket means the queue took them; when that
+                    // queue item was cancelled (D-72b (7)) the cancellation disposed of the files and
+                    // the typed values were removed then.
                     persistEnded(request, request.getQueuedAt() == null);
                     NotificationDispatcher.runEnded(NotificationEvent.EXPIRED, request, false, reason);
                     LOGGER.info(() -> "Run request " + request.getId()
@@ -1245,7 +1353,7 @@ public final class RunRequestService {
         List<String> invalidated = new ArrayList<>();
         // D-72: read before this service's lock is taken (lock order with the queue).
         Jenkins jenkins = Jenkins.getInstanceOrNull();
-        Set<String> queued = jenkins == null ? new HashSet<>() : queuedMarkerRequestIds(jenkins);
+        Set<String> taken = jenkins == null ? new HashSet<>() : takenMarkerRequestIds(jenkins);
         List<String> unreadable = new ArrayList<>();
         for (RunRequest snapshot : store.listOpenRunRequests(unreadable::add)) {
             String job = snapshot.getJobFullName();
@@ -1259,7 +1367,7 @@ public final class RunRequestService {
             lock.lock();
             try {
                 RunRequest request = loadCurrent(snapshot.getId());
-                if (request != null && invalidate(request, reason, queued)) {
+                if (request != null && invalidate(request, reason, taken)) {
                     invalidated.add(request.getId());
                 }
             } catch (RuntimeException e) {
@@ -1279,11 +1387,12 @@ public final class RunRequestService {
 
     /**
      * Ends {@code request} as INVALIDATED for {@code reason} if it is still PENDING or APPROVED
-     * (D-21); under {@link #lock}. {@code queued} holds the ids whose approved run sits in the queue.
+     * (D-21); under {@link #lock}. {@code taken} holds the ids whose approved run sits in the queue
+     * or on an executor that is starting it ({@link #takenMarkerRequestIds}).
      *
      * @return whether it was ended
      */
-    private boolean invalidate(RunRequest request, String reason, Set<String> queued) {
+    private boolean invalidate(RunRequest request, String reason, Set<String> taken) {
         if (request.getStatus() != RequestStatus.PENDING && request.getStatus() != RequestStatus.APPROVED) {
             return false;
         }
@@ -1297,13 +1406,14 @@ public final class RunRequestService {
             request.setDecisionComment(reason);
         }
         // D-72: an approval already handed to the queue is cancelled there
-        // (RequestInvalidationListener), and the cancelled item disposes of its files.
-        // A run that never reached the queue (S7 M-1 included: a claim released after a
-        // later handler refused the submission) has its files disposed of here; a
+        // (RequestInvalidationListener), and the cancelled item disposes of its files; one
+        // that an executor has already taken off the queue (issue #204) passes its files to
+        // its build. A run that never reached the queue (S7 M-1 included: a claim released
+        // after a later handler refused the submission) has its files disposed of here; a
         // cancelled queue item (D-72b (7)) already disposed of its own. The typed values
         // are removed either way (D-72b (5)).
         boolean notQueued = request.getQueuedAt() == null;
-        persistEnded(request, wasPending || notQueued && !queued.contains(request.getId()));
+        persistEnded(request, wasPending || notQueued && !taken.contains(request.getId()));
         missedInvalidations.forget(request.getId());
         NotificationDispatcher.runEnded(NotificationEvent.INVALIDATED, request, wasPending, reason);
         LOGGER.info(() -> "Run request " + request.getId() + " invalidated: " + reason);
@@ -1338,7 +1448,7 @@ public final class RunRequestService {
         }
         // D-72: read before this service's lock is taken (lock order with the queue).
         Jenkins jenkins = Jenkins.getInstanceOrNull();
-        Set<String> queued = jenkins == null ? new HashSet<>() : queuedMarkerRequestIds(jenkins);
+        Set<String> taken = jenkins == null ? new HashSet<>() : takenMarkerRequestIds(jenkins);
         List<String> invalidated = new ArrayList<>();
         for (String id : missedInvalidations.ids()) {
             lock.lock();
@@ -1348,7 +1458,7 @@ public final class RunRequestService {
                 if (request != null) {
                     reason = missedInvalidations.reasonFor(id, request.getJobFullName());
                 }
-                if (request != null && reason != null && invalidate(request, reason, queued)) {
+                if (request != null && reason != null && invalidate(request, reason, taken)) {
                     invalidated.add(id);
                 } else {
                     missedInvalidations.forget(id); // gone, no longer open, or not about its job
@@ -1366,49 +1476,79 @@ public final class RunRequestService {
     // ---------------------------------------------------------------- startup recovery (SPEC 4, 7)
 
     /**
+     * Whether any request is APPROVED, has not run and has no cancelled queue item: the requests
+     * {@link #recoverApprovedRequests()} looks at. Startup recovery asks this first, so a startup
+     * with nothing to recover finishes at once.
+     */
+    public boolean hasApprovedRequestsToRecover() {
+        for (RunRequest snapshot : store.listOpenRunRequests()) {
+            if (recoverable(snapshot)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * Re-submits APPROVED, never-executed requests exactly once after a restart (SPEC item 4).
-     * Idempotency (T-RT-17): a request whose marker is already sitting in the restored queue,
-     * or whose build already exists, is skipped; otherwise its consumption ticket is re-issued
-     * and the request is submitted again. D-72b (7), security-35 S-35-07: a request whose queue
-     * item was cancelled ({@link RunRequest#getQueueCancelledAt()}) is never submitted again; the
-     * approved-run timeout ends it and its files are disposed of then. The approved-run timeout
-     * is judged from the recovery moment (SPEC item 7 exception), implemented by moving the
-     * request's expiry base forward.
+     * Idempotency (T-RT-17, T-RT-22): a request whose marker is sitting on a queue item (waiting,
+     * blocked, buildable or pending), on the work unit of an executor that is starting or running
+     * its build, or on a build that already exists, is not submitted; otherwise its consumption
+     * ticket is re-issued and the request is submitted again. D-72b (7), security-35
+     * S-35-07: a request whose queue item was cancelled ({@link RunRequest#getQueueCancelledAt()})
+     * is never submitted again; the approved-run timeout ends it and its files are disposed of
+     * then. The approved-run timeout is judged from the recovery moment (SPEC item 7 exception),
+     * implemented by moving the request's expiry base forward.
      *
-     * <p>Ordering with the core queue restore: {@code Queue.init} (which restores
-     * {@code queue.xml}) runs in the same {@code JOB_CONFIG_ADAPTED} initializer band as
-     * {@link io.jenkins.plugins.batchcontrol.ops.StartupRecovery}, in undefined order, and
-     * {@code Queue.load()} clears the live queue before reading. The whole recovery therefore
-     * runs under the queue lock: if {@code queue.xml} is still present the persisted queue is
-     * loaded here first (core's later {@code load()} re-reads the state re-saved below), so
-     * the recovery dedup always sees the restored queue items.
+     * <p>Callable only once core has restored its queue ({@code Queue.init}, issue #200):
+     * {@code Queue.load()} clears the live queue and enters every item of {@code queue.xml} again
+     * without consulting any queue decision handler, so a run submitted before it could be
+     * dropped, or started and then entered once more from the file. Startup recovery calls this
+     * when Jenkins has completed its initialization
+     * ({@link io.jenkins.plugins.batchcontrol.ops.StartupRecovery}). The whole pass runs under the
+     * queue lock. Core's {@code Executor.run} takes a pending item off the queue and creates its
+     * build under that lock, but copies the item's actions, the marker among them, onto the build
+     * only after releasing it (issue #203). So under the lock an approved run's marker is on a
+     * queue item, on the current work unit of the executor that took the item, or on its build,
+     * and the dedup reads all three.
      */
     public void recoverApprovedRequests() {
+        recover(true);
+    }
+
+    /**
+     * Startup recovery's pass when Jenkins never completed its initialization: as
+     * {@link #recoverApprovedRequests()}, but nothing is submitted, since core may not have
+     * restored its queue yet. Requests whose build exists are marked EXECUTED; the others stay
+     * APPROVED with their expiry base moved to now (SPEC item 7 exception), so the approved-run
+     * timeout ends them.
+     */
+    public void rebaseApprovedRequestsWithoutSubmitting() {
+        recover(false);
+    }
+
+    private void recover(boolean submit) {
         Jenkins jenkins = Jenkins.getInstanceOrNull();
         if (jenkins == null) {
             return;
         }
-        Queue.withLock(() -> recoverUnderQueueLock(jenkins));
+        Queue.withLock(() -> recoverUnderQueueLock(jenkins, submit));
     }
 
-    private void recoverUnderQueueLock(Jenkins jenkins) {
-        Queue queue = jenkins.getQueue();
-        // Queue.load() renames queue.xml away after a successful restore, so an existing file
-        // means the core restore has not happened yet in this session.
-        java.io.File queueFile = new java.io.File(jenkins.getRootDir(), "queue.xml");
-        boolean loadedHere = queueFile.exists();
-        if (loadedHere) {
-            queue.load();
-        }
-        Set<String> queuedIds = queuedMarkerRequestIds(jenkins);
+    private static boolean recoverable(RunRequest request) {
+        return request.getStatus() == RequestStatus.APPROVED && request.getExecutedRunId() == null
+                && request.getQueueCancelledAt() == null;
+    }
+
+    private void recoverUnderQueueLock(Jenkins jenkins, boolean submit) {
+        Set<String> takenIds = takenMarkerRequestIds(jenkins);
         Instant now = BatchClock.now();
         for (RunRequest snapshot : store.listOpenRunRequests()) {
-            if (snapshot.getStatus() != RequestStatus.APPROVED || snapshot.getExecutedRunId() != null) {
-                continue;
-            }
-            if (snapshot.getQueueCancelledAt() != null) {
-                LOGGER.info(() -> "Not recovering approved run request " + snapshot.getId()
-                        + ": its queue item was cancelled");
+            if (!recoverable(snapshot)) {
+                if (snapshot.getQueueCancelledAt() != null) {
+                    LOGGER.info(() -> "Not recovering approved run request " + snapshot.getId()
+                            + ": its queue item was cancelled");
+                }
                 continue;
             }
             Job<?, ?> job = jenkins.getItemByFullName(snapshot.getJobFullName(), Job.class);
@@ -1425,20 +1565,20 @@ public final class RunRequestService {
                 markExecuted(snapshot.getId(), job.getFullName() + "#" + existing.getNumber());
                 continue;
             }
-            boolean submit = false;
+            boolean resubmit = false;
             RunRequest request = null;
             List<ParameterValue> values = null;
             lock.lock();
             try {
                 request = loadCurrent(snapshot.getId());
-                if (request == null || request.getStatus() != RequestStatus.APPROVED
-                        || request.getExecutedRunId() != null || request.getQueueCancelledAt() != null) {
+                if (request == null || !recoverable(request)) {
                     continue;
                 }
                 // SPEC 7 exception: downtime does not count against approvedRunTimeoutMinutes.
                 request.setExpiryBase(now);
-                if (queuedIds.contains(request.getId())) {
-                    // The restored queue item will run it; just persist the new expiry base.
+                if (!submit || takenIds.contains(request.getId())) {
+                    // A queue item or an executor carrying its marker will run it, or nothing may
+                    // be submitted now: just persist the new expiry base.
                     persist(request);
                 } else {
                     // Re-issue the consumption ticket for exactly one recovery submission.
@@ -1446,7 +1586,7 @@ public final class RunRequestService {
                     persist(request);
                     // The values the build receives (D-72), read for this submission only.
                     values = requireValues(request.getId());
-                    submit = true;
+                    resubmit = true;
                 }
             } catch (RuntimeException e) {
                 // One unreadable request must not stop the recovery of the others; it stays
@@ -1457,21 +1597,42 @@ public final class RunRequestService {
             } finally {
                 lock.unlock();
             }
-            if (submit) {
+            if (resubmit) {
                 LOGGER.info("Recovering approved run request " + request.getId()
                         + " for job " + request.getJobFullName());
                 submitApproved(request, values);
             }
         }
-        if (loadedHere) {
-            // Re-save so the core Queue.init load() (running later in the same initializer
-            // band) restores exactly the state recovery left behind.
-            queue.save();
-        }
     }
 
     /**
-     * Request ids whose approval marker is currently sitting on a queue item, whoever asks.
+     * Request ids whose approved run is taken: its marker is on a queue item
+     * ({@link #queuedMarkerRequestIds}) or on the current work unit of an executor that is about
+     * to start, starting or running its build ({@link #startingMarkerRequestIds}, issues #203 and
+     * #204). Such a run is not "unsubmitted" (the approved-run timeout leaves it alone), its
+     * parameter files are the queue's or its build's (an ending request never disposes of them),
+     * and its ticket was not refused by a later queue handler (it is never released).
+     *
+     * <p>The queue is read first and the executors second. An item only moves from the queue to an
+     * executor: core assigns the work unit under the queue lock while the item is still in the
+     * queue ({@code Queue.maintain}), takes the item off the queue later
+     * ({@code Executor.run}), and keeps the work unit on the executor until the build has ended.
+     * So a run taken when the queue is read is in one of the two answers, also when this is called
+     * outside the queue lock, as the expiry and the invalidations call it (before this service's
+     * lock, the lock order with the queue gate). A build that ended between the two reads fired
+     * {@code onStarted} first, so the caller, which re-reads the request under this service's lock,
+     * finds it EXECUTED; only a build that never started leaves its request APPROVED.
+     */
+    public static Set<String> takenMarkerRequestIds(Jenkins jenkins) {
+        Set<String> ids = queuedMarkerRequestIds(jenkins);
+        ids.addAll(startingMarkerRequestIds(jenkins));
+        return ids;
+    }
+
+    /**
+     * Request ids whose approval marker is currently sitting on a queue item, whoever asks. Only
+     * half of the answer whether a run is taken: an executor takes the item off the queue well
+     * before the build starts (issue #204), so callers ask {@link #takenMarkerRequestIds}.
      *
      * <p>ACL.SYSTEM2 switch, for reading the queue only (R2-04): {@code Queue.getItems()} lists only
      * the items the current user can read, and this answer decides whether an ending request's
@@ -1482,7 +1643,7 @@ public final class RunRequestService {
      * shown to anyone, and every caller has completed its own permission checks before it ends a
      * request.
      */
-    public static Set<String> queuedMarkerRequestIds(Jenkins jenkins) {
+    private static Set<String> queuedMarkerRequestIds(Jenkins jenkins) {
         Set<String> ids = new java.util.HashSet<>();
         // ACL.SYSTEM2 switch: read only, for the reason in the javadoc.
         try (ACLContext ignored = ACL.as2(ACL.SYSTEM2)) {
@@ -1490,6 +1651,40 @@ public final class RunRequestService {
                 ApprovedRunAction marker = item.getAction(ApprovedRunAction.class);
                 if (marker != null) {
                     ids.add(marker.getRequestId());
+                }
+            }
+        }
+        return ids;
+    }
+
+    /**
+     * Request ids whose approval marker is on the current work unit of an executor, which is
+     * about to start, starting or running the request's build (issue #203). Core assigns the work
+     * unit under the queue lock ({@code Queue.maintain}) and keeps it on the executor until the
+     * build has ended. Its {@code context.actions} are what core copies onto the build, after
+     * {@code Executor.run} has released the queue lock: until then the item has left the queue
+     * and the build exists without the marker.
+     *
+     * <p>Read after the queue ({@link #takenMarkerRequestIds}), under the queue lock (startup
+     * recovery, the release of a refused claim), under which core's {@code Queue.maintain} reads
+     * the same work units, or outside it (the expiry, the invalidations). Every computer's
+     * executors are read, the one-off executors that Pipeline runs on among them, and interrupted
+     * ones too, which {@code Queue.maintain} skips: an executor told to abort in that gap may still
+     * copy the marker onto its build. Core filters none of these reads by permission, so no ACL
+     * switch is needed.
+     */
+    private static Set<String> startingMarkerRequestIds(Jenkins jenkins) {
+        Set<String> ids = new HashSet<>();
+        for (Computer computer : jenkins.getComputers()) {
+            for (Executor executor : computer.getAllExecutors()) {
+                WorkUnit unit = executor.getCurrentWorkUnit();
+                if (unit == null) {
+                    continue;
+                }
+                for (Action action : unit.context.actions) {
+                    if (action instanceof ApprovedRunAction marker) {
+                        ids.add(marker.getRequestId());
+                    }
                 }
             }
         }
@@ -1592,8 +1787,12 @@ public final class RunRequestService {
                 return;
             }
             String problem = valuesProblem(request, values);
+            if (problem == null) {
+                problem = definitionsProblem(request, job); // #164: the job may have changed since approval
+            }
             if (problem != null) {
-                LOGGER.warning(() -> "Approved run request " + request.getId() + " was not submitted: " + problem);
+                String refusal = problem;
+                LOGGER.warning(() -> "Approved run request " + request.getId() + " was not submitted: " + refusal);
                 return;
             }
             List<Action> actions = new ArrayList<>();
@@ -1625,12 +1824,13 @@ public final class RunRequestService {
      * is now claimed, Batch Control's gate claimed it during that call and a queue handler
      * consulted after the gate refused the submission, so nothing was queued and no build exists:
      * the claim is released. Taken under the queue lock and then this service's lock, the order
-     * the gate uses; nothing is released while a queue item carries the request's marker, or once
-     * its run started or its queue item was cancelled.
+     * the gate uses; nothing is released while a queue item or the current work unit of an
+     * executor carries the request's marker ({@link #takenMarkerRequestIds}), or once its run
+     * started or its queue item was cancelled.
      */
     private void releaseRefusedClaim(Jenkins jenkins, String requestId) {
         Queue.withLock(() -> {
-            if (queuedMarkerRequestIds(jenkins).contains(requestId)) {
+            if (takenMarkerRequestIds(jenkins).contains(requestId)) {
                 return;
             }
             lock.lock();

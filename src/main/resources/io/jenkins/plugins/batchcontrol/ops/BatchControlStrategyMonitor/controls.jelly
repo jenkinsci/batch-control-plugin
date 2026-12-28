@@ -1,0 +1,24 @@
+<?jelly escape-by-default='true'?>
+<!-- D-86 (#7): the controls of the batch-control-strategy findings, shared by the monitor
+     (message.jelly, core's controls slot) and the Administrator checks section of the Batch
+     Control overview (BatchControlRootAction/index.jelly). "it" is the monitor. -->
+<j:jelly xmlns:j="jelly:core" xmlns:l="/lib/layout">
+  <!-- e2e-04 FD-01: doMigrate needs Overall/Administer; the control is only for its holders.
+       When converting would make per-item properties effective, core's l:confirmationLink
+       (POST with the crumb added by core's script) asks for confirmation first. -->
+  <j:if test="${it.strategyUnsupported and it.migratable and app.hasPermission(app.ADMINISTER)}">
+    <j:choose>
+      <j:when test="${it.perItemWidening}">
+        <l:confirmationLink href="${rootURL}/${it.url}/migrate" post="true" class="jenkins-button"
+                            title="Install the Batch Control variant?"
+                            message="Per-item authorization properties on folders, jobs and agents become effective and start granting the permissions they list."
+                            okText="Install">Install the Batch Control variant</l:confirmationLink>
+      </j:when>
+      <j:otherwise>
+        <form method="post" action="${rootURL}/${it.url}/migrate">
+          <button type="submit" class="jenkins-button">Install the Batch Control variant</button>
+        </form>
+      </j:otherwise>
+    </j:choose>
+  </j:if>
+</j:jelly>

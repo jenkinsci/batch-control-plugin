@@ -5,12 +5,15 @@ import hudson.model.PeriodicWork;
 import io.jenkins.plugins.batchcontrol.config.BatchControlGlobalConfiguration;
 import io.jenkins.plugins.batchcontrol.model.ChangeRecord;
 import io.jenkins.plugins.batchcontrol.model.ChangeType;
+import io.jenkins.plugins.batchcontrol.ops.export.RecordExporter;
 import io.jenkins.plugins.batchcontrol.security.GrantService;
 import io.jenkins.plugins.batchcontrol.store.BatchClock;
 import io.jenkins.plugins.batchcontrol.store.RetentionResult;
 import io.jenkins.plugins.batchcontrol.store.Store;
 import java.time.Instant;
 import java.time.YearMonth;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -58,8 +61,19 @@ public class RetentionPeriodicWork extends PeriodicWork {
                 BatchClock.now().atZone(BatchClock.clock().getZone()));
         YearMonth oldestKept = currentMonth.minusMonths(retentionMonths);
         Store store = Store.get();
+        // D-89 (docs/DESIGN-RECORD-EXPORT.md section 10): a month a record export target has not
+        // acknowledged yet, or that holds an incident it has not, is kept without a RETENTION
+        // record; Manage Jenkins names the target.
+        RecordExporter exporter = RecordExporter.get();
+        Map<YearMonth, List<String>> held = exporter.retentionHolds();
         for (YearMonth month : store.listStoredMonths()) {
             if (!month.isBefore(oldestKept)) {
+                continue;
+            }
+            List<String> holders = held.get(month);
+            if (holders != null && !holders.isEmpty()) {
+                LOGGER.info(() -> "Retention keeps the " + month + " month bucket: record export targets " + holders
+                        + " have not acknowledged it");
                 continue;
             }
             try {
@@ -79,6 +93,12 @@ public class RetentionPeriodicWork extends PeriodicWork {
             }
         }
         deleteClosedEntities(store, oldestKept, retentionMonths);
+        try {
+            exporter.pruneOutbox(oldestKept);
+        } catch (RuntimeException e) {
+            LOGGER.log(Level.WARNING, e, () -> "Retention cleanup of the record export outbox failed;"
+                    + " it will be retried on the next run");
+        }
     }
 
     /**

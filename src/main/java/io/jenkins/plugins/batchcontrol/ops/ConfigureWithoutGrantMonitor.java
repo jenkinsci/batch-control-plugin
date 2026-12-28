@@ -35,10 +35,10 @@ import org.springframework.security.core.userdetails.UserDetails;
 
 /**
  * Warns administrators when change control cannot actually control changes (SPEC item 8):
- * change control is on, but either the global authorization strategy is not a Batch Control
- * strategy (so grants can never apply, D-35a), or some known non-admin user holds
+ * change control is on, a Batch Control strategy is installed, and some known non-admin user holds
  * Item/Configure, Item/Create, Item/Delete or Item/Move (D-59) directly from the strategy — a standing change
- * permission that bypasses the JIT grant process.
+ * permission that bypasses the JIT grant process. A strategy that is not a Batch Control strategy
+ * (D-35a) is reported by {@code batch-control-strategy} alone (D-86), never by this monitor.
  *
  * <p>The scan uses the strategy's root ACL, which carries no grant scope (S-13), so what it finds
  * is always a native entry, never an open grant. It is also the scan's limit (S-07): per-item
@@ -170,8 +170,12 @@ public class ConfigureWithoutGrantMonitor extends AdministrativeMonitor {
             return false;
         }
         if (isStrategyMissing()) {
-            // Without a Batch Control strategy, grants can never apply: change control is a no-op.
-            return true;
+            // D-86: the missing Batch Control strategy is reported by batch-control-strategy alone
+            // (it activates on it whenever change control is on). Disabling or dismissing that
+            // monitor does not move the warning here: the Administrator checks section on the
+            // Batch Control overview shows its finding regardless. Without a grant layer there is
+            // no standing holder to report either.
+            return false;
         }
         return !cachedScanResult(Jenkins.get().getAuthorizationStrategy()).isEmpty();
     }

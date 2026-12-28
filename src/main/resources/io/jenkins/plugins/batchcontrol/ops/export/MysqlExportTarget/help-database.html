@@ -1,0 +1,12 @@
+<div>
+  The database on the server that holds the tables, for example <code>audit</code>. MySQL and
+  MariaDB have no schemas inside a database, so the plugin's <code>bc_</code> tables are created
+  directly in this database; give the copy a database of its own. It must exist already: the plugin
+  creates tables, never databases.
+  <p>
+    An identifier: a letter from <code>A</code> to <code>Z</code> (either case) or <code>_</code>,
+    followed by up to 63 such letters, digits or <code>_</code>; no <code>-</code>, <code>.</code>,
+    space or quote. It is used exactly as written. On a server whose file system tells upper from
+    lower case (the Linux default), <code>Audit</code> and <code>audit</code> are two databases.
+  </p>
+</div>

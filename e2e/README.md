@@ -29,7 +29,7 @@ Jenkins: `http://localhost:${BC_PORT:-8080}/`. Mail sink UI and API (mailpit):
 
 The scripted part of the e2e passes (the e2e-11 round-3 checks as `r14/round3.py`, the e2e-12 crawl with its dialog
 cycles and targeted checks, the e2e-13 role-strategy profile as `r14/role/`, the e2e-14 DEF-07 recheck and the e2e-15
-multibranch checks, the e2e-16..21 drivers) as seven independent shards, each a fixed, named group of units ("Units
+multibranch checks, the e2e-16..31 drivers) as ten independent shards, each a fixed, named group of units ("Units
 and groups" below; the GitHub Actions jobs are named after the groups, `e2e (crawl and ui checks)` and so on). Each
 shard runs on a fresh Jenkins with the JaCoCo agent in its JVM, so the run also records which plugin code it executed;
 `ci/coverage-diff.py` then lists the lines a branch changed that no scenario executed. Made for GitHub Actions (one
@@ -41,10 +41,10 @@ shard per runner); it runs the same way locally.
 mvn -ntp clean package -DskipTests                     # target/batch-control.hpi and target/classes, one build
 python3 -m venv venv && venv/bin/pip install -r e2e/ci/requirements.txt    # Python >= 3.10
 venv/bin/python -m playwright install chromium         # or BC_BROWSER_CHANNEL=chrome for the installed Chrome
-PY=$PWD/venv/bin/python e2e/ci/run.sh 1/7              # shard 1 of 7 = group 1; artefacts in e2e/ci/out/1/ (then 2/7 ... 7/7)
+PY=$PWD/venv/bin/python e2e/ci/run.sh 1/10             # shard 1 of 10 = group 1; artefacts in e2e/ci/out/1/ (then 2/10 ... 10/10)
 python3 e2e/ci/shard.py check                          # the groups: labels, units, minutes; fails on a bad GROUPS
-python3 e2e/ci/shard.py plan 3/7                       # the steps shard 3 runs (setup, then its units)
-BC_UNITS=round3,role PY=$PWD/venv/bin/python e2e/ci/run.sh 1/7     # the setup plus just these units
+python3 e2e/ci/shard.py plan 3/10                      # the steps shard 3 runs (setup, then its units)
+BC_UNITS=round3,role PY=$PWD/venv/bin/python e2e/ci/run.sh 1/10    # the setup plus just these units
 venv/bin/python e2e/ci/coverage-diff.py --exec 'e2e/ci/out/*/jacoco-*.exec' --base main   # -> e2e/ci/out/coverage/summary.md
 venv/bin/python -m pytest e2e/ci/test_selftest_content.py --browser chromium   # the crawl's content checks on synthetic pages (no Jenkins)
 venv/bin/python -m playwright show-trace e2e/ci/out/1/traces/<step>/<n>-<user>.zip    # the trace of a failed step
@@ -52,7 +52,7 @@ venv/bin/python -m playwright show-trace e2e/ci/out/1/traces/<step>/<n>-<user>.z
 
 Against a stack that is already up (its setup done), one step or unit at a time:
 `BC_BASE=http://localhost:18080/jenkins BC_UNITS=round3 BC_SKIP_SETUP=1 venv/bin/python -m pytest e2e/ci/test_shard.py
---bc-shard 1/7 --bc-out /tmp/out -s` (add `-k round3` to select steps by name; `<k>/<N>` must name a group, `N` = 7,
+--bc-shard 1/10 --bc-out /tmp/out -s` (add `-k round3` to select steps by name; `<k>/<N>` must name a group, `N` = 10,
 also with `BC_UNITS`, which then replaces that group's units).
 
 `run.sh` uses its own compose project (`bc-cov-<k>`), its own container names and ports 18080/18025, so it can run
@@ -67,9 +67,12 @@ moved to `ci/out/_previous/` first). For shards in parallel on one machine, use 
 1. Uses `target/batch-control.hpi` (builds it only when it is missing and `BC_BUILD` is not `never`) and writes its
    sha256 and the git HEAD to `build-info.txt`.
 2. Writes `e2e/.env` with random passwords when there is none (CI; nothing secret is committed), masked in the log.
-3. `ci/fetch-jacoco.sh`: the JaCoCo agent and CLI pinned in `ci/jacoco.env`, downloaded from Maven Central and checked
-   against the pinned sha256 (a mismatch is fatal), cached in `ci/.cache/jacoco/`.
+3. `ci/fetch-jacoco.sh`: verify both JaCoCo jars in `ci/.cache/jacoco/` against `ci/jacoco.env`.
+   In CI the build job supplies the jars; locally the script downloads them if missing or invalid. Downloads retry
+   transient failures, including 429, up to seven times, honoring `Retry-After` within a 180-second retry window
+   (30-second timeout per attempt). A download with missing, empty, or mismatched content is not installed.
 4. `docker compose -p bc-cov-<k> -f docker-compose.yml -f compose.prefix.yml -f compose.coverage.yml up -d --build`
+   (plus the overlays the shard's units name, `ci/shard.py compose <k>/<N>`: `compose.export.yml` for `r32-export`)
    from an empty JENKINS_HOME, then waits for the login page, the admin API and `batch-control` active.
 5. `python -m pytest ci/test_shard.py --bc-shard <k>/<N>` (e2e-20; `BC_RUNNER=legacy` runs `ci/shard.py run <k>/<N>`
    instead, with the same verdicts and summaries): one test per step, the setup (`r7/arrange.py`, `r8/arrange.py`,
@@ -87,8 +90,12 @@ moved to `ci/out/_previous/` first). For shards in parallel on one machine, use 
 
 A step fails when its driver exits non-zero or prints one of the drivers' own failure markers: a line starting with
 `FAIL ` (`round3.py`, `def07.py`, the crawl's content checks) or `"EXCEPTION":` (`misc.py` logs a section's exception
-that way). `r15/check.py` writes `"ok": false` as a hint for the reviewer (e2e-15 judged each row by hand); the runner
-judges its rows from `r15/out/check.jsonl` and leaves out exactly the known or provoked items of e2e-13/14/15
+that way). `def07.py`'s two console checks fail on every console entry (warnings too) except its own `KNOWN`
+substrings (core's D-70 MIME line, core's model-link prefetch aborted by navigation) and core's breadcrumb page error
+U-1, which they match as H1's `U-1-header` entry does (`is_u1_header` in `ci/h1_rules.py`: the exact message and the
+leading stack frames `xmlEscape@header.js`, `menuItem@header.js`; the same message with another stack fails) and count
+on the row as `known_core`. `r15/check.py` writes `"ok": false` as a hint for the reviewer (e2e-15 judged each row by
+hand); the runner judges its rows from `r15/out/check.jsonl` and leaves out exactly the known or provoked items of e2e-13/14/15
 (`r15_problems` in `ci/shard.py`: core's GET 405/404 links, the 400 of the deliberately empty submit, core's D-70 MIME line and core's breadcrumb `reading 'replace'` page error,
 U-1); anything else fails. Repeated entries inside core's side-panel widgets (build history, Build Queue, Build
 Executor Status) are not duplicates: `r15/check.py` records each element's enclosing widget and counts only the
@@ -104,7 +111,9 @@ happen, and every console error or page error that the keyed allowlist does not 
 regex, exact status or whole normalised message, a page error's leading stack frames; each entry names its triage
 class and source). Warnings are never judged. An allowlist entry that applied and matched nothing prints
 `STALE allow <id>`, a warning that `summary.md` lists. `python3 e2e/ci/selftest_h1.py` replays recorded rows and
-synthetic findings through the rules without Jenkins (also part of `ci/test_selftest_content.py`). `summary.md` still
+synthetic findings through the rules without Jenkins and runs `def07.py`'s console filters, as the script writes them,
+over U-1 and its look-alikes (`--def07 <file>` checks another copy of the script); it is also part of
+`ci/test_selftest_content.py`. `summary.md` still
 counts the notable rows of crawl, actions and jobui. Issue #31 moved checks that only the retired `r6`..`r11` drivers
 made into these rules, each with a required measurement (a run that does not measure fails): the crawl's design
 references (`design-ref`, `design-ref-measured`), `r21/reject_color.py` D (`destructive`), `r19/gate.py` L
@@ -196,7 +205,8 @@ Every CI driver gets its browser through `r6/lib.py`, so these apply to all of t
 in order on one Jenkins (for example the crawl of one role on both job UIs, with the new job page flag set per account
 in between). `role` (replaces the authorization strategy), `r16-durable` (restarts Jenkins; e2e-19 added
 `r19/restart.py` to it rather than a fifth `last` unit), `r17-disk` (reloads and restarts Jenkins) and `r18-final`
-(switches the switches and the strategy) are `last` units: each runs last in its shard, and never two in one shard.
+(switches the switches and the strategy) are `last` units: each runs last in its shard, and never two in one shard
+(the later ones, such as `r29-restart`, say so in their `doc`).
 
 The units are split into fixed, named groups (`GROUPS` in `ci/shard.py`), one CI job each, named `e2e (<label>)`.
 Shard k of N is group k, and N must be the number of groups (`run.sh 1/5` and `--bc-shard 1/5` stop with an error
@@ -204,7 +214,8 @@ before anything starts). A label is lower-case words of letters and digits separ
 25 characters (the rule of `.github/test-shards.txt`), and says what the group tests. Each role's job-UI units stay in
 one group, so a red job also tells whose screens broke. Minutes are the unit weights, minutes on the GitHub Actions
 runner; job minutes add the setup (`SETUP_WEIGHT`, 3.4) and the runner's own steps (`JOB_OVERHEAD`, 3.2: checkout,
-Python packages and Chromium, Jenkins' start, coverage dump and upload):
+Python packages and Chromium, Jenkins' start, coverage dump and upload). The table is the seven groups as drawn on
+2026-10-09, without the units and the three groups added since; `shard.py check` prints the current groups:
 
 | Shard | Job label | Units (in run order) | Minutes | Job minutes | `last` unit |
 |---|---|---|---:|---:|---|
@@ -221,6 +232,27 @@ The seven groups replaced (2026-10-09) five, which took 26.9, 26.8, 26.8, 19.8 a
 16.6 minutes and stays in one group; the others are kept close to it. An automatic (longest-processing-time) split of
 the same weights into seven would have 15.1 minutes at most, but splits the roles' job UIs.
 
+The eighth group, `core windows and runs` (2026-11-26, e2e-29), holds `r29-windows`, `r29-runs` and `r29-restart`
+(`last`: it stops and starts Jenkins). Every other group already had its `last` unit and was at 19.4 to 22.0 minutes,
+so the e2e-29 units would have taken any of them above the heaviest. The workflow builds its matrix from
+`shard.py matrix`, so the new job needed no workflow change. `shard.py check` prints the current table.
+
+The ninth group, `recovery and gap checks` (2026-12-17, e2e-30), holds the six `r30-*` units of the coverage-gap audit
+(`docs/reports/e2e-21.md`), with `r30-restart` as its `last` unit (a graceful restart, then SIGKILLs). The reason is the
+same as for the eighth: every group already had its `last` unit and was at 19.4 to 22.0 minutes.
+
+The tenth group, `chat and webhook channels` (2026-12-18, e2e-31), holds `r31-channels`, the D-88 unit. It needs no
+`last` unit, so only the minutes and the label decide. No label fitted it, and the two groups with room,
+`core windows and runs` (13.7 minutes) and `recovery and gap checks` (12.3), against 19.4 to 22.0 for the others, say
+something else; as its own job a red result also names the feature.
+
+The eleventh group, `record export` (2026-12-21, e2e-32), holds `r32-export`, the D-89 unit. It is the only unit that
+needs another stack: a PostgreSQL, a MySQL 8.4 and a MariaDB 11.4 with TLS, an https receiver and the PostgreSQL API and
+MariaDB API plugins in Jenkins' image (`compose.export.yml`). A unit names the overlays it needs (`Unit(..., compose=[...])`), `shard.py compose <k>/<N>`
+prints those of the shard's units and `ci/run.sh` adds them to its compose files, so the workflow needed no change and
+no other shard's stack has the plugin or the two services. The unit restarts and kills Jenkins (`last`), and every
+group already had its `last` unit.
+
 The weights were calibrated against that run at the same time: the step seconds in each shard's `summary.json`, summed
 per unit. Where the CI minutes differed from the weight by more than 0.3 min and more than 10%, the weight became the
 CI minutes; `ci/shard.py` names those units (most of them: the local weights were off by factors from 0.17 to 3.2, in
@@ -230,7 +262,7 @@ both directions). With the new weights the five old groups would have been estim
 - `shard.py check` prints that table with the sums and fails (`::error::` lines, exit 1) when a unit is in no group or
   in two (or twice in one), when a group holds two `last` units, a name that is not a unit or no unit at all, or when
   a label is not valid or repeated. `shard.py matrix` (after the same check) prints the GitHub Actions matrix, one
-  entry per group: `{"include":[{"shard":1,"of":7,"label":"crawl and ui checks"},...]}`; `shard.py label <k>/<N>`
+  entry per group: `{"include":[{"shard":1,"of":10,"label":"crawl and ui checks"},...]}`; `shard.py label <k>/<N>`
   prints one label (`run.sh` uses it to fail early and names the JUnit suite after it).
 - A new unit: add it to `UNITS` and to the group whose label it fits, then run `shard.py check`; it prints the heaviest
   group next to what an automatic split of the same weights would give, so the balance stays visible. If no label
@@ -386,12 +418,17 @@ itself did not succeed. Its log gives the reason in one line.
 | Job | Runner and tools | Steps |
 |---|---|---|
 | `changes` (output `run` = `true`/`false`, `timeout-minutes: 5`) | `ubuntu-latest`; `actions/checkout` with `fetch-depth: 0` (the merge base and the previous tip must be present) | `git diff --name-only` over the range above, matched against `^(src/main/\|\.mvn/\|e2e/)\|^(pom\.xml\|\.github/workflows/e2e\.yml)$`; `echo "run=$run" >> "$GITHUB_OUTPUT"` |
-| `build` (`needs: changes`, `if: needs.changes.outputs.run == 'true'`) | `ubuntu-latest`; `actions/setup-java` (temurin 21, `cache: maven`) | `mvn -ntp -B clean package -DskipTests`; upload artifact `e2e-build` = `target/batch-control.hpi` + `target/classes/` (one build: the classes must be the ones in the hpi) |
+| `build` (`needs: changes`, `if: needs.changes.outputs.run == 'true'`) | `ubuntu-latest`; step "Record the Maven line for the cache key" (`mvn -B -v` major.minor into `target/maven-line.txt`), then `actions/setup-java` (temurin 21, `cache: maven`, `cache-dependency-path` = `pom.xml`, `.mvn/extensions.xml`, `.mvn/maven.config`, `target/maven-line.txt`, `cache-read-only: true`): the same key as `build.yml`, whose checks jobs `build (jdk N)` save the cache; this job only restores it (#177) | Restore the JaCoCo cache; run `e2e/ci/fetch-jacoco.sh` and upload `e2e-jacoco`; `mvn -ntp -B clean package -DskipTests`; upload artifact `e2e-build` = `target/batch-control.hpi` + `target/classes/` (one build: the classes must be the ones in the hpi) |
 | `groups` (`needs: changes`, same `if`, in parallel with `build`; output `matrix`) | `ubuntu-latest`; its `python3` (`shard.py` uses the standard library only) | `python3 e2e/ci/shard.py check` (fails the run on a bad `GROUPS`, writes the group table to the job summary), then `matrix="$(python3 e2e/ci/shard.py matrix)"` and `echo "matrix=$matrix" >> "$GITHUB_OUTPUT"` |
-| `e2e` (`needs: [build, groups]`, `name: e2e (${{ matrix.label }})`, `matrix: ${{ fromJSON(needs.groups.outputs.matrix) }}`, `fail-fast: false`, `timeout-minutes: 90`) | `ubuntu-latest` (Docker and Compose v2 are preinstalled); `actions/setup-python` 3.12 | download `e2e-build` into `target/`; `pip install -r e2e/ci/requirements.txt`; `python -m playwright install --with-deps chromium`; `BC_BUILD=never PY=python e2e/ci/run.sh "$SHARD/$OF"` with `SHARD=${{ matrix.shard }}` and `OF=${{ matrix.of }}`; `if: always()`: `cat e2e/ci/out/${{ matrix.shard }}/summary.md >> "$GITHUB_STEP_SUMMARY"` and upload artifact `e2e-shard-${{ matrix.shard }}` = `e2e/ci/out/${{ matrix.shard }}/` (exec, summaries, step logs, `jenkins.log`, screenshots; keep 7-14 days). The artefacts and directories keep the shard index, so `coverage` does not depend on the labels |
-| `coverage` (`needs: [build, e2e]`, `if: always() && needs.build.result == 'success'`) | `ubuntu-latest`; `actions/checkout` with `fetch-depth: 0` (the merge base must be present); setup-java 21 (to run the JaCoCo CLI) and setup-python 3.12 | download `e2e-build` into `target/`; download `pattern: e2e-shard-*` into `e2e/ci/out/` (without `merge-multiple`: one directory per artifact, `e2e/ci/out/e2e-shard-<k>/jacoco-<k>.exec`); `pip install -r e2e/ci/requirements.txt`; optionally `python -m playwright install --with-deps chromium` and `python e2e/ci/selftest_content.py` (about 10 s); `e2e/ci/fetch-jacoco.sh`; `python e2e/ci/coverage-diff.py --exec 'e2e/ci/out/*/jacoco-*.exec' --base "$BASE" --annotations on` with `BASE=${{ github.event.pull_request.base.sha }}` on pull requests (`${{ github.event.before }}` on a push to main; skip the step when it is all zeros); upload `e2e/ci/out/coverage/` as `e2e-coverage` |
+| `e2e` (`needs: [build, groups]`, `name: e2e (${{ matrix.label }})`, `matrix: ${{ fromJSON(needs.groups.outputs.matrix) }}`, `fail-fast: false`, `timeout-minutes: 90`) | `ubuntu-latest` (Docker and Compose v2 are preinstalled); `actions/setup-python` 3.12 | download `e2e-build` into `target/` and `e2e-jacoco` into `e2e/ci/.cache/jacoco/`; `pip install -r e2e/ci/requirements.txt`; `python -m playwright install --with-deps chromium`; `BC_BUILD=never PY=python e2e/ci/run.sh "$SHARD/$OF"` with `SHARD=${{ matrix.shard }}` and `OF=${{ matrix.of }}`; `if: always()`: `cat e2e/ci/out/${{ matrix.shard }}/summary.md >> "$GITHUB_STEP_SUMMARY"` and upload artifact `e2e-shard-${{ matrix.shard }}` = `e2e/ci/out/${{ matrix.shard }}/` (exec, summaries, step logs, `jenkins.log`, screenshots; keep 7-14 days). The artefacts and directories keep the shard index, so `coverage` does not depend on the labels |
+| `coverage` (`needs: [build, e2e]`, `if: always() && needs.build.result == 'success'`) | `ubuntu-latest`; `actions/checkout` with `fetch-depth: 0` (the merge base must be present); setup-java 21 (to run the JaCoCo CLI) and setup-python 3.12 | download `e2e-build` into `target/` and `e2e-jacoco` into `e2e/ci/.cache/jacoco/`; download `pattern: e2e-shard-*` into `e2e/ci/out/` (without `merge-multiple`: one directory per artifact, `e2e/ci/out/e2e-shard-<k>/jacoco-<k>.exec`); `pip install -r e2e/ci/requirements.txt`; optionally `python -m playwright install --with-deps chromium` and `python e2e/ci/selftest_content.py` (about 10 s); Verify the JaCoCo jars (`e2e/ci/fetch-jacoco.sh`); `python e2e/ci/coverage-diff.py --exec 'e2e/ci/out/*/jacoco-*.exec' --base "$BASE" --annotations on` with `BASE=${{ github.event.pull_request.base.sha }}` on pull requests (`${{ github.event.before }}` on a push to main; skip the step when it is all zeros); upload `e2e/ci/out/coverage/` as `e2e-coverage` |
 | `result` (`name: e2e result`, `needs: [changes, build, groups, e2e, coverage]`, `if: always()`, `timeout-minutes: 5`) | `ubuntu-latest`; no checkout | reads the `needs.*.result` values and `needs.changes.outputs.run`: exit 0 when `changes` succeeded and `run` is not `true`, or when `build`, `groups`, `e2e` and `coverage` are all `success`; otherwise `::error::` with every result, exit 1 |
 
+- JaCoCo (#190): `build` restores the cache keyed by `e2e/ci/jacoco.env` and saves it on a miss
+  after a successful job. Caches saved by a PR run are scoped to its merge ref; a run on `main` can warm
+  the cache for later PRs. The `e2e-jacoco` artifact shares one verified pair within a run, so even a cold
+  cache needs only two downloads before retries, instead of two per shard plus coverage. If those
+  downloads still fail after backoff, the build fails before Maven packaging and no shard starts.
 - Merging: `coverage-diff.py` merges whatever `--exec` matches (one exec per shard, each with two identical sessions)
   with `jacococli merge`; to merge by hand: `java -jar e2e/ci/.cache/jacoco/jacococli.jar merge e2e/ci/out/*/jacoco-*.exec
   --destfile merged.exec` into a file that does not exist yet (`merge` appends to an existing one). A missing shard
@@ -415,8 +452,8 @@ itself did not succeed. Its log gives the reason in one line.
   its mirrors.
 - Secrets: none. `run.sh` writes `e2e/.env` with random passwords and masks them (`::add-mask::`).
 - Durations: on the runner (run 37883661045, the five earlier groups) 19.8-35.0 min per shard job: about 3.2 min of
-  the job's own steps (Jenkins ready after 2.4-2.6 min, image build included), 3.1 min setup, then the units. The seven
-  groups are estimated at 19.7-23.3 min per job ("Job minutes" above, `shard.py check`), the seven in parallel after
+  the job's own steps (Jenkins ready after 2.4-2.6 min, image build included), 3.1 min setup, then the units. The ten
+  groups are estimated at 10-29 min per job ("Job minutes", `shard.py check`), the ten in parallel after
   `e2e build` (under 1 min), then about 1 min for `coverage`. `timeout-minutes: 90` leaves room; `BC_STEP_TIMEOUT`
   (default 2700 s) bounds one step.
 - Independence from the request form: `run.sh` and `shard.py` only start Jenkins, run the listed drivers and judge
@@ -463,7 +500,8 @@ Other profiles:
 | `compose.prefix.yml` | `docker compose -f docker-compose.yml -f compose.prefix.yml up -d --build`; back with `docker compose up -d jenkins` | Jenkins under the context path `/jenkins` (`http://localhost:8080/jenkins/`, Jenkins URL set through `BC_JENKINS_URL`) with the new job page experiment on for every user (`-Dnew-job-page.flag.defaultValue=true`; a user can still turn it off on `/me/experiments/`) (e2e-06) |
 | `compose.jdk25.yml` | `docker compose -f docker-compose.yml -f compose.prefix.yml -f compose.jdk25.yml up -d --build` | The same image built on `jenkins/jenkins:2.568.3-lts-jdk25` (Dockerfile `ARG JENKINS_TAG`), tagged `batch-control-e2e-jenkins:2.568.3-jdk25`; shares the JENKINS_HOME volume, so `down -v` first for a fresh home (e2e-11, R4-1) |
 | `compose.ci-fs.yml` | `BC_CI_FS_DIR=<empty host directory>` with `BC_COMPOSE_EXTRA` (`ci/run.sh`) or as an extra `-f` | `JENKINS_HOME/batch-control` on the host's file system, case-insensitive on default macOS: the S-39-01 premise for `r17/s39.py` P (e2e-17) |
-| `compose.permissions.yml` | extra overlay through `BC_COMPOSE_EXTRA` (`ci/run.sh`): `BC_COMPOSE_EXTRA=$PWD/e2e/compose.permissions.yml BC_UNITS=r27-revert-permissions e2e/ci/run.sh 3/7` | Overall/Manage and Overall/SystemRead switched on by their system properties (`JENKINS_JAVA_OPTS`), as an operator does; without it `r27/revert_permissions.py` switches on what is off through the script console for its pass and says so in its arrangement check (e2e-27) |
+| `compose.permissions.yml` | extra overlay through `BC_COMPOSE_EXTRA` (`ci/run.sh`): `BC_COMPOSE_EXTRA=$PWD/e2e/compose.permissions.yml BC_UNITS=r27-revert-permissions e2e/ci/run.sh 3/10` | Overall/Manage and Overall/SystemRead switched on by their system properties (`JENKINS_JAVA_OPTS`), as an operator does; without it `r27/revert_permissions.py` switches on what is off through the script console for its pass and says so in its arrangement check (e2e-27) |
+| `compose.export.yml` | added by `ci/run.sh` for the shard of `r32-export` (`shard.py compose`); by hand `docker compose -f docker-compose.yml -f compose.prefix.yml -f compose.export.yml up -d --build` | D-89 record export (e2e-32): Jenkins built from `r32/Dockerfile` (the e2e image plus the PostgreSQL API plugin and the MariaDB API plugin 4.0.0, tag `batch-control-e2e-jenkins:2.568.3-export`) with the stack's trust store as `javax.net.ssl.trustStore` (`JENKINS_JAVA_OPTS`) and a second, initially empty JCasC directory `/var/jenkins_export_casc`; `export-certs` (one-shot, `r32/certs.sh`: a CA made for the stack, the server certificates of `export-db` and `export-receiver`, the JDK's cacerts plus that CA); `export-db` (PostgreSQL 17 with `ssl=on`, `r32/pg_hba.conf`: TLS required for TCP, scram-sha-256 for every role but `bc_clear`, which is asked for its password in clear text, a second network alias `export-db-alias` that is not in the certificate, `log_connections`, no published port); `export-receiver` (`r32/ExportReceiver.java` on the e2e image's JDK: https 8443, control port 8001 published on a free 127.0.0.1 port); #220: `export-mysql` (MySQL 8.4.13: the stack's certificate for `export-mysql`, a second alias `export-mysql-alias` not in it, `require_secure_transport`, `mysql_native_password` enabled, the general log, root on the local socket only) and `export-mariadb` (MariaDB 11.4.14 the same way, the ed25519 and PAM plugins loaded, `r32/mariadb-pam` as the PAM service of `bc_pam`). Containers `<BC_CONTAINER>-export-db` / `-export-receiver` / `-export-mysql` / `-export-mariadb`; `down -v` removes the five volumes. Section W's smoke servers are no services (the driver starts and removes them; `ci/run.sh` removes leftovers) |
 | `compose.coverage.yml` | last overlay, after `ci/fetch-jacoco.sh`; normally through `ci/run.sh` (section below) | JaCoCo agent in the Jenkins JVM (`JAVA_TOOL_OPTIONS`), exec file `/var/jenkins_home/jacoco/jacoco-${BC_SHARD}.exec`, own container names `${BC_CONTAINER}-jenkins` / `-mail` so it can run next to the regular stack (use another `-p` project and other `BC_PORT`/`BC_MAIL_PORT`); `BC_JACOCO_AGENT=<absolute path>` when used with another checkout's compose files |
 
 The permission names in `casc/jenkins.yaml` are `BatchControl/<Name>`; if the
@@ -859,6 +897,8 @@ Java 21); under `compose.prefix.yml` it needs `BC_PREFIX=/jenkins`.
 `-e LD_PRELOAD=/usr/local/lib/libfaketime.so.1 -e "FAKETIME=@2026-10-31 14:56:30" -e FAKETIME_DONT_FAKE_MONOTONIC=1
 -e TZ=UTC` and `-Duser.timezone=Asia/Seoul` in `JAVA_OPTS` (the plugin clock is the JVM default zone), no volume for
 JENKINS_HOME, and remove it with `docker rm -f -v`. With `@` each process starts at that time and the clock runs on.
+`r29/faketime.sh` (e2e-29, local only) uses the same image through the overlay `r29/compose.faketime.yml`, with an
+offset file instead of a fixed start time, to move a running controller's clock forward (see the e2e-29 section).
 
 ## e2e-08 driver (`r8/`)
 
@@ -935,7 +975,7 @@ loads and keeps working. Verdicts `PASS h3 <check> {json}` / `FAIL h3 <check> {j
 
 Alone, without a shard: `BC_RELEASED_HPI=... venv/bin/python e2e/h3/upgrade.py` (needs `e2e/.env` and
 `target/batch-control.hpi`; about 2 to 2.5 minutes locally). In a shard: `BC_UNITS=h3-upgrade PY=$PWD/venv/bin/python
-e2e/ci/run.sh 4/7`. Not covered: an upgrade between two different code bases (on 2026-10-31 the release and `main` had
+e2e/ci/run.sh 4/10`. Not covered: an upgrade between two different code bases (on 2026-10-31 the release and `main` had
 the same `src/main`, so today the unit guards the next change), Pipeline jobs, folders, file and secret parameters
 (`r19/restart.py` covers those across a restart), role-strategy, a JCasC-configured Batch Control, retention.
 
@@ -986,8 +1026,207 @@ that entry the same way; Cancel must leave a Batch Control strategy installed (O
 `r27/titles_revert.py`). The rows are judged by `ci/h1_rules.py`
 (driver `destructive`): `destructive-button`, `destructive-dialog`, and `destructive-measured` (each of the six
 controls of `DESTRUCTIVE_CONTROLS` needs a row whose probe resolves). Screenshots `R21-D-<where>-control.png` and
-`-dialog.png`. Alone: `BC_UNITS=r21-reject-color PY=$PWD/venv/bin/python e2e/ci/run.sh 1/7` (about 6 minutes, most of
+`-dialog.png`. Alone: `BC_UNITS=r21-reject-color PY=$PWD/venv/bin/python e2e/ci/run.sh 1/10` (about 6 minutes, most of
 it the shared setup).
+
+## e2e-30 driver (`r30/`): coverage gaps
+
+Written on 2026-12-17 from a coverage-gap audit of `main` a05f81ef (`docs/reports/e2e-21.md`): the plugin methods the
+JaCoCo record of the whole CI suite showed no scenario executing were sorted into reachable by a user (each got a check
+here), not reachable (the report names why and whether `src/test` covers it) and dead code. `r30/lib.py` loads
+`r29/lib.py` with screenshots in `screenshots/run-30/` and rows in `r30/out/`, and adds readers of the store inside the
+container (`records`, `container_file`, `container_ls`, through `docker cp`), the controller log since a moment
+(`log_since`), the plugin's clock (`at_clock` fixes `BatchClock` for one function and always resets it) and the coverage
+dump before a kill (`jacoco_dump`). Every check names its SPEC or decision row and has a guard; each driver arranges its
+own `r30-*` items and accounts in section A and puts back what it changes globally.
+
+| Driver | Unit (group `recovery and gap checks`) | What it proves | Real waits |
+|---|---|---|---|
+| `retention.py` | `r30-retention` | SPEC 12, 4, D-58a (5): retentionMonths 1 saved on the page; the daily work (run through the script console) deletes exactly the month M-2 (runs, changes, incident index and XML, diff patches) and the closed requests, ended windows and closed activation requests last active before M-1, keeps M-1, the current month and a window whose item is changed under it; exact RETENTION records; screens and summaries of both months; a second pass deletes nothing; after the review the window goes; the next run request runs | none: the history of M-2 and M-1 is made by the ordinary flows with the plugin clock fixed in that month |
+| `guard.py` | `r30-guard` | D-58, D-58a (2) (3), D-48, T-GAP-320: a widening of a guarded item's authorization by a Configure holder over HTTP (403, undone, GRANT_VIOLATION) or by a Pipeline `properties` step (undone, notice in the build log) is undone; a widening of a property the item already has is narrowed back to it; the administrator's save stands; the changed items follow a move out of the folder, a save of the folder, its rename on the rename page and a move below it | none |
+| `moves.py` | `r30-moves` | D-59, D-59a, D-40, D-40a, SPEC 9: a move on DELETE + name-restricted CREATE windows is allowed only for an admitted name (refusal names the window and the restriction, recorded) and starts over; CLI `create-job` and `copy-job` under a restricted CREATE window; a backtracking restriction is cut off at 50 ms and refuses (logged) | none |
+| `surfaces.py` | `r30-surfaces` | SPEC 4 (405 for PUT, DELETE, PATCH on every record page, nothing changed), D-66 (the old grants prefill link), security-10 S-02 (a run with 20 parameters on History and in the CSV), D-43 (two long Hangul job names sharing the stored prefix keep their own history), SPEC 5/6 (a Pipeline `properties` step sets job approvers and allowed upstream jobs; section J is red on `main`, see the report), D-47/D-51 (a person's naginator Retry refused and recorded) | none |
+| `role_form.py` | `r30-role-form` | SPEC 2, D-35a, T-GAP-260: "Batch Control: Role-Based Strategy" chosen and saved on Configure Global Security installs the variant with an admin role for the saver; a second save keeps every role and assignment; the strategy before is put back | none |
+| `restart.py` | `r30-restart` (`last`, first step) | D-51a, S-22-03: 23 refused Retry attempts by one person give 20 records, one summary and, at a graceful shutdown, one closing count of the last two; D-58c, S-31-03: a run replayed under a window is listed under the job's new name after a rename and after the restart (together with a replay made after the restart before any page read the index), and stays refused to the requester | a graceful restart |
+| `crash.py` | `r30-restart` (`last`, second step) | SPEC 4, 7 (#200, #202): SIGKILL within a second of an approval, before core saved `queue.xml`: the recovery queues the approved run once, its timeout counted from the recovery, and it runs once; a request whose queue item was cancelled is not resubmitted and expires (D-72b (7)); a kill around a build's start never runs it twice | 75 s of downtime per kill, three boots |
+
+`crash.py` dumps the coverage through the script console before each kill (a killed JVM writes no exec file) and
+retries the held case with a new job, at most three times, when core happened to save `queue.xml` before the kill.
+`restart.py` adds the account `r30-rb` through the script console again after the restart (JCasC re-applies the
+strategy at the start). `role_form.py` keeps the strategy before as XML in a system property and installs it again in
+its cleanup, also after a failure. Alone, on a fresh stack: `BC_UNITS=r30-retention,r30-guard,r30-moves,r30-surfaces,
+r30-role-form,r30-restart PY=$PWD/venv/bin/python e2e/ci/run.sh 9/10` (without spaces after the commas).
+
+## e2e-29 driver (`r29/`): core-flow gaps
+
+Written on 2026-11-26 from a coverage inventory of the CI suite against SPEC 5-8 and 6a (time-limited permission
+windows T1-T10, run approval R1-R12, three more X1-X3): only the rows CI asserted in part or not at all got a check.
+`r29/lib.py` loads `r24/lib.py` with screenshots in `screenshots/run-29/` and rows in `r29/out/`. Every check names its
+inventory row (`[T2]`, `[R5]`) and has a guard. Each driver arranges its own items and accounts in its section A and
+puts back the global settings it changes (lead time, approver list, admin self-approval, node label, switches).
+
+| Driver | Unit (group `core windows and runs`) | Rows | Real waits |
+|---|---|---|---|
+| `windows.py` | `r29-windows` | T1 boundary (continuous checks across `expiresAt`), T2, T3 + X3 + R9 (a CREATE window's job: lock, timer never runs while not activated), T4 (revocation by the very next check, recorded), T6 (GRANT_EXPIRING not early, exactly once), T8 (self-approval rules of window requests; an administrator's self-approval recorded, #182), T10 (durations), #184 (an approval whose window file cannot be written leaves its request pending) | four one-minute windows together, the T6 timeline in a background thread (REST only), two cron ticks |
+| `runs.py` | `r29-runs` | T7 (a running build survives switch toggles, a configuration save and a window's expiry), R4, X1 (approver with Discover or nothing), R5 (approve/approve and approve/cancel races, three rounds each), R12 + X2 (deleting a job with a queued approved run; the re-created job is not activated), R11 (an approved run held in the queue past the timeout runs once) | a 120 s build, the queue hold of 130 s, one pass after the build |
+| `restart.py` | `r29-restart` (`last`) | T5: a window that expired while Jenkins was stopped is refused at the first check after the start; a running window still confers | the window's rest (about a minute) plus a boot |
+| `faketime.py` | none: local only | T9, R7: pending run, window and activation requests expire after `pendingTimeoutHours` (1) on the real clock path | about four minutes plus a boot |
+
+Section Y of `windows.py` (an administrator's self-approval of a window request stores `selfApproved=true` and its
+request page shows the row "Self-approved" "Yes", SPEC 2; guard: a request approver-1 decides has neither) was red on
+main until the fix of #182, which made it part of the unit `r29-windows`: the unit runs `windows.py` without arguments,
+every section in the driver's order. `windows.py Y` runs it alone (section A first).
+Section F (#184: an approval whose window cannot be written is all or nothing) makes `batch-control/grants/` and its
+files unwritable around one approval at a time, as `r23/record_writes.py` does with `changes/`: `docker exec -u root`
+chmod 555 on the directories and 444 on the files, proved by a new file and an append refused to user `jenkins`, the
+exact modes put back after the approval (and in the cleanup). approver-1's REST approve of `w29`'s window request and
+the administrator's Approve of its own (as Y) are then refused, and each request is still PENDING as stored before, with
+no decider, comment, `selfApproved` or window, `w29` is refused the job's configure page and gets no APPROVED mail. The
+guard approves both again once the directory is writable: APPROVED with the new comment, the window open (`w29`'s
+configure page 200), one APPROVED mail, "Self-approved" "Yes". F was red on main until the fix of #184 (the request
+stored APPROVED with no window and no longer approvable) and runs last, after Z has joined the T6 thread, which
+approves windows and writes their files. `windows.py F` runs it alone (section A first).
+`windows.py` adds the accounts `w29` (RequestGrant only) and `r29-dual` (Request, RequestGrant, Approve; on the approver
+list only during its run) through the script console, so it must run before anything that restarts Jenkins in the
+same shard. `runs.py` puts the label `r29-nowhere` on the built-in node for one section and takes it off again.
+Alone, on a fresh stack: `BC_UNITS=r29-windows,r29-runs,r29-restart PY=$PWD/venv/bin/python e2e/ci/run.sh 8/10`.
+
+`faketime.py` needs a controller whose clock it can move, so it is not a CI unit. `r29/faketime.sh` builds the e2e
+image and its libfaketime variant (`faketime/Dockerfile`), starts a fresh stack with JCasC only (no CI setup, so
+`pendingTimeoutHours` stays 1) as compose project `bc-r29-ft` on ports 18090/18035 (`BC_PORT`, `BC_MAIL_PORT`), runs
+the driver and removes the stack and its volume (`BC_KEEP=1` keeps it):
+`PY=$PWD/venv/bin/python e2e/r29/faketime.sh`. libfaketime reads the offset from `r29/out/faketime/rc`, re-read at most
+once a second (`FAKETIME_CACHE_DURATION=1`); the driver writes `+3900` into it, so the controller's wall clock jumps 65
+minutes while the monotonic clock (Jenkins' timers) stays real. Nothing in JENKINS_HOME is edited.
+
+## e2e-32 driver (`r32/`): record export (D-89)
+
+Written on 2026-12-21 for D-89 (SPEC 14, the nine "(D-89)" criteria; `docs/DESIGN-RECORD-EXPORT.md` sections 4 to 12;
+report `docs/reports/e2e-24.md`), for what the JenkinsRule rows T-14-01..63 cannot show: a real PostgreSQL with TLS, a
+real https receiver, real container stops, a SIGKILL and a person in the browser. Extended the same day for #220
+(design 11a, sections P to W, the e2e-only rows T-14-125..128): real MySQL and MariaDB servers, which the JUnit rows
+T-14-97..124 replace with an embedded MariaDB. `r32/export.py` loads `r30/lib.py`
+through `r32/lib.py`, with screenshots in `screenshots/run-32/` and rows in `r32/out/export.jsonl`. It needs the stack
+of `compose.export.yml` (table "Other profiles" above); `ci/run.sh` starts it for the `record export` group by itself.
+
+Every verdict reads two sides. One is the database (`docker exec <container>-export-db psql -U postgres`, over the
+local socket, reading only, so no connection of the driver counts as Jenkins') or the receiver's log
+(`/_ctl/log`). The other is Jenkins' own files: every complete line of `runs/`, `changes/` and `export/outbox/` with
+the event id that design section 6 gives it (`<stream>/<month>/<offset>-<sha256 of the line>[:8]`), and every entity
+of the store, or the page as a person sees it. A target's rows are compared with the lines its start point puts in
+scope: each line's event id once in `bc_event`, no row without a line, no stream position twice, every run and change
+id in `bc_run` / `bc_change`, a `bc_run` row under each run line's event id (the table is keyed by event since e2e-24
+F-2), and each entity's current row with the store's status (`compare` in `r32/lib.py`).
+
+What is arranged through the script console or `psql` is said where it happens: the roles and schemas (as a DBA
+would), the credentials (scope System, as USER-GUIDE step 2 says; one of scope Global for the warning), the jobs, the records of two earlier months (the plugin clock fixed in that month, as
+`r30/retention.py` does), targets the browser does not add (`setExportTargets`, as a script or JCasC would), the
+retention period and the retention work started at once.
+
+| Section | What it checks |
+|---|---|
+| A | the "Record export" entry (Incidents and retention, after Retention period: the first D-89 check, red on `main`); no target: no export directory, no connection; Add target offers exactly Database (PostgreSQL), Database (MySQL / MariaDB) and Webhook, in that order (#220: the image has the MariaDB API plugin); the new block's defaults and its retained months; the Credentials field warns about a credential of scope Global and not about one of scope System (security-42); Test connection (verify-full, "Tables: none yet", nothing written); Save: the 13 tables of the shipped DDL at version 1, one CONFIG_CHANGE naming the target and its start point, no password or JDBC URL in the record, the page or the log, and no host, database or credential id in the record (design 8: "field names only"); every record in `bc_main` once; `bc_source`; the connections used TLS |
+| B | requester, approver-1 in the browser: `bc_run_request`, `bc_request_transition` (PENDING by the requester, PENDING->APPROVED by approver-1, ->EXECUTED), `bc_run` joined by `run_request_id`, "who approved run X" in SQL; a rejection; a window approved and revoked (`bc_grant`); a job deleted and created again: both runs `#1` in `bc_event` and in `bc_run`, each under its own event id (`bc_run` keyed by `(instance_id, event_id)`) |
+| C | a CONFIGURE with a password parameter default: `has_diff` true, `diff` NULL without the option; the masked diff and the console tails in a second schema with it; the whole database dump holds no password value, no encrypted secret and no database password |
+| D | `docker stop` of PostgreSQL: a save and a run request as fast as with it up, a decision runs, "Not delivered" with a fixed failure kind after three batches and "Failing for <length>" (not stopped), the behind monitor's line; `docker start`, Retry now in the browser: caught up at once, every record exactly once |
+| F | three targets added in one save (Everything retained, From M, From now): exactly the records and entities each must have; the radios gone after Save, the sentence names the start point |
+| G | Test connection with the tables' owner (a warning naming DELETE and TRUNCATE on every table and UPDATE on `bc_event` and the history tables, security-42), a role without UPDATE (each of the seven current tables named) and one without CREATE on an empty schema; the latter saved: "Not delivered" (SQL state 42501), nothing lost, caught up after the DBA's GRANT; on tables made from the shipped DDL: `bc_writer` with exactly design section 11's rights (USAGE; SELECT on every table; INSERT on every table but `bc_schema_version`; UPDATE on the current tables): Test connection says it may write and it delivers exactly once (e2e-24 F-4, F-5); `bc_nover` (no SELECT on `bc_schema_version`): Test connection names it; `bc_nosel` (no SELECT on `bc_event`): Test connection names it, saved "Not delivered" (42501), after the DBA's GRANT Test connection says it may write and Retry now catches up exactly once |
+| H | verify-full to `export-db-alias` (not in the certificate): SQL state 08006; verify-ca and require connect and deliver over TLS; `bc_clear`, whom `r32/pg_hba.conf` asks for a clear-text password: SQL state 08004 and no authorised connection (security-42); `disable` to a non-loopback host refused on Save with the reason shown, nothing stored |
+| I | a target with its own role (`bc_i`, so the server log tells its connections apart), `bc_schema_version` 2: the target stops naming both versions and says it is stopped until Retry now, a save or a restart; the behind monitor lists it before three failures; nothing written; no connection of `bc_i` for 30 s (server log, `pg_stat_activity`); Retry now in the browser makes exactly one connection and the target is stopped again; back to 1: delivers exactly once |
+| J | the webhook's credential checks warn about scope Global and accept scope System; a webhook target: refusals (no signing secret, `http` to a non-loopback host; names with a space, a leading `.`, a Windows device name, another target's name in other case); 401 with a wrong secret at the receiver, sent again, "Not delivered"; the body of design section 6 signed (checked by the receiver and by the driver); 503 then 204 after the 2 s backoff; 429 with `Retry-After: 7` honoured; Send test batch: `HTTP 204`, `export-test`, `"events": []`; no URL or secret on the page or in the log |
+| L | the Resend dialog on a database target from M-1: one CONFIG_CHANGE "resend from M-1", no row rewritten or duplicated; `exportResend` over REST to the webhook: its M-1 events arrive; 400 and 404 refusals |
+| N | `manager` (BatchControl/Manage): the read-only table (a PostgreSQL target's kind reads "Database (PostgreSQL)" since 3a2e9728), no input, no credential id or secret in the HTML; `exportRetry`, `exportResend`, `testConnection`, `sendTestBatch` answer 403 and change nothing; GET 405 and no crumb 403 for the administrator |
+| M | a paused target that misses new M-2 records holds M-2 at retention 1: only M-2 is named held, and only once retention is 1 month (a month is named held only when it is older than the retention period, SG-D89-11); the block's "Holding retention for M-2.", and the line under Retention period and the monitor's item say the same sentence ("Retention is keeping M-2 for record export target m-held, which has not received it yet."); the retention work keeps M-2; removing it (the dialog names M-2 and says the tables stay) releases the hold at the next run, and the database keeps its M-2 rows |
+| K | (graceful restart) a target's cursor file deleted and its role unable to log in while Jenkins is down, and a JCasC file (`/var/jenkins_export_casc/export.yaml`) adding `casc-db` From M: the position-lost monitor names the target and the oldest retained month, no CONFIG_CHANGE; read with the plugin clock fixed in M+1 at 1 month's retention (no retention work runs), every stored month before M is held for that target only; `casc-db` delivers without a UI save; every other target kept its start point; the role back: caught up without a duplicate |
+| E | (SIGKILL) a burst of run requests while the targets deliver, `docker kill -s KILL`, `docker start`: every target caught up, every record exactly once, every accepted request in the database, `casc-db`'s start point not applied again |
+| U | U+0000 in a build parameter: the stored run record keeps it (stored as before D-89, SG-D89-04); every database target delivers the run with U+FFFD in its place in `bc_run` and `bc_event`, under the event id of the line as stored (last: before security-42 it stops every database target) |
+| P | (#220, design 11a) MySQL 8.4 and MariaDB 11.4, arranged as a DBA would (root over each server's local socket): on MySQL the tables of `bc_my84` made by the owner's run of the shipped `ops/sql/mysql/V1__tables.sql` (as the plugin in the controller carries it, `${collation}` = `utf8mb4_0900_bin`) and `bc_writer` (`caching_sha2_password`) with exactly design 11's rights; on MariaDB `bc_owner` with all rights on the empty `bc_mdb`. In the browser: the new block (title, "New target...", port 3306, verify-full, a Database field and no Schema field); Test connection for each ("Tables: version 1; this account may insert and update them, and may not delete or change past rows." / "Tables: none yet; this account may create them in database bc_mdb."), writing nothing; `my84`, `mdb114` and the PostgreSQL comparison target `pg-cmp` saved at once (Everything retained): one CONFIG_CHANGE naming the three and their start point and no setting value, "Delivering", no password or JDBC URL in the page or the log, 13 tables at version 1 on both servers, every login over TLS (the servers' general logs) |
+| Q | an approval flow, a rejection and a configuration change: on both servers `bc_run_request`, the transitions with their actors, "who approved run X" in SQL, the rejection and `bc_change`; every table holds the same rows as `pg-cmp` (every column, times to the microsecond, JSON by value; left out: when a row was written, a snapshot's read time); every text column in `utf8mb4_0900_bin` (MySQL, T-14-125) or `utf8mb4_nopad_bin` (MariaDB); on MySQL a value differing only by case or by a trailing space is another value |
+| R | `docker stop` of MySQL: a save, a run request and an approval; the block says "Not delivered ... Last failure: <fixed text> ..."; `docker start`, Retry now in the browser: caught up (the restarted server's empty `caching_sha2_password` cache makes it the full authentication, over verify-full), every record exactly once (`my_compare`), the same rows as `pg-cmp` |
+| Y | (after e2e-24 "Not covered") with `my84`, `mdb114` and `pg-cmp`: `docker stop` of MariaDB (mdb114 "Not delivered" with a fixed text and not stopped; a run request filed, approved and run meanwhile reaches my84 and pg-cmp); `docker start`, Retry now: caught up with that request, the same rows as pg-cmp. A SIGKILL of Jenkins under a burst of run requests, with the JCasC file rewritten from the current targets first (so the boot applies `my84` and `mdb114` through the `mysql` symbol: the same settings and cursors, no CONFIG_CHANGE): all three caught up, every accepted request in both databases, exactly once, the same rows as pg-cmp. Resend from M-1 on all three: one CONFIG_CHANGE each; each server's general log shows an INSERT into `bc_event` for every M-1 and M line sent before (the history writes answered with 1062, "already there"); no event row rewritten (`written_at` kept) or added twice; the same rows as pg-cmp |
+| T | (T-14-127, T-14-128, after e2e-24 F-10 and design 11a as amended in fbb5e46d) MySQL 8.4 with its default `authentication_policy` `*,,`: `caching_sha2_password` with require in the browser (the TLS mode field warns that MySQL needs verify-full; Test connection refused, naming `caching_sha2_password` and why); saved, it and the targets of `caching_sha2_password` with verify-ca and of `mysql_native_password` with require and verify-ca are "Not delivered" with that fixed text, make no table and no login (general log; a login counts when its thread then ran a statement: MariaDB logs every login it tries); Test connection of both accounts with verify-ca and require refused, with verify-full connected. Delivering: `mysql_native_password` with verify-full, the loopback twin (127.0.0.1 through `r32/Forward.java` in the Jenkins container, `caching_sha2_password`, require), MariaDB `ed25519` with require (Test connection in all three modes); MariaDB's `mysql_native_password` account connects with verify-ca and require. The PAM account (`r32/mariadb-pam`, whose `pam-log.sh` writes down every password a client sends; the server asks through `dialog`) in all three modes and MySQL's `sha256_password` are refused naming the method, a saved PAM target is "Not delivered" the same way, and the PAM server never receives the password (the server's own client's does appear: the probe works); verify-full to `export-mysql-alias` (not in the certificate): the fixed TLS text in Test connection and on the saved target |
+| V | (T-14-126) another session holds `bc_event` (`LOCK TABLES ... WRITE`) for 45 s on both servers: each batch fails 30 to 42 s after the change (the session's 30 s limit, not the 60 s socket timeout or the server's default of a year), with a fixed text, is sent again once the lock is gone, and the change is in each database once |
+| X | `manager`: the read-only table names "Database (MySQL / MariaDB)" for `my84` and `mdb114` and "Database (PostgreSQL)" for `pg-cmp`; no host, database, schema, credential id or password in the HTML |
+| W | the short pass: MySQL 9.7 (`caching_sha2_password`, verify-full), MariaDB 10.11 (`mysql_native_password`, verify-full) and MariaDB 11.8 (`parsec`, require), started by the driver on the stack's network (`docker run`, data on tmpfs, the stack's certificates, label `bc-r32-smoke=1`): Test connection in the two other modes (MySQL 9.7 refused with verify-ca and require, naming `caching_sha2_password`; the MariaDB accounts connect); each target creates the 13 tables at version 1 in the flavour's collation and delivers a new run of `r32-cfg`; the containers are removed (also by the cleanup and by `ci/run.sh`) |
+| Z | cleanup (always): W's containers first, retention 24, the plugin clock reset, pending r32 requests cancelled, open r32 windows revoked, the JCasC file, the targets and the r32 credentials removed, the forwarder stopped |
+
+`export.py DL` runs the named sections (A first and the cleanup last are always added); the default order is
+A B C D F G H I J L N M K E U P Q R T V X W (the restart and the kill near the end; U last of the PostgreSQL and webhook
+part; the MySQL / MariaDB sections after it, P first: each later one needs P's targets). `export.py PQRTVXW` runs the
+MySQL / MariaDB part alone (with A); under `ci/run.sh`, `BC_R32_SECTIONS=PQRTVXW` does the same on a fresh stack (it stands for the argument). With a build before D-89 (`main`), A's
+first check fails, A stops and every other section is skipped at once with one FAIL line each. `BC_R32_DOC_IMAGES=1` (local, with
+Pillow) also writes the `docs/images/record-export-*.png` images of the user guide. Alone, on a fresh stack:
+`BC_UNITS=r32-export PY=$PWD/venv/bin/python e2e/ci/run.sh 11/11`. Again on a stack that run kept (`BC_KEEP=1`):
+`BC_BASE=http://localhost:18080/jenkins BC_MAIL_PORT=18025 BC_CONTAINER=bc-cov-11 venv/bin/python e2e/r32/export.py`;
+a rerun first removes the targets of the earlier run, so its A says "no export directory" is false there (the
+directory stays from the first run).
+
+`r32/guide.py` (#220, e2e-24 "USER-GUIDE MySQL steps, run as written") runs the setup of `docs/USER-GUIDE.md` "MySQL
+and MariaDB targets" as an administrator copies it: it reads the section's code blocks and quoted answers at run time
+(so the guide as it is now is what runs), substitutes only the guide's placeholders (host, `root` -> an administrator
+`dba@'%'`, `203.0.113.10` -> the controller's address, `change-me`, `audit-db-ca.crt` -> the stack's CA), and runs
+each server's lines with its own client (MySQL 8.4's `mysql`, MariaDB 11.4's `mariadb`, each in a container on the
+stack's network) against `export-mysql` and `export-mariadb`: CREATE DATABASE, the bash block (unzip on the
+controller, the guide's `sed` with GNU and the host's sed, the client lines with their TLS options, which must fail
+with a wrong CA and with a host name outside the certificate), the script and its rerun, CREATE USER (MariaDB: ed25519
+with INSTALL SONAME, also on a stock MariaDB 11.4 container), the 13 GRANTs and SHOW GRANTS; then in the browser the
+targets with the guide's field values, Test connection against the answer table, the owner route's four steps, one
+approved run into `bc_run`, and logger `org.mariadb.jdbc` at FINE and FINEST. It needs a stack without a database `audit` (fresh, or
+after `down -v`), about 40 s: `BC_BASE=http://localhost:<port>/jenkins venv/bin/python e2e/r32/guide.py`. Rows in
+`r32/out/guide.jsonl`, shots `screenshots/run-32/R32G-*.png`; it removes its client and stock containers, the targets
+and the `r32g-` credentials, not the databases.
+
+## e2e-31 driver (`r31/`): chat and webhook channels (D-88)
+
+Written on 2026-12-18 for D-88 (issue #207, SPEC 13 criteria "(D-88)"), from what the JenkinsRule rows T-13-24..100
+cannot show: a person driving the credentials UI and the channel list, the read-only view, the three roles' flow in a
+browser, and what a receiver on another host gets from a real controller. `r31/channels.py` loads `r29/lib.py` with
+screenshots in `screenshots/run-31/` and rows in `r31/out/r31.jsonl`; each check names the task item it covers (`[1]`
+setup, `[2]` read-only, `[3]` flow, `[4]` injection, `[5]` failures, `[6]` no channel, `[JCasC]`).
+
+The mock receiver (`r31/Receiver.java`) is a plain HTTP/1.1 server run by the e2e image's own JDK (`java
+Receiver.java`), so no other image is pulled. The driver starts it as the container `<jenkins container>-r31-receiver`
+on the Jenkins container's compose network under the alias `r31-receiver`, with its port published on a free
+127.0.0.1 port for the control calls, and removes it at its end (`ci/run.sh` removes it too, before the network, when a
+step was killed). It records every delivery (method, path, headers, the raw body) and every accepted TCP connection
+with its remote address, and answers the status set per path prefix (200 by default; the Teams path 202, as Workflows
+does; 500 on demand) with a body Jenkins must never show. A rule can also hold the answer (`hold`, in ms, until
+`/_ctl/release`): the delivery is recorded and the connection stays open without an answer, a receiver that took the
+request and does not answer (section K). Every webhook URL holds the marker `E2E31URL`, which no page, log line or
+JENKINS_HOME file may contain.
+
+| Section | What it checks |
+|---|---|
+| A | arrangement: the receiver, folders `r31-pay`, `r31-other`, `r31-flaky` with approval-required jobs, the account `r31-inj` (Request, no Build) |
+| B | eight Secret text credentials created through Manage Jenkins > Credentials (seven System, one Global) |
+| C | no channel configured: a request is created, mailed and cancelled, and the receiver sees no connection from the Jenkins container (green on `main` too: D-12) |
+| D | six channels of the four types added on the Batch Control page; Escape closes the "Add channel" menu and leaves the focus on its button (T-E2E-90); the credential list names `<id> (<description>)`; the Global-scope warning; a credential added with the field's **Add** button and the dialog's default scope is offered, not selected, and warns at once, every fill and check call a POST (T-E2E-92); the event boxes carry the channel titles; Send test message per type (`HTTP 200`, Teams `HTTP 202` "accepted by Teams"); the generic sample signed; no `<events>` stored for a default subscription; a duplicate name marked under both Name fields while typed, refused (400) naming both positions, marked again on the re-shown page, cleared by deleting one (T-E2E-89); every field kept after a reload; Manage Jenkins > System shows the list and its unchanged save keeps it |
+| E | `manager` (BatchControl/Manage): the read-only table with the channel titles, no inputs, names, ids and folders on one line at 1280 px and the table scrolling in its own box at 760 px (T-E2E-91); their save and a crafted POST of a changed list (Playwright rewrites the form's `json`) keep `<notificationChannels>` byte for byte; so does the administrator's partial `configSubmit` from `curl` (only `retentionMonths`) |
+| F | requester, approver-1, approver-2 in the browser: create, approve, reject, cancel, and a re-route over REST (`changeApprover`); folder routing; one delivery per subscribed event; job, display names, decider or canceller, link, reason only where included; the channel titles ("New request awaiting a decision", "Request routed to new approvers") in each type's title place, none saying "your decision", while the e-mail keeps its own; the D-38a notice; the generic signature checked with the USER-GUIDE's own `is_authentic()` (read from `docs/USER-GUIDE.md`); the approved run executed |
+| G | `r31-inj`'s full name and reason with `<!channel> @here <at>x</at> https://evil.example www.evil.example a@b.example` and U+202E, typed in the request form: Slack only `plain_text` and `rich_text` `text` elements (never the fallback), `unfurl_*` false; Teams `<` + U+2060; Google Chat HTML-escaped; U+2060 inside the addresses; no bidi control in the chat payloads; the raw values in the generic webhook |
+| H | three deliveries answered 500 (three attempts each, 2 s and 10 s apart under one delivery id); the Manage Jenkins warning names the channel and `HTTP 500`, the page source has no URL, its time is in the plugin clock's zone with the same zone name as the request page; an unchanged save keeps the warning; the next success clears it; the container log has the WARNING lines and no URL |
+| K | the receiver holds its answer on `r31-fail`'s path: one request gets exactly one attempt in 25 s (no retry after the 10 s request timeout) and the log says `timed out`; then three requests, the first held and two queued behind it, while the administrator re-points `r31-fail` to another credential under the same name and saves: neither URL receives the two queued ones, the log names each drop, and a later request reaches the new URL once |
+| M | `r31-other-url` deleted on its credential page (More actions, Delete credential): `r31-other`'s list shows `r31-other-url (not found)` first and selected, with the "not found" warning; the credential is put back; then the administrator deletes every channel in the browser and saves: the page sends `notificationChannelsShown` without `notificationChannels`, and the list is empty |
+| J | the USER-GUIDE's "Configuration as Code" block applied as written (the `${...}` values as system properties, through `ConfigurationAsCode.configureWith`, which merges it with the container's own `casc/jenkins.yaml`, as an operator's reload does): its credentials and channels, the other Batch Control settings as the merged files say, then a delivery to its unfiltered channels, signed with its secret. The re-applied container file resets the authorization strategy and the CI arrangement's `pendingTimeoutHours` 24, and the block replaces the system credentials: all three are put back after it |
+| L | the container log and every JENKINS_HOME file (plugins, war, coverage data excluded) hold no URL marker and no signing secret (a negative check: green on `main` too) |
+| Z | cleanup (always): channels emptied, credentials and retention put back, pending requests cancelled, receiver removed (`BC_R31_KEEP=1` keeps everything) |
+
+Against `main` (no channel feature), A, B and C pass, and so do L, F's core-flow check (the approved run ran) and G's
+premise; every D-88 check fails (2026-12-18: see `docs/reports/e2e-22.md`).
+
+`channels.py DF` runs the named sections (A first and the cleanup last are always added); the default order is
+A B C D E F G H K M J L. Sections D and later need B's credentials, and F to M need D's channels (K re-points
+`r31-fail`, M deletes them all; J brings its own). `BC_R31_DOC_IMAGES=1` (local, with Pillow) also writes
+`docs/images/chat-channel.png`, `chat-channels-read-only.png` and `chat-channel-warning.png` during D, E and H.
+Alone, on a fresh stack: `BC_UNITS=r31-channels PY=$PWD/venv/bin/python e2e/ci/run.sh 10/10` (about 3 minutes after
+the setup; against `main` about 13, because every delivery wait runs out). Again on a stack that run kept
+(`BC_KEEP=1`): `BC_BASE=http://localhost:18080/jenkins BC_MAIL_PORT=18025 BC_CONTAINER=bc-cov-10 venv/bin/python
+e2e/r31/channels.py` (without `BC_CONTAINER` on the plain `docker-compose.yml` stack, container `batch-control-e2e`).
+
+Against `dabfb1ca`, the branch before the D-88 UX follow-up and the code-review fixes (2026-12-18, e2e-23), the new
+checks fail where the old build does what they say it must not (PASS 71 / FAIL 34, about 7 minutes); the guards and
+the D-88 checks of e2e-22 pass, apart from six in F that find a chat payload by the new event titles (see
+`docs/reports/e2e-23.md`).
 
 ## e2e-16 driver (`r16/`)
 
@@ -1098,7 +1337,7 @@ inheritance (administrators only) and the top-level jobs the disk scenarios remo
 
 `compose.ci-fs.yml` puts `JENKINS_HOME/batch-control` on a host directory (`BC_CI_FS_DIR`, empty at the start), which on
 macOS with Docker Desktop is case-insensitive, for the S-39-01 premise:
-`BC_CI_FS_DIR=<empty dir> BC_COMPOSE_EXTRA=$PWD/e2e/compose.ci-fs.yml BC_UNITS=r17-s39 e2e/ci/run.sh 1/7`.
+`BC_CI_FS_DIR=<empty dir> BC_COMPOSE_EXTRA=$PWD/e2e/compose.ci-fs.yml BC_UNITS=r17-s39 e2e/ci/run.sh 1/10`.
 
 ## e2e-15 driver (`r15/`)
 

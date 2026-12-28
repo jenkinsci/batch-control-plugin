@@ -5,6 +5,7 @@
     shard.py check                      check GROUPS (every unit in exactly one group, ...) and print the groups
     shard.py matrix                     the GitHub Actions matrix of the groups as JSON (after the same check)
     shard.py label <k>/<N>              the label of group k
+    shard.py compose <k>/<N>            the compose overlays group k's units need (Unit.compose), absolute paths
     shard.py plan <k>/<N> [--json]      the units and steps shard k of N (= group k) runs
     shard.py plan-all [N]               every group with its estimated duration
     shard.py run <k>/<N> --out DIR      run shard k of N against $BC_BASE, write DIR/summary.{json,md}
@@ -71,8 +72,11 @@ JOB_OVERHEAD = 3.2
 
 
 class Unit:
-    def __init__(self, name, weight, steps, last=False, doc="", group=None):
+    """`compose`: compose overlays (paths relative to e2e/) the unit's stack needs on top of the three every shard
+    starts with; ci/run.sh adds the overlays of its shard's units (`shard.py compose <k>/<N>`)."""
+    def __init__(self, name, weight, steps, last=False, doc="", group=None, compose=()):
         self.name, self.weight, self.steps, self.last, self.doc, self.group = name, weight, steps, last, doc, group
+        self.compose = list(compose)
 
 
 def crawl_unit(role, weight):
@@ -477,13 +481,22 @@ UNITS = [
              "nothing of the revert on Manage Jenkins > System and the Batch Control page, no Advanced control, the "
              "administrator-only sentence where the section is shown, 403 on the endpoint; a save of System by an "
              "Overall/Manage holder changes neither the strategy nor the Batch Control settings"),
-    # e2e-25 #41 (Wave C-UI). r25/breadcrumb_menu.py arranges its own folder, job and accounts (r25-team, r25-folder-*)
-    # and cancels the folder requester's pending request at its end.
-    Unit("r25-breadcrumb-menu", 0.6, [("r25-breadcrumb-menu", py("r25/breadcrumb_menu.py"))],
+    # e2e-25 #41 (Wave C-UI), #120. r25/breadcrumb_menu.py arranges its own folder, job and accounts (r25-team,
+    # r25-folder-*) and cancels the folder requesters' pending requests at its end.
+    Unit("r25-breadcrumb-menu", 0.9, [("r25-breadcrumb-menu", py("r25/breadcrumb_menu.py"))],
          group="crawls and multibranch",
          doc="e2e-25 #41: the Batch Control context menu lists exactly the tab bar's sections for a requester with "
              "Request on one folder only (JSON and the breadcrumb dropdown); guards: admin, approver-1, and no menu for "
-             "nobc and a folder requester without requests of their own"),
+             "nobc and a folder requester without requests of their own. #120 (D-38b): a folder-only requester files "
+             "Request Run through the job page dialog and lands on their own request page with 200"),
+    # e2e-27 D4 (Wave D, #7, D-86). r27/admin_checks.py arranges its own item (r27-q"x'y) and a window it revokes; it
+    # dismisses both Batch Control monitors and reverts the strategy, and enables the monitors and restores the Batch
+    # Control strategy again (also in its cleanup); it switches change control off for one section and on again.
+    Unit("r27-admin-checks", 0.6, [("r27-admin-checks", py("r27/admin_checks.py"))], group="admin and role strategy",
+         doc="e2e-27 D4: the overview's 'Administrator checks' section (Administer only) lists both monitors' findings "
+             "with remedies, also while the monitors are dismissed through the UI; Mark as reviewed and migrate work "
+             "from it; the monitors link to it; UX-2 missing strategy warned once; nobody else (auditor included) sees "
+             "it; with no finding one line says there is nothing to report"),
     # e2e-22 R3-04 (bug-hunt batch B). r22/grant_monitor.py arranges its own item (r22-monitor) and holds the GrantService
     # monitor for 10 s from the script console while the requester's REST requests run; REST only, no screenshot.
     Unit("r22-grant-monitor", 0.3, [("r22-grant-monitor", py("r22/grant_monitor.py"))],
@@ -511,6 +524,139 @@ UNITS = [
          doc="#31: Deploy Plugin with the built .hpi on a clean controller without plugins installs Batch Control at the "
              "build's version and resolves cloudbees-folder, ionicons-api and caffeine-api from the update center; after "
              "a restart all are active and /batch-control/ answers; guard: none was there before"),
+    # e2e-31 (D-88 chat and webhook channels, issue #207). r31/channels.py starts its own mock webhook receiver
+    # (r31/Receiver.java run by the e2e image's JDK, a container on the shard's compose network, removed at its end and by
+    # run.sh), creates its credentials through the credentials UI, its folders and jobs (r31-*) and the account r31-inj,
+    # and at its end empties the channel list, puts the system credentials, the authorization strategy and the settings
+    # it changes back (its JCasC section re-applies the container's casc/jenkins.yaml) and cancels what it leaves
+    # pending. It needs no `last`. Its own group, the tenth: no group's label fits, and the two groups with room, "core
+    # windows and runs" and "recovery and gap checks", say something else. Weight: a fresh local stack through
+    # ci/run.sh (2026-12-18, MacBook, Docker Desktop): 106 s, counted as 2.0 for the runner; with the e2e-23 sections K
+    # and M and the D-88 UX checks (the same day and machine) 160 s, counted as 3.0.
+    Unit("r31-channels", 3.0, [("r31-channels", py("r31/channels.py"))], group="chat and webhook channels",
+         doc="e2e-31 D-88: an administrator adds Secret text credentials through the credentials UI and the four channel "
+             "types on the Batch Control page (Global-scope warning, a test message per type, duplicate name refused, "
+             "every field kept after a reload, Manage Jenkins > System round trip); a BatchControl/Manage holder gets "
+             "the read-only table and neither their save nor a crafted POST changes the stored list; requester, "
+             "approvers and canceller in the browser: folder routing, one delivery per subscribed event, names, link, "
+             "reason only where included, the generic signature checked with the USER-GUIDE's snippet; mentions, links, "
+             "addresses and U+202E neutralised per type, raw in the generic webhook; three failed deliveries (three "
+             "attempts each, 2 s and 10 s apart) put the channel on Manage Jenkins with HTTP 500 and no URL, a success "
+             "clears it; the USER-GUIDE's JCasC block applies as written; no URL or secret in the log or JENKINS_HOME; "
+             "no connection at all while no channel is configured (D-12). e2e-23 (the D-88 UX follow-up and code-review "
+             "fixes): Escape closes the Add channel menu; credentials listed as '<id> (<description>)', a deleted one as "
+             "'<id> (not found)' with a warning; a credential added with the field's Add button warns at once; channel "
+             "titles on the form, the read-only table and every payload while the e-mail keeps its own; a duplicate "
+             "name marked under both Name fields and refused naming both positions; the read-only table does not wrap "
+             "and scrolls in its own box; no stored events for a default subscription; the warning's time in the "
+             "plugin clock's zone; an administrator's partial configSubmit keeps the channels; a held receiver gets one "
+             "attempt; a channel changed under the same name drops what it had queued"),
+    # e2e-29 (core-flow gap audit, 2026-11-26): the rows of the coverage inventory (permission windows T1-T10, run
+    # approval R1-R12) that no CI driver asserted, or only in part. Each driver arranges its own items (r29/, r29-*) and
+    # accounts (w29, r29-dual) and puts back what it changes globally. Every group already had its `last` unit, so they
+    # form an eighth group with r29-restart as its `last` unit. Weights: a fresh local stack (2026-11-26, MacBook, Docker
+    # Desktop): windows 282 s, runs 349 s, restart 74 s (its boot about 5 s); counted as 5.0, 6.2 and 2.0 for the runner,
+    # whose Jenkins boots more slowly (r16-durable's restart). windows with F (#184, 2026-11-27, the same machine through
+    # ci/run.sh): 311 s, counted as 5.5.
+    # r29-windows runs windows.py without arguments: every section in the driver's order, Y and F included. Y is the
+    # check of #182 (an administrator's self-approval of a window request stores selfApproved=true and its page says
+    # "Self-approved" "Yes", SPEC 2), red on main until the fix of #182, which put it into this unit. F is the check of
+    # #184 (with batch-control/grants/ unwritable, by docker exec -u root chmod as r23/record_writes.py does, an approval
+    # fails and leaves its request PENDING with no window, no decider and no APPROVED mail; approved again once the
+    # directory is writable), red on main until the fix of #184; it runs after Z, whose T6 thread writes grant files.
+    Unit("r29-windows", 5.5, [("r29-windows", py("r29/windows.py"))], group="core windows and runs",
+         doc="e2e-29: windows end to end: the expiry boundary under continuous checks (first check after expiresAt 403); "
+             "DELETE only on its job and only inside the window; a CREATE window's job keeps its lock and is never run by "
+             "its timer while not activated; revocation refuses the very next check and is recorded; GRANT_EXPIRING once, "
+             "not before its time; no self-designation by a non-administrator, an administrator's self-approval of a window "
+             "allowed and recorded (selfApproved=true stored, \"Self-approved\" \"Yes\" on its request page; not for "
+             "a request approver-1 decides: section Y, #182); durations above the maximum or malformed refused; an "
+             "approval whose window file cannot be written is all or nothing: refused, the request still PENDING with "
+             "no decider, comment or selfApproved, no window, no APPROVED mail, and approvable once the directory is "
+             "writable again (section F, #184)"),
+    Unit("r29-runs", 6.2, [("r29-runs", py("r29/runs.py"))], group="core windows and runs",
+         doc="e2e-29: run approval end to end: a running build survives switch toggles, a configuration save and a "
+             "window's expiry; rejected and cancelled requests never run; an approver without Read still gets the run "
+             "submitted; approve/approve and approve/cancel races (one decision, one build, no mixed state); deleting a "
+             "job with a queued approved run invalidates it, and the re-created job is not activated; an approved run "
+             "held in the queue past the timeout runs exactly once"),
+    Unit("r29-restart", 2.0, [("r29-restart", py("r29/restart.py"))], last=True, group="core windows and runs",
+         doc="e2e-29: a window that expired while Jenkins was stopped is refused at the first check after the start and "
+             "listed as expired; a window still running keeps conferring; stops and starts Jenkins (last)"),
+    # e2e-30 (coverage-gap audit of main a05f81ef, docs/reports/e2e-21.md): the behaviour a user can reach that the JaCoCo
+    # record of CI run 49552613172 showed no scenario executing. Every group already had its `last` unit and was at 19.4
+    # to 22.0 minutes, so the units form a ninth group, with r30-restart (a graceful restart, then two SIGKILLs) as its
+    # `last` unit; the workflow builds its matrix from `shard.py matrix`, so the new job needs no workflow change. Each
+    # driver arranges its own items (r30-*) and accounts and puts back what it changes globally. Weights: the step times
+    # of one local run of the group on a fresh stack (2026-12-18, MacBook, Docker Desktop: 35, 43, 33, 83, 6, 42 + 158 s)
+    # doubled for the runner, crash.py's 75 s of downtime not doubled, until a CI run calibrates them.
+    Unit("r30-retention", 1.2, [("r30-retention", py("r30/retention.py"))], group="recovery and gap checks",
+         doc="e2e-30 SPEC 12/4: retentionMonths saved on the configuration page; the daily retention work deletes exactly "
+             "the month buckets (runs, changes, incidents, diff patches) and the closed requests, ended windows and closed "
+             "activation requests older than the kept months, and keeps the kept months, a window whose item is still "
+             "changed under it (D-58a (5)) and its request; one RETENTION record per deleted month and one for the "
+             "entities; the screens and CSV of the deleted month are empty, the kept ones unchanged; a second pass deletes "
+             "nothing; requests keep working"),
+    Unit("r30-guard", 1.5, [("r30-guard", py("r30/guard.py"))], group="recovery and gap checks",
+         doc="e2e-30 SPEC 2 D-58a (2), D-58: on an item guarded by a permission window, a widening of its authorization by "
+             "someone else (a native Configure holder over HTTP, a Pipeline build's properties step) is undone and "
+             "recorded as GRANT_VIOLATION, the HTTP saver gets the D-48 403 and the build's log the notice; a widening of "
+             "a property the item already has is narrowed back to it; an administrator's HTTP save stands; guarding "
+             "follows a folder rename (T-GAP-320)"),
+    Unit("r30-moves", 1.1, [("r30-moves", py("r30/moves.py"))], group="recovery and gap checks",
+         doc="e2e-30 SPEC 8 D-59, D-40, D-40a: a move resting on a DELETE window and a CREATE window is allowed only "
+             "for a name the CREATE window's restriction admits (refusals name what is missing and are recorded); "
+             "create-job and copy-job through the CLI under a restricted CREATE window; a restriction regex that would "
+             "backtrack for long is cut off and refuses"),
+    Unit("r30-surfaces", 2.8, [("r30-surfaces", py("r30/surfaces.py"))], group="recovery and gap checks",
+         doc="e2e-30: PUT/DELETE/PATCH on the record pages answer 405 and change nothing (SPEC 4 append-only); the old "
+             "grants prefill link leads to the prefilled form (D-66); a run with 20 parameters is listed with all of "
+             "them (security-11 fast reader); two jobs whose long names share the stored file-name prefix keep their own "
+             "activation and configuration history (D-43); a Pipeline properties step sets the job's approvers and "
+             "upstream allow list; a person's naginator Retry of an approval-required run is refused and recorded (D-51)"),
+    Unit("r30-role-form", 0.3, [("r30-role-form", py("r30/role_form.py"))], group="recovery and gap checks",
+         doc="e2e-30 SPEC 2 D-35a: Batch Control: Role-Based Strategy chosen and saved on Configure Global Security "
+             "installs the Batch Control variant (an admin role for the saver), a second save keeps it and its roles; "
+             "the strategy before is put back at the end"),
+    Unit("r30-restart", 5.4, [("r30-restart", py("r30/restart.py")), ("r30-crash", py("r30/crash.py"))], last=True,
+         group="recovery and gap checks",
+         doc="e2e-30: graceful restart: a person's refused re-runs beyond 20 in 10 minutes get one summary record and a "
+             "closing count at shutdown, a repeat within a minute is merged (D-51a); runs replayed under a window are "
+             "listed under the renamed job before and after the restart, merged with a replay made before any page read "
+             "the index, and stay refused to the requester (D-58c, S-31-03). SIGKILL right after an approval (SPEC 4, 7): the approved run is queued once by the recovery, "
+             "its timeout counted from the recovery, and runs once; an approved run whose queue item was cancelled "
+             "before the kill is not submitted again and expires (D-72b (7)); a kill around a build's start never runs "
+             "it twice. Stops and kills Jenkins (last)"),
+    # e2e-32 (D-89 record export, report docs/reports/e2e-24.md). r32/export.py needs a PostgreSQL with TLS and an https
+    # receiver next to Jenkins and the PostgreSQL API plugin in Jenkins' image: compose.export.yml, which ci/run.sh adds
+    # for this unit's shard only (compose=, `shard.py compose`), so no other stack changes. It restarts and kills
+    # Jenkins in its last two sections (K, E), so it is `last`; its own group, the eleventh, since no group's label
+    # fits and each group with room already has its `last` unit. Weight: a fresh local stack through ci/run.sh
+    # (2026-12-21, MacBook, Docker Desktop): 170 s with two restarts of Jenkins, counted as 5.0 for the runner (r31-channels
+    # was counted 160 s -> 3.0; the restarts and the image build of compose.export.yml take longer there). #220 added
+    # the MySQL / MariaDB sections P..W (MySQL 8.4 and MariaDB 11.4 in the overlay, three smoke servers the driver starts
+    # and whose images W pulls): 386 s locally with every image already pulled (484 s in a first run), counted as 9.0
+    # for the three smoke images W pulls on a runner and its slower disk and CPU.
+    Unit("r32-export", 9.0, [("r32-export", py("r32/export.py"))], last=True, group="record export",
+         compose=["compose.export.yml"],
+         doc="e2e-32 D-89: an administrator adds a PostgreSQL target in the browser (Test connection: TLS verify-full, "
+             "no tables yet; Save creates the 13 tables at version 1; CONFIG_CHANGE names it and its start point, no "
+             "password or URL anywhere); approval, rejection and a revoked window as rows (who approved run X in SQL); "
+             "diffs and console tails only with the option, no password value in the database dump; the database "
+             "stopped: Not delivered, the behind monitor, Jenkins as fast as before, Retry now catches up exactly once; "
+             "three start points in one save; privileges (no UPDATE, no CREATE, no SELECT on bc_event, the design's "
+             "list delivers); TLS (alias not in the certificate, require, disable refused); tables of version 2 stop the "
+             "target, no connection until Retry now, which tries once; a webhook target (401, 503, "
+             "429 Retry-After, signed body of the design, Send test batch); Resend from a month; the read-only table "
+             "and 403/405 for BatchControl/Manage; a retention hold named on both screens and released on removal; a "
+             "lost cursor after a restart; a JCasC target at boot not applied twice; SIGKILL during a burst loses and "
+             "duplicates nothing. #220: MySQL 8.4 and MariaDB 11.4 targets set up in the browser (Test connection, "
+             "the writer with design 11's rights on the shipped script's tables, the owner creating them), the same rows "
+             "as a PostgreSQL target for an approval, a rejection and a change, every text column in the binary NO PAD "
+             "collation, a MySQL outage caught up exactly once, caching_sha2_password only with verify-full or to "
+             "loopback, mysql_native_password, ed25519 and parsec, PAM and sha256_password refused without the "
+             "password, a host name outside the certificate, the 30 s statement limit, the read-only kind, and one run "
+             "each on MySQL 9.7, MariaDB 10.11 and 11.8. Restarts and kills Jenkins (last)"),
 ]
 BY_NAME = {u.name: u for u in UNITS}
 ORDER = {u.name: i for i, u in enumerate(UNITS)}
@@ -548,6 +694,14 @@ GROUPS = [
     ("runs and switches", [  # the run gate, reruns and the prefilled form, triggers, other plugins, the request
         "r16-rerun", "r16-d60",  # lifecycle, then the global switches and the strategy (last)
         "r19-gate", "r22-scripted-build", "r19-plugins", "r19-triggers", "r19-lifecycle", "r18-final"]),
+    # e2e-29 (2026-11-26): the core-flow gap checks; their units name this group (group=), r29-restart is its `last`
+    ("core windows and runs", []),
+    # e2e-30 (2026-12-17): the coverage-gap units; their units name this group (group=), r30-restart is its `last`
+    ("recovery and gap checks", []),
+    # e2e-31 (2026-12-18): the D-88 chat and webhook channels; its unit names this group (group=)
+    ("chat and webhook channels", []),
+    # e2e-32 (2026-12-21): D-89 record export on the stack of compose.export.yml; its unit names this group (group=)
+    ("record export", []),
 ]
 # A unit may name its group in UNITS (Unit(..., group=<label>)) instead of being listed above: it joins the end of that
 # group's list here, before anything reads GROUPS (a label that is no group's leaves the unit in no group, which `check`
@@ -640,6 +794,16 @@ def bc_units():
 def units_for(k, n):
     _, names = group_for(k, n)
     return group_units(bc_units() or names)
+
+
+def compose_for(k, n):
+    """The compose overlays the units of shard k need (Unit.compose), each once, in unit order, as paths under e2e/."""
+    out = []
+    for u in units_for(k, n):
+        for f in u.compose:
+            if f not in out:
+                out.append(f)
+    return out
 
 
 def label_for(k, n):
@@ -987,6 +1151,8 @@ def main():
     sub.add_parser("matrix")
     p = sub.add_parser("label")
     p.add_argument("shard")
+    p = sub.add_parser("compose")
+    p.add_argument("shard")
     p = sub.add_parser("plan")
     p.add_argument("shard")
     p.add_argument("--json", action="store_true")
@@ -1011,6 +1177,12 @@ def main():
     elif a.cmd == "label":
         k, n = parse_shard(a.shard)
         print(label_for(k, n))
+    elif a.cmd == "compose":
+        k, n = parse_shard(a.shard)
+        missing = [f for f in compose_for(k, n) if not (E2E / f).is_file()]
+        if missing:
+            raise SystemExit(f"compose overlays missing: {missing}")
+        print(" ".join(str(E2E / f) for f in compose_for(k, n)))
     elif a.cmd == "plan":
         k, n = parse_shard(a.shard)
         units = units_for(k, n)

@@ -1,0 +1,43 @@
+<?jelly escape-by-default='true'?>
+<!-- D-89 (docs/DESIGN-RECORD-EXPORT.md section 10): what retention keeps because a record export
+     target has not received it. The monitor is active while a month older than the retention
+     period is held (ExportRetentionHeldMonitor#getHeld: month to the names of the targets holding
+     it, oldest first) or while the last retention run kept closed requests, grants or incidents for
+     a target (#getHeldEntities: target to their number), which names a target also while it holds
+     no month (SG-D89-11). Both lists come through ui.ExportScreens (reached through the root action:
+     j:invokeStatic cannot see plugin classes in a real Jenkins), whose sentences the line under
+     "Retention period" uses too, so Manage Jenkins and the configuration page say the same thing.
+     Target names are administrator-entered text: escaped by default, never raw. There is no "skip to
+     now" action (design section 10): an administrator who accepts the gap removes the target, which
+     the last sentence says. The button goes to the Batch Control configuration. -->
+<j:jelly xmlns:j="jelly:core" xmlns:l="/lib/layout">
+  <j:set var="bcExport" value="${app.getExtensionList('io.jenkins.plugins.batchcontrol.action.BatchControlRootAction').get(0).exportScreens()}"/>
+  <j:set var="controls">
+    <a class="jenkins-button" href="${rootURL}/manage/batch-control-configuration/">Review record export</a>
+  </j:set>
+  <l:adminMonitor severity="warning" controls="${controls}">
+    <div>
+      <strong>Batch Control:</strong> retention is keeping records that a record export target has not
+      received, so disk use grows until it does.
+    </div>
+    <ul>
+      <j:forEach var="bcHeld" items="${bcExport.heldMonths}">
+        <li>
+          Retention is keeping <strong>${bcHeld.month}</strong> for record export
+          ${bcHeld.names.size() == 1 ? 'target' : 'targets'}
+          <j:forEach var="n" items="${bcHeld.names}" varStatus="bcHeldStatus"><strong>${n}</strong><j:if test="${!bcHeldStatus.last}">, </j:if></j:forEach>,
+          which ${bcHeld.names.size() == 1 ? 'has' : 'have'} not received it yet.
+        </li>
+      </j:forEach>
+      <j:forEach var="bcHeldEntities" items="${bcExport.heldEntities}">
+        <li>
+          At its last run, retention kept ${bcHeldEntities.what} for record export target
+          <strong>${bcHeldEntities.name}</strong>, which has not received ${bcHeldEntities.pronoun} yet.
+        </li>
+      </j:forEach>
+    </ul>
+    <div>
+      To accept the gap, remove the target. It can be added again later with its own start point.
+    </div>
+  </l:adminMonitor>
+</j:jelly>

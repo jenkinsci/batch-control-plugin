@@ -19,15 +19,28 @@ fetch() { # <artifactId> <classifier> <sha256> <file name>
     return
   fi
   local url="$CENTRAL/org/jacoco/$1/$JACOCO_VERSION/$1-$JACOCO_VERSION-$2.jar"
-  curl -fsSL --retry 3 -o "$file.part" "$url"
+  local part="$file.part"
+  rm -f "$part"
+  # Back off on transient failures; do not retry permanent errors such as 404.
+  curl -fsSL --retry 7 --retry-max-time 180 --max-time 30 -o "$part" "$url" || {
+    local status=$?
+    rm -f "$part"
+    return "$status"
+  }
+  # Some curl versions return success when Retry-After exceeds the retry window.
+  if [ ! -s "$part" ]; then
+    rm -f "$part"
+    echo "jacoco: download of $url failed: no data received" >&2
+    return 1
+  fi
   local got
-  got="$(sha256 "$file.part")"
+  got="$(sha256 "$part")"
   if [ "$got" != "$3" ]; then
-    rm -f "$file.part"
+    rm -f "$part"
     echo "jacoco: sha256 mismatch for $url: expected $3, got $got" >&2
     exit 1
   fi
-  mv "$file.part" "$file"
+  mv "$part" "$file"
   echo "jacoco: $4 $JACOCO_VERSION downloaded (sha256 ok)"
 }
 

@@ -1,0 +1,22 @@
+<div>
+  Posts request events to a Google Chat space through an incoming webhook, as a card.
+  <p>
+    To get the webhook URL, open the space in Google Chat in a web browser, click the arrow next to
+    the space name and choose <b>Apps &amp; integrations</b>, then <b>Add webhooks</b>. Enter a name,
+    for example <i>Batch Control</i>, and click <b>Save</b>. Then copy the URL with <b>More</b> &gt;
+    <b>Copy link</b>. Store the URL, which starts with <code>https://chat.googleapis.com/</code>, as
+    a Secret text credential. Incoming webhooks are available to Google Workspace accounts.
+  </p>
+  <p>
+    Text that users write (job names, display names, the reason) is escaped, so it cannot mention
+    anyone or add formatting, and an invisible character keeps web addresses, domains and e-mail
+    addresses in it from turning into links. Approving and rejecting happen in Jenkins; the card
+    only links there.
+  </p>
+  <p>
+    <b>Send test message</b> posts a fixed sample ("Test message from Batch Control", request id
+    TEST, requester <code>sample-requester</code>, approver <code>sample-approver</code>) and shows
+    the HTTP status Google Chat answered, or why the message could not be sent; never the URL or
+    the response.
+  </p>
+</div>

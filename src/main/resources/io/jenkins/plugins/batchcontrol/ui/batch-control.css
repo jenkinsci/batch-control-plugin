@@ -126,3 +126,41 @@
 .batch-control-decision__buttons {
   margin-bottom: var(--section-padding);
 }
+
+/*
+ * D-88 UX-5 (BatchControlGlobalConfiguration/config.jelly): the read-only channel table, whose
+ * name, folder and credential id cells do not wrap, scrolls inside this box on a narrow window
+ * instead of widening the page.
+ */
+.batch-control-scroll-x {
+  overflow-x: auto;
+}
+
+/* Its events cell (a list of event titles) keeps a readable width; the box scrolls instead. */
+.batch-control-channel-events {
+  min-width: 16rem;
+}
+
+/*
+ * D-88 UX-3 (b) (ui/channelList.js): the "same name" error under a channel's Name field, as far
+ * below the field as core puts a field's own check message (.validation-error-area--visible).
+ */
+.batch-control-duplicate-name {
+  margin-top: 0.75rem;
+}
+
+/*
+ * D-86 (#7, ops/ConfigureWithoutGrantMonitor/findings.jelly): the table of standing Configure
+ * holders inside a monitor message or the Administrator checks section, as wide as its content.
+ */
+.batch-control-monitor-table {
+  width: auto;
+  margin: 0.75rem 0;
+}
+
+/* D-86 polish (action/BatchControlRootAction/index.jelly): the monitor's name over each box of
+   the Administrator checks section. */
+.batch-control-admin-check-title {
+  font-size: 1rem;
+  margin: 0 0 0.5rem;
+}

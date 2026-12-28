@@ -1,7 +1,9 @@
 <div>
   If checked, builds triggered by upstream jobs are refused while <b>Enable run control</b> is on,
   unless the upstream job is listed in <b>Allowed upstream jobs</b>; unchecked, they pass this
-  switch. It applies whether or not <b>Require approval to run</b> is checked.
+  switch. It applies whether or not <b>Require approval to run</b> is checked. Only the job directly
+  above is checked, not what started the chain, so an upstream job that passes here passes whether a
+  person's <b>Build Now</b> or its timer started it.
   <p>
     <b>This switch is not what puts a job into service.</b> An upstream-triggered run starts only if
     the job is <b>activated</b> (an approved activation request, made from the job page) <b>and</b>

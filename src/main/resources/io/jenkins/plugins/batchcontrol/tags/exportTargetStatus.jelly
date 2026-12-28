@@ -1,0 +1,44 @@
+<?jelly escape-by-default='true'?>
+<!-- D-89 (docs/DESIGN-RECORD-EXPORT.md section 8 "Status"): the line at the top of a record export
+     target's block: Delivering, Sending past records, Not delivered or Paused for a saved target,
+     and "New target. Nothing is sent until you save." for a block not saved yet. The words come
+     from ui.ExportScreens.TargetView; the status never carries a password, a URL or a secret, and
+     the target name and the failure kind are escaped by default. Core's alert styles, no style of
+     the plugin's own; role="status" so a screen reader reads it with the block.
+     Below the first line, each only when it applies: a target a newer table version stopped, which
+     makes no attempt until Retry now, a save or a restart (design section 7, SG-D89-06); a lost
+     position (section 9); the months it holds from retention (section 10); the lines above 1 MiB
+     it skipped since Jenkins started (section 6 "Size", SG-D89-09).
+     The element also carries what the remove confirmation needs (ui/exportTargets.js): the saved
+     name and the message, present only when removing the target loses unsent records or releases a
+     retention hold. -->
+<j:jelly xmlns:j="jelly:core" xmlns:st="jelly:stapler">
+  <st:documentation>
+    The status line of a record export target's block.
+    <st:attribute name="view" use="required">The target's ExportScreens.TargetView.</st:attribute>
+  </st:documentation>
+  <j:set var="bcView" value="${attrs.view}"/>
+  <div class="jenkins-alert ${bcView.alertClass}" role="status"
+       data-batch-control-export-status="${bcView.kind}"
+       data-batch-control-export-remove-title="${bcView.removeTitle}"
+       data-batch-control-export-remove="${bcView.removeMessage}">
+    <div>
+      <j:if test="${bcView.headline != null}"><strong>${bcView.headline}</strong>${' '}</j:if>${bcView.detail}
+    </div>
+    <j:if test="${bcView.stoppedText != null}">
+      <div data-batch-control-export-stopped="true">${bcView.stoppedText}</div>
+    </j:if>
+    <j:if test="${bcView.positionLostText != null}">
+      <div>${bcView.positionLostText}</div>
+    </j:if>
+    <j:if test="${bcView.heldText != null}">
+      <div>Holding retention for ${bcView.heldText}.</div>
+    </j:if>
+    <j:if test="${bcView.skippedText != null}">
+      <div data-batch-control-export-skipped="true">${bcView.skippedText}</div>
+    </j:if>
+    <j:if test="${bcView.snapshotTotal > 0}">
+      <progress max="${bcView.snapshotTotal}" value="${bcView.snapshotDone}" aria-label="Entity snapshot"/>
+    </j:if>
+  </div>
+</j:jelly>

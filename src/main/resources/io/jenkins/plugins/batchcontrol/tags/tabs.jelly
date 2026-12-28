@@ -22,8 +22,10 @@
       incidents or history.
     </st:attribute>
   </st:documentation>
-  <!-- Through the root action, not j:invokeStatic: invokeStatic loads classes with core's class
-       loader and cannot see plugin classes in a real Jenkins (only a flat test classpath). -->
+  <!-- Through the root action, not j:invokeStatic: invokeStatic loads classes through the thread
+       context class loader, which on a request thread is the web application's and cannot see
+       plugin classes; Stapler switches to a plugin's class loader only inside st:include. PR #58
+       tried it: HTTP 500 on every page in a real Jenkins, which a flat test classpath hides. -->
   <j:set var="bcTabs" value="${app.getExtensionList('io.jenkins.plugins.batchcontrol.action.BatchControlRootAction').get(0).tabs}"/>
   <j:set var="bcPath" value="${request2.requestURI}"/>
   <nav class="app-build-tabs jenkins-!-margin-bottom-3" aria-label="Batch Control sections" data-batch-control-tabs="true">

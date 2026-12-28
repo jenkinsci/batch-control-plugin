@@ -168,7 +168,7 @@ public class TypedParameterRestartTest {
      * TARGET ({@code production}). After a
      * restart, startup recovery submits the unedited one exactly once with its value (guard), and
      * never submits the edited one: no build (so no run with {@code production}), nothing queued,
-     * not EXECUTED.
+     * not EXECUTED. Judged once the recovery has submitted the guard (note 395).
      */
     @Test
     public void t_05_82_recoveryNeverSubmitsAnApprovedRequestWhoseStoredValuesDoNotMatch() throws Throwable {
@@ -191,6 +191,9 @@ public class TypedParameterRestartTest {
                     "premise: the edit is on disk, in the request's values file (D-74)");
         });
         session.then(r -> {
+            // the recovery submits from a timer after startup: judge the refusal only once it has
+            // submitted the guard (note 395)
+            RecoveryWaitFixtures.awaitLeftApproved("the unedited guard request on fc-guard", guardId);
             r.waitUntilNoActivity();
             FreeStyleProject guard = r.jenkins.getItemByFullName("fc-guard", FreeStyleProject.class);
             assertEquals(1, guard.getBuilds().size(), "guard: startup recovery submits the unedited approval exactly once");
@@ -210,7 +213,8 @@ public class TypedParameterRestartTest {
      * T-05-87 (S-35-07, D-72b (7)): two requests are approved under quiet-down, so each run waits in
      * the queue; the item of the one with a stashed file is cancelled. After a restart that request
      * is not resubmitted (no build, not EXECUTED) and its temporary file is gone; the other one runs
-     * exactly once (guard: a queued item that was not cancelled is not lost).
+     * exactly once (guard: a queued item that was not cancelled is not lost). Judged once the recovery
+     * has submitted a sentinel request (note 395).
      */
     @Test
     public void t_05_87_cancelledApprovedQueueItemIsNotResubmittedAfterARestart() throws Throwable {
@@ -232,6 +236,12 @@ public class TypedParameterRestartTest {
             held = TypedParameterFixtures.added(before, TypedParameterFixtures.tempFiles(r));
             assertFalse(held.isEmpty(), "premise: the request holds a temporary file");
             guardId = createAsU1(kept, List.of(new StringParameterValue("DATE", "2026-10-01")));
+            // note 395: a sentinel the recovery must submit, so "not resubmitted" is judged after the recovery ran
+            FreeStyleProject sentinel = RecoveryWaitFixtures.sentinelJob(r);
+            String sentinelRequest = createAsU1(sentinel, List.of());
+            QueueRefusalFixtures.refusedBeforeTheGate(sentinel, () -> approveAsA1(sentinelRequest));
+            RecoveryWaitFixtures.assertSentinelPlanted(r, sentinelRequest);
+            sentinelId = sentinelRequest;
 
             r.jenkins.doQuietDown();
             approveAsA1(requestId);
@@ -241,6 +251,10 @@ public class TypedParameterRestartTest {
             assertEquals(1, r.jenkins.getQueue().getItems().length, "premise: only the other approved run still waits");
         });
         session.then(r -> {
+            // neither request gives a sign of the recovery (one is restored from queue.xml, the other must
+            // be left alone), which runs from a timer after startup: wait until it has submitted the sentinel
+            // (note 395)
+            RecoveryWaitFixtures.awaitSentinelRecovered(r, sentinelId);
             r.waitUntilNoActivity();
             FreeStyleProject kept = r.jenkins.getItemByFullName("cq-keep", FreeStyleProject.class);
             assertEquals(1, kept.getBuilds().size(), "guard: the queued, not cancelled approval runs exactly once");
@@ -262,6 +276,7 @@ public class TypedParameterRestartTest {
     }
 
     private String guardId;
+    private String sentinelId;
 
     /**
      * An approval-required Freestyle job with TARGET. (A test build step does not survive the

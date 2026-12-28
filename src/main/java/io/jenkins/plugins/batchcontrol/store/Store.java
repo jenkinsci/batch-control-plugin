@@ -35,10 +35,11 @@ public interface Store {
 
     /**
      * The store every caller uses (D-44). This is the one place that names the implementation,
-     * so a database-backed store (D-11) replaces this line and nothing else.
+     * so a database-backed store (D-11) replaces this line and nothing else. D-89: the file store
+     * behind the record export capture point ({@link ExportingStore}), so no caller bypasses export.
      */
     static Store get() {
-        return FileStore.get();
+        return ExportingStore.get();
     }
 
     /**

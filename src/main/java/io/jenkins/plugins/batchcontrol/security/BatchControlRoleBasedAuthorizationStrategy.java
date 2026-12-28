@@ -20,6 +20,8 @@ import hudson.security.Permission;
 import hudson.security.PermissionGroup;
 import hudson.util.FormValidation;
 import io.jenkins.plugins.batchcontrol.Messages;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -31,9 +33,13 @@ import org.jenkinsci.Symbol;
 import org.kohsuke.accmod.Restricted;
 import org.kohsuke.accmod.restrictions.NoExternalUse;
 import org.kohsuke.accmod.restrictions.suppressions.SuppressRestrictedWarnings;
+import org.kohsuke.stapler.HttpResponse;
+import org.kohsuke.stapler.HttpResponses;
 import org.kohsuke.stapler.QueryParameter;
 import org.kohsuke.stapler.StaplerRequest2;
 import org.kohsuke.stapler.interceptor.RequirePOST;
+import org.kohsuke.stapler.verb.GET;
+import org.kohsuke.stapler.verb.POST;
 
 /**
  * role-strategy's role-based strategy with Batch Control grants layered on top (D-35a,
@@ -200,6 +206,67 @@ public class BatchControlRoleBasedAuthorizationStrategy extends RoleBasedAuthori
             Jenkins.get().checkAnyPermission(Jenkins.SYSTEM_READ, RoleBasedAuthorizationStrategy.ITEM_ROLES_ADMIN,
                     RoleBasedAuthorizationStrategy.AGENT_ROLES_ADMIN);
             return parent().doCheckPattern(value);
+        }
+
+        /**
+         * Assign Roles (role-strategy 928 and later, #166): whether the add dialog offers a search of
+         * the security realm's users and groups. role-strategy 927, the minimum (D-35g), has no such
+         * search, so this is false there; on a newer release it is role-strategy's own answer.
+         */
+        public boolean isPrincipalSearchAvailable() {
+            Method m = parentMethod("isPrincipalSearchAvailable");
+            if (m == null) {
+                return false;
+            }
+            try {
+                return Boolean.TRUE.equals(m.invoke(parent()));
+            } catch (ReflectiveOperationException | RuntimeException e) {
+                return false;
+            }
+        }
+
+        /**
+         * Assign Roles (role-strategy 928 and later, #166): the add dialog's user and group search,
+         * forwarded to role-strategy's own. It only reads, as role-strategy's does ({@code @GET}
+         * there); POST is accepted too so the descriptor URL probe of T-02-97 reaches it. On
+         * role-strategy 927 it answers 404, as the plain strategy's descriptor would.
+         */
+        // The check is the inline checks below (role-strategy 942's own); the scanner rule has a known bug and misses it.
+        @SuppressWarnings("lgtm[jenkins/no-permission-check]")
+        @GET
+        @POST
+        public HttpResponse doSearchPrincipals(@QueryParameter String q, @QueryParameter String type,
+                @QueryParameter Integer limit) {
+            Jenkins.get().checkAnyPermission(Jenkins.ADMINISTER, RoleBasedAuthorizationStrategy.ITEM_ROLES_ADMIN,
+                    RoleBasedAuthorizationStrategy.AGENT_ROLES_ADMIN);
+            Jenkins.get().checkPermission(Jenkins.SYSTEM_READ);
+            Method m = parentMethod("doSearchPrincipals", String.class, String.class, Integer.class);
+            if (m == null) {
+                return HttpResponses.notFound();
+            }
+            try {
+                return (HttpResponse) m.invoke(parent(), q, type, limit);
+            } catch (InvocationTargetException e) {
+                if (e.getCause() instanceof RuntimeException r) {
+                    throw r;
+                }
+                throw new IllegalStateException(e.getCause());
+            } catch (ReflectiveOperationException e) {
+                return HttpResponses.notFound();
+            }
+        }
+
+        /**
+         * A public method of the installed role-strategy's descriptor that the minimum 927 does not
+         * have (#166), or null. Looked up by reflection because this plugin compiles against 927.
+         */
+        @CheckForNull
+        private static Method parentMethod(String name, Class<?>... parameterTypes) {
+            try {
+                return RoleBasedAuthorizationStrategy.DescriptorImpl.class.getMethod(name, parameterTypes);
+            } catch (NoSuchMethodException e) {
+                return null;
+            }
         }
 
         /** The permission groups shown for a role type. */

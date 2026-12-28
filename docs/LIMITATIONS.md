@@ -47,7 +47,9 @@ newer sections in English.
    control is off, are activated. A job **created** while run control is on is
    the exception: it starts not activated (item 39) and with cron and upstream
    blocked (item 13), so this applies to it only once an approver has activated
-   it and, for cron and upstream, somebody has cleared the switches.
+   it and, for cron and upstream, somebody has cleared the switches. Whether
+   an upstream trigger passes does not depend on what started the chain that
+   reached it, a person's Build Now included (item 58).
 4. **A blocked job called from a Pipeline `build` step fails its caller.** When
    a protected job is refused at queue entry, the upstream job ends as `FAILURE`.
    This happens even with `wait: false`; it is Jenkins' behaviour, not a choice
@@ -64,9 +66,92 @@ newer sections in English.
    folder itself can still create or delete them, through the indexing that
    its save starts (item 11).
 7. **Blocking happens only at queue entry.** Nothing the plugin does interrupts
-   a build that is already running: not flipping a global switch, not toggling a
-   job property, not changing the job's configuration, and not a permission
-   window expiring mid-build.
+   a build that has started (for an approved run, once its request is
+   `EXECUTED`): not flipping a global switch, not toggling a job property, not
+   changing the job's configuration, not renaming, moving or deleting the job,
+   and not a permission window expiring mid-build. Core's own interrupt of the
+   builds of a deleted job still applies.
+
+   The exception is a build that is starting (issue #206). A rename or move
+   (item 30, D-21) or a delete (D-87, issue #38) ends the job's open run
+   requests `INVALIDATED`, and that can happen in the short window after an
+   executor has taken an approved run off the queue and before its build has
+   started. On a Freestyle job, or any other `AbstractBuild` job, the build is
+   then stopped before its workspace, SCM checkout, build wrappers and build
+   steps. It ends `ABORTED`, and its log and build page show `Aborted by Batch
+   Control: approved run request <id> was invalidated before its build
+   started (<reason>)`. The request stays `INVALIDATED` and links no build.
+   Post-build publishers still run, with result `ABORTED`, as for any aborted
+   build. So a delete in the window ends the request `INVALIDATED`, not
+   `EXECUTED`, and none of the build's steps run; until #206 the first step
+   could run while the delete waited.
+
+   A Pipeline run is not stopped in that window. It goes on as before, and
+   after a rename or move its request stays `INVALIDATED` with no build
+   linked, so the record and the run disagree. Nothing is stopped with run
+   control off or on a job that does not require approval. The window is very
+   short: core's own rename page refuses a rename while a build is starting
+   ("Unable to rename a job while it is building"), so a rename in the window
+   comes from a script, Job DSL or another plugin. The folders plugin's Move
+   action has no such check.
+
+<!-- Item 58 was added after 57 and sits here by topic. The comment ends the list so that it renders as 58, not 8. -->
+
+58. **The upstream gate reads only the job directly above, not what started
+    the chain.** A Pipeline `build` step submits the job it calls with one
+    upstream cause naming the calling build; the cause that started the chain
+    (a person's Build Now, a timer) is nested inside it. The gate judges a
+    submission by its own cause (D-47), so on the called job the run is
+    unattended whoever started the chain: it needs the job's activation
+    (D-46), and `blockUpstream` and `allowedUpstreamJobs` are matched against
+    the job directly above (D-16). Neither the root of the chain nor any job
+    between the root and the job directly above is read. Measured with
+    `build job: ..., wait: false` over one and two hops, with builds running
+    as SYSTEM, Jenkins' default (T-06-115..118):
+
+    - A person who may build an unprotected job that calls a protected one
+      gets the protected job run without a request, with the values the
+      calling script passes, while their own submission of the protected job
+      is refused. The person in these tests held no permission on the
+      protected job; the `build` step's own `Item/Build` check on it did not
+      involve them, since the calling build ran as SYSTEM.
+    - Listing a job in `allowedUpstreamJobs` trusts whatever can start it,
+      transitively. With only B listed on P, and A calling B, which calls P,
+      P runs whoever starts A; once A calls P directly, its call is refused
+      whoever starts A, and A ends as `FAILURE` (item 4).
+    - `approvalRequired` on the calling job stops a person's Build Now of it,
+      not its timer, and its timer run still runs the protected job.
+
+    A protected job is therefore exposed to every job allowed to call it and
+    to every job that can start one of those: to whoever may build them, to
+    their timers and other triggers, and to whoever can change their scripts,
+    which decide what is called and with which values. An edit to a job's
+    configuration is recorded with its diff (SPEC item 9), and while change
+    control is on a user without standing `Item/Configure` makes one only
+    through an approved window; a Pipeline script kept in Git is out of scope
+    by design. What narrows the exposure is `blockUpstream` on the protected
+    job, with a list naming only trusted calling jobs, and `approvalRequired`
+    (with `blockTimer` where the timer must not call it either) on each
+    calling job whose manual run should need approval.
+
+    The gate does not walk the chain. A submission made by a `build` step in
+    the middle of a build cannot be tied to a run request, so refusing a
+    chain that a person started would only fail the calling build (item 4),
+    not send it to approval. Nor is the root a reliable signal: core keeps
+    nested upstream causes only to a depth of 10 and 25 entries (a
+    `DeeplyNestedUpstreamCause` after that), drops the causes of an upstream
+    build already seen in the chain, and a queue item that merged a timer
+    submission with a person's carries both causes.
+
+    The audit history has a gap here: the protected job's run record has
+    cause `UPSTREAM` and an empty user, and the person appears only on the
+    record of the job they started. Jenkins' build page of the protected job
+    shows the chain ("Started by upstream project … originally caused by …").
+    Not tested: builds running under Authorize Project as the triggering user
+    or another account, where the `build` step's own `Item/Build` check on the
+    called job could refuse the call before the gate is asked; and other ways
+    of calling a job (a Freestyle "Build other projects" trigger,
+    Parameterized Trigger, a `build` step with `wait: true`).
 
 ## The authorization strategy
 
@@ -246,6 +331,18 @@ newer sections in English.
     not filtered this way: a `ViewHistory` holder sees the new name in the
     `RENAME` or `MOVE` record and in later records of the window, as for any
     other item (item 19).
+
+    Approving a window writes its grant request first and the window's grant
+    file second. If the grant file cannot be written (for example, when
+    `batch-control/grants/` refuses writes), the approval fails as a whole:
+    the approver sees the error, no approval notification is sent, and the
+    request is written back exactly as it was, still `PENDING`. It can still
+    be rejected, cancelled or left to expire, and it can be approved once the
+    directory accepts writes again. Two cases leave the request `APPROVED`
+    with no window: Jenkins stopping between the two writes, and a request
+    file that cannot be written back either (logged as SEVERE with the
+    request's id). Neither confers anything; the requester files a new
+    request (issue #184).
 
     Ending a window is built to survive a failed write and a restart. The
     window is marked ended in memory first, so it stops applying at once; then
@@ -447,6 +544,32 @@ from scripts.
     the control off, and re-indexing regenerates their configuration anyway.
     Their runs are still recorded. They are *not* exempt from activation: it is
     carried by their computed folder (item 39).
+
+<!-- Item 94 was added after 93 and sits here by topic. The comment ends the list so that it renders as 94, not 15. -->
+
+94. **On the first start after upgrading, a job that holds more than one
+    Batch Control property keeps only the newest.** Before issue #205 was
+    fixed, a Pipeline `properties([batchControl(...)])` step added a second
+    copy to a job that already had the property (every job created while run
+    control is on has one). The configure page showed the step's copy, while
+    the older copy stayed in force until the job's next build. The step now
+    replaces the property as a configure-page save does
+    ([user guide](USER-GUIDE.md#4-configure-jobs)), and on the first start
+    after upgrading each job that still holds more than one copy keeps only
+    the newest: the one its configure page showed, and the one its next build
+    would have applied anyway. Each such job gets one INFO line in the
+    controller log from
+    `io.jenkins.plugins.batchcontrol.listener.NewestJobPropertyListener`
+    naming the job and, while either control is on, one `CONFIGURE` record by
+    SYSTEM whose diff shows the settings that were dropped. A job with one
+    copy is not touched.
+
+    This can relax a job whose older, enforced copy was stricter than the
+    shown one: for example, a job still locked as created (item 13) whose
+    step had cleared `approvalRequired` no longer needs a run request for a
+    person's Build. If you used the `properties` step to set Batch Control,
+    look at those `CONFIGURE` records by SYSTEM on **Change Records** after
+    upgrading.
 
 ## Secrets
 
@@ -727,7 +850,10 @@ from scripts.
     executing against a job under a different name. This is deliberate, but it
     means a rename during a busy approval queue silently costs the requesters
     their pending requests, and they have to file them again. A request whose
-    file cannot be read at that moment is handled as item 32 describes.
+    file cannot be read at that moment is handled as item 32 describes. An
+    approved run that an executor is already starting at that moment is
+    stopped before its build steps and ends `ABORTED`, except in a Pipeline
+    (item 7).
 31. **No rate limiting, and the instance-wide upload limit is Jenkins' own.**
     There is a size cap on a reason (4,000 characters) and on every textual
     value a run request stores (10,000 characters per parameter), the plaintext
@@ -781,13 +907,16 @@ from scripts.
     per-user request rate limit, no cap on concurrent pending requests and no
     limit on the rate of configuration changes; bulk-created requests
     accumulate until the pending timeout clears them.
-32. **Performance at volume is unmeasured.** The history, dashboard and
-    change-record screens read a whole month bucket into memory on every page
-    load, the incident list opens one file per incident, and the Run Requests
+32. **Performance at volume is measured for run records only.** The history,
+    dashboard and change-record screens read newest first and stop after
+    50,000 records, so a page load is bounded whatever a month holds; with
+    35,000 runs in one week the dashboard and a 7-day history view render in
+    under 2 s (T-10-08, T-10-09, T-12-06). The incident list opens one file
+    per incident, and the Run Requests
     and Grants screens read every run and grant request file on every page
     load (the expiry job, every minute, loads only the open ones). A run
-    request, grant request, activation request or grant file that cannot be
-    read (a permission or I/O error, or damaged content) is skipped with a
+    request, grant request, activation request, grant or incident file that
+    cannot be read (a permission or I/O error, or damaged content) is skipped with a
     warning naming it, instead of breaking the whole listing; a skipped grant
     confers nothing (item 11). The expiry job, the pending counts on the
     tabs, the activation approval inbox, startup recovery and the
@@ -896,6 +1025,24 @@ from scripts.
     their files stay in `fileParameterValueFiles/` or
     `stashedFileParameterValueFiles/` until an administrator removes them
     (D-72).
+
+<!-- Item 57 was added after 56 and sits here by topic. The comment ends the list so that it renders as 57, not 33. -->
+
+57. **An approved run is not recovered after a restart if Jenkins takes more
+    than ten minutes to start.** Startup recovery submits the approved runs
+    that were not in the build queue when Jenkins stopped, and it waits until
+    Jenkins has completed its initialization so that core's own queue restore
+    cannot run them twice (SPEC item 4, issue #200). If that takes more than
+    ten minutes from the moment the jobs were loaded, nothing is submitted,
+    and `io.jenkins.plugins.batchcontrol.ops.StartupRecovery` logs a WARNING
+    beginning "Jenkins has not completed its initialization". The requests
+    stay `APPROVED`, their approved-run timeout counts from that moment, and
+    the timeout ends them as `EXPIRED`: a run may be missed, but it never
+    runs twice. Once a request has expired, its requester submits the run
+    again and an approver approves the new request. Do not do it sooner: an
+    approved request cannot be cancelled, and one still `APPROVED` when
+    Jenkins next starts is submitted by that start's recovery, so a restart
+    in between would run the batch twice.
 
 ## Before you switch either control on
 
@@ -1145,6 +1292,410 @@ code does on purpose.
     subject and reason text but no link, rather than guessing one from the
     request that triggered it (security-08 S-04, D-36).
 
+## Chat and webhook notifications
+
+These concern the Slack, Microsoft Teams, Google Chat and generic webhook
+channels ([user guide](USER-GUIDE.md#chat-and-webhook-notifications), D-88).
+"Design section" refers to
+[`DESIGN-CHAT-NOTIFICATIONS.md`](DESIGN-CHAT-NOTIFICATIONS.md).
+
+59. **Everyone in a chat channel reads its messages, whatever their Jenkins
+    permissions.** A Jenkins page or a Batch Control e-mail reaches only the
+    people the plugin chose; a chat channel's membership is managed in the
+    chat tool, and Jenkins knows nothing of it. Every message names the job
+    (or the change request's scope) and the requester, because a message
+    without the job cannot be triaged. It names the designated approvers too,
+    except that in Slack, Teams and Google Chat an approval, rejection or
+    cancellation names who did it instead (D-88a). The
+    reason and the detail lines are left out unless the channel's **Include
+    the request's reason and details** is on, for this reason: the reason is
+    free text written for the approvers and may hold ticket numbers, customer
+    names or other data not meant for a wider audience. The same applies to a
+    generic webhook's receiver and to whatever it passes the document on to.
+    Post to a private channel whose members may read these names, and use the
+    folder filter so that a team's channel receives only that team's jobs
+    (D-88, design section 6).
+60. **Microsoft Teams accepts a message before it renders it.** A Workflows
+    webhook answers HTTP 202 once it has taken the request, before the flow
+    posts the card. If the flow fails afterwards, the error appears only in
+    the flow's run history in Workflows: Batch Control has counted the
+    delivery as successful, so nothing shows in Jenkins and the failure
+    warning on Manage Jenkins is not raised. The test button therefore says
+    "accepted by Teams" rather than "delivered". When a test answers 202 and
+    nothing appears in the channel, look at the flow's run history (design
+    section 8).
+61. **A chat message links to the request only when the Jenkins URL is
+    configured.** As with e-mail (item 38), the link is built from the URL
+    set under Manage Jenkins → System (Jenkins Location) and never guessed
+    from the request. Without it, a message still names the request id and
+    the job, and approvers find the request under **Batch Control**; the
+    generic webhook sends `"url": null`.
+62. **Rendering on the real Slack, Teams and Google Chat services is not
+    tested in CI.** The build checks the JSON each channel type sends (its
+    structure, which field each value goes into, the escaping and the
+    neutralisation of item 63) against a local receiver, but it holds no
+    webhook of a real workspace. How each platform displays the message, and
+    whether its client still turns some text into a link, a mention or
+    formatting, is checked only by hand against real workspaces, not on every
+    build. A change on the platform's side can break a message's appearance
+    without any Batch Control test failing (security-41 S-41-10). A check on
+    2026-12-19 compared the Slack, Teams and Google Chat bodies captured from a
+    running Jenkins with the Adaptive Card schema, the Google Chat API
+    discovery document and Slack's Block Kit rules and found nothing a
+    platform would reject, but how the real services render them is still
+    unverified.
+63. **Web addresses, domain names and e-mail addresses in user text do not
+    paste back exactly.** So that a chat client cannot turn user-written text
+    into a working link, the Slack, Teams and Google Chat messages put an
+    invisible U+2060 WORD JOINER inside every `://`, after a `.` that has a
+    letter or digit before it and a letter after it, and after an `@` between
+    letters or digits, in every value a user controls: the reason, the detail
+    lines, display names and the job or scope. Bidirectional control
+    characters are removed from the same values, so that a name cannot
+    reorder itself to read as another. The text looks unchanged, but a link,
+    domain, e-mail address or file name (`report.csv`) copied from a message
+    carries the invisible character: a pasted link does not open, and a chat
+    search may not find the word. Copy such text from the request's page in
+    Jenkins instead. The plugin's own link to the request is not altered, and
+    the generic webhook sends every value unchanged (security-41 S-41-01,
+    S-41-02).
+64. **The failure warning is held in memory.** The count of failed deliveries
+    behind the "chat and webhook channels failed their last deliveries"
+    warning on Manage Jenkins is not stored, so a restart clears both the
+    warning and the count. A channel that was failing before the restart is
+    shown again only after three more failed deliveries, and until then each
+    of its messages is retried as usual. Deliveries are not audit records
+    either: like e-mails, they do not appear in the Batch Control history.
+65. **Messages waiting to be sent are lost on a restart.** Each channel's
+    queue is in memory. When Jenkins shuts down, the messages still waiting
+    are dropped (their number is logged), a delivery in progress is
+    interrupted, and nothing is sent again after the restart. The messages
+    queued for a channel are also dropped when an administrator removes or
+    renames the channel, or saves a change to any of its settings under the
+    same name; one already being sent then finishes. The requests
+    themselves are not affected, and approvers still find them under
+    **Batch Control**.
+66. **Each channel's queue holds at most 1,000 messages.** When an endpoint
+    is slow or failing and 1,000 messages are already waiting for it, every
+    further message for that channel is dropped and logged at `WARNING`
+    ("The delivery queue of channel '…' is full or shutting down; dropping
+    the … message of request …"), until the queue drains. Other channels and
+    the e-mail are not affected (design section 8, D-36).
+67. **A requester can flood a channel.** Every request event is posted, so a
+    user who files and withdraws requests in a loop produces two messages per
+    round in every channel that subscribes to those events, and a Slack
+    channel with a user group mentions the whole group each time. Enough of
+    them fill the channel's queue (item 66), and legitimate messages are then
+    dropped. E-mail has the same exposure, there is no rate limit (item 31),
+    and every request is attributable in the history. Taking
+    `BatchControl/Request` from the user stops it; unchecking **Request
+    cancelled** on a channel halves it there (security-41 S-41-08).
+68. **A proxy that needs Basic authentication for HTTPS may block
+    deliveries.** Deliveries use Java's built-in HTTP client with the proxy
+    configured in Jenkins, its no-proxy hosts included. The JDK disables
+    Basic authentication for tunnelling HTTPS through a proxy by default
+    (the system property `jdk.http.auth.tunneling.disabledSchemes`, whose
+    default is `Basic`), so such a proxy may refuse the connection and every
+    delivery fail. Starting Jenkins with
+    `-Djdk.http.auth.tunneling.disabledSchemes=` (an empty value) may be
+    needed. This is a JDK setting rather than a Batch Control one, and it has
+    not been verified against such a proxy.
+69. **Channel names are compared case-sensitively.** Every channel needs a
+    name of its own, and a save or a JCasC import with a duplicate is
+    refused, but the comparison respects case after trimming spaces, so
+    `Ops` and `ops` are two different channels. They are delivered and
+    tracked separately; only the log and the failure warning, which name
+    channels, then tell them apart by case alone. The configuration page's
+    mark for a name another channel also has follows the same comparison, so
+    it does not mark them either. Choose names that differ by more than case.
+70. **A channel's folder filter is matched by name.** The filter compares
+    the request's job full name or change scope with the folder's full name
+    as typed. When the folder is renamed or moved, its requests no longer
+    match and the channel stops receiving them, and a new folder created
+    under the old name takes its place in the filter. Update the channel's
+    **Folder** field when you rename or move the folder.
+71. **A message whose request may have reached the receiver is not sent
+    again.** A delivery is retried, at most twice, only when the message
+    cannot have been posted yet or the receiver asks for it again: a refused
+    connection, a connection not made within the connect timeout (5 seconds),
+    a host name that cannot be resolved, an HTTP 429 or a 5xx. When no answer
+    arrives within the request timeout (10 seconds) after the request was
+    sent, or the connection fails in another way once the request may have
+    reached the receiver (a dropped connection, for example), Batch Control
+    cannot tell whether the message was posted, and sending it again could
+    post it twice. It therefore makes no further attempt: the message is
+    lost, logged at `WARNING` as `timed out` or `connection failed`, and
+    counted as a failed delivery toward the failure warning (item 64). The
+    choice favours each subscribed event reaching a channel once over every
+    event reaching it. A receiver that answers slowly, such as a relay that
+    does its work before answering, therefore loses messages: a generic
+    webhook receiver should answer first and work afterwards. The request
+    timeout is the system property
+    `io.jenkins.plugins.batchcontrol.ops.WebhookPoster.requestTimeoutSeconds`,
+    which applies to every channel. The retry delays,
+    `io.jenkins.plugins.batchcontrol.ops.WebhookPoster.retryDelaysMillis`
+    (`2000,10000`), use at most their first two entries: a delivery is never
+    retried more than twice, and further entries are ignored with one
+    `WARNING` naming the property (SPEC 13, D-88).
+72. **Google Chat's Review request / View request button needs an HTTPS Jenkins URL.** Google
+    Chat converts an `http://` link on a card's button into `https://`, so
+    with a Jenkins URL (Manage Jenkins → System, Jenkins Location) that
+    starts with `http://`, the button opens the same address over HTTPS. It
+    works only if Jenkins answers there; otherwise the page does not load,
+    and approvers find the request under **Batch Control**. Batch Control
+    sends the configured link unchanged; the conversion is Google's (design
+    section 8).
+
+## Record export
+
+These concern record export targets, the PostgreSQL, MySQL or MariaDB
+database and the webhook that receive a copy of the records ([user guide](USER-GUIDE.md#record-export),
+D-89). "Design section" refers to
+[`DESIGN-RECORD-EXPORT.md`](DESIGN-RECORD-EXPORT.md).
+
+73. **A crash at the wrong moment can cost the copy one intermediate state.**
+    A request, grant, activation state or incident is saved to its own file
+    first, and its line in the export journal (the outbox) is appended right
+    after. If Jenkins stops between the two, or the append fails, that event is
+    not written. The plugin closes the gap at the next start, and right after a
+    failed append: it compares each entity that changed since the last journal
+    line with what was last exported, and appends an event for every
+    difference, with the transition from the last exported status and
+    `recovered: true`. The copy then holds the entity's current state in full,
+    since every event carries the whole entity; what it can lack is one
+    intermediate state of that entity, for example one row of
+    `bc_request_transition`. The order is deliberate: export must never fail or
+    hold up a save, so the journal line cannot come before the save it records
+    (design section 5).
+74. **Order is exact within a stream, and best effort across streams.** Events
+    come from three streams: the run records, the change records and the
+    journal of entity changes. Each target reads the three in order and merges
+    them by time (`at`), so the events of one stream arrive in the order they
+    were written, but an event of one stream can arrive before a slightly
+    earlier event of another. The tables do not depend on arrival order: a
+    current row takes an event only when it is newer (by `at`, then by its
+    position in its stream), so the same events in any order leave the same
+    rows. Sort by `at` when you read. An exact order across streams would need
+    one sequence number shared by every write of the plugin (design section 7).
+75. **The masking of exported diffs and console tails is best effort.** Both are
+    off by default. When a target includes them, change records carry the
+    configuration diff and incidents the console tail, masked as on the History
+    screens (items 15 and 17). A secret written into a job's configuration or
+    printed to its console in a form the masking does not recognise can end up
+    in the copy, and everyone who can read the target reads it, whatever their
+    Jenkins permissions. Turn the option on only for a target protected as well
+    as Jenkins is. Configuration snapshots and typed parameter values are never
+    exported (design section 6).
+76. **A target that is not receiving holds retention, and the disk grows.**
+    Retention does not delete a month, a closed request or grant, or an
+    incident that a target has not received yet, and writes no `RETENTION`
+    record for what it keeps; Manage Jenkins names the target. Incidents are
+    stored in their month and deleted with it, so a whole month is kept while
+    it holds an incident some target has not received, and every month that
+    holds an incident is kept while a target is still sending current states
+    after its start point or a resend. This applies to a target that keeps
+    failing, to a paused target, and to one that lost its position (item 77),
+    until it has caught up. Disk use grows for as long as the target stays
+    behind, without an upper bound. There is no "skip to now": to accept the
+    gap, remove the target, which releases its hold at the next retention run,
+    and add it again later as a new target. The copy is lossless only if
+    Jenkins keeps what has not been delivered (design section 10,
+    spec-review-d89 SG-D89-02).
+77. **A target that lost its position sends everything retained again.** A
+    target's position is kept in a file on the controller. When that file is
+    missing or unreadable, or no longer matches the record files, for example
+    after `$JENKINS_HOME` was restored from a backup, the target sends again
+    from the oldest retained month, with the current state of every entity,
+    whatever its start point: a target that started "From now" then receives
+    older records after all. The database ignores events it already has, and a
+    webhook receiver must do the same. Retention stays held until the target
+    has caught up, Manage Jenkins says so, and no change record is written,
+    since nobody changed the configuration. A position that cannot be trusted
+    could otherwise skip records the target never received (design section 9).
+78. **The copy is protected from the writing role, not from Jenkins
+    administrators.** With the rights the user guide grants, the role Jenkins
+    writes with cannot change or delete a row once it is written: it has no
+    `DELETE` or `TRUNCATE`, and no `UPDATE` on `bc_event` or the history
+    tables. A role with more rights, the tables' owner for example, removes
+    that protection, and Test connection warns about it. The role's password is
+    a Jenkins credential, though, and a Jenkins administrator can read any
+    credential, so an administrator could log in as the role and add rows, or
+    sign batches of their own with a webhook's signing secret. The copy does not
+    protect against that. A credential with scope Global would let any job do
+    the same, which is why every credential field of a target warns about that
+    scope. Whoever can read the database or the receiver reads every exported
+    record, with job names, masked parameters, reasons and decision comments,
+    whatever their Jenkins permissions; only `Overall/Administer` can set a
+    target up (design section 12).
+79. **U+0000 is stored as U+FFFD in PostgreSQL.** PostgreSQL `text` and `jsonb`
+    cannot hold the character U+0000, which a build parameter, for example, can
+    contain. The database kind writes U+FFFD (the replacement character) in its
+    place, in every column and in `bc_event.payload`, and keeps the event's id,
+    so the copy differs from Jenkins' own record in that character and a
+    resend is still recognised as a duplicate. Jenkins' own records are not
+    changed: a run record stores its parameters as it did before record
+    export existed, and only the database writer replaces the character. The
+    webhook kind sends the character unchanged (`\u0000` in the JSON), and a
+    receiver that writes PostgreSQL has to replace it the same way. Without
+    the replacement, one such character would stop every database target for
+    good (security-42 S-42-01, spec-review-d89 SG-D89-04).
+80. **The PostgreSQL driver must be 42.7.11 or later.** Refusing clear-text,
+    GSSAPI and SSPI logins (item 81) needs driver settings that pgjdbc offers
+    from 42.7.11 on. With an older driver the plugin makes no connection at
+    all, and the target's status says "the PostgreSQL driver cannot refuse a
+    clear-text password (it needs 42.7.11 or later)". The driver comes from the
+    PostgreSQL API plugin, whose version starts with the driver's
+    (`42.7.11-94.v50c5c1c8f3b_d`); Batch Control does not load with an older
+    PostgreSQL API plugin installed (security-42 S-42-02).
+81. **Clear-text, GSSAPI and SSPI logins are refused; md5 is accepted.** A
+    database connection never sends the role's password in clear text and
+    never logs in with the controller's own Kerberos or Windows identity: a
+    server that asks for a clear-text password (method `password` in
+    `pg_hba.conf`), GSSAPI or SSPI gets no answer, whatever the TLS mode, and
+    the connection fails (SQL state `08004` in Test connection). Otherwise a
+    machine in the middle could ask for the password in clear text under
+    `require` or `verify-ca` (item 82) and receive it, and a server could make
+    the driver log in with the controller's Kerberos identity (security-42
+    S-42-02). `md5` stays accepted, so that a server set up for it keeps
+    working; use `scram-sha-256` where you can, with `verify-full`, which keeps
+    a machine in the middle out.
+82. **`require` and `verify-ca` belong only on a network you trust.** `require`
+    encrypts without checking the certificate. `verify-ca` checks that the
+    certificate was issued by an authority in the controller's Java trust store,
+    but not the host name, and that trust store usually holds the public
+    authorities, so a certificate any of them issued, for any name, passes.
+    With either mode a machine in the middle can pose as the database: the
+    records it accepts count as delivered, never reach the real database, and
+    are not sent again. The password is still never sent in clear text (item
+    81), but the copy is lost. Both modes stay for networks the administrator
+    trusts; use `verify-full` everywhere else (security-42 S-42-02).
+83. **Records longer than 1 MiB are skipped.** The export reads the files the
+    screens read and follows the same rule (SPEC item 4): a run record, change
+    record or journal line longer than 1 MiB is skipped, as every reader skips
+    it, so the screens, the CSV exports and the copy never disagree about which
+    records exist. The skip is logged at `WARNING` with the stream, the month
+    and the byte offset, and the target's status says "Since Jenkins started,
+    2 over-long records (larger than 1 MiB) were skipped and not sent."
+    (item 87). An incident is never skipped for its console tail: its journal
+    line is written within 1 MiB, with the tail cut and marked
+    `logTailTruncated: true`. An event that would exceed 1 MiB only because of
+    its diff or console tail is not skipped either: the diff is cut first
+    (`diffTruncated: true`), then, if it is still too large, the console tail
+    (`logTailTruncated: true`). In the tables, a cut diff shows in
+    `bc_change.diff_truncated`; a cut console tail shows only in the event in
+    `bc_event.payload`, since `bc_incident` has no column for it (design
+    section 6, spec-review-d89 SG-D89-09).
+84. **PostgreSQL, MySQL and MariaDB are the only databases.** The database
+    kinds write PostgreSQL, and MySQL or MariaDB
+    ([issue #220](https://github.com/jenkinsci/batch-control-plugin/issues/220),
+    items 89 to 92). Each database needs its own versioned scripts for the same
+    tables and its own SQL for the rules that fill them. A team with another
+    database, SQL Server for example, can use a webhook target and a receiver
+    that writes the tables by the rules of design section 11. The MySQL and
+    MariaDB kind, like the PostgreSQL one, writes U+0000 as U+FFFD (item 79).
+85. **The Database kind needs the PostgreSQL API plugin.** Batch Control
+    bundles no database driver: it uses the one the PostgreSQL API plugin
+    carries, as an optional dependency, as Pipeline Maven Integration does, so
+    the driver is updated with its own plugin and an instance that exports to
+    no database needs neither. Until that plugin is installed, **Add target**
+    does not offer **Database (PostgreSQL)**; the MySQL / MariaDB kind depends on
+    the MariaDB API plugin in the same way (item 90). A database target saved earlier stays in the list
+    when the plugin is removed, and its status says "the PostgreSQL API plugin
+    is not installed"; its records wait, and are sent once the plugin is back
+    (design section 8).
+86. **The count of closed requests, grants and incidents held for a target
+    reflects the last retention run.** The retention warning and the line under
+    **Retention period** name two kinds of hold. The months ("Retention is
+    keeping 2026-10 for record export target m-held, which has not received it
+    yet.") are worked out each time the page is shown. The closed requests,
+    grants and incidents ("At its last run, retention kept 3 closed requests,
+    grants or incidents for record export target m-held, which has not received
+    them yet.") are counted when retention runs, once a day, and the count is
+    kept in memory. It does not go down while the target catches up, a target
+    that has caught up completely is left out, and after a restart no such
+    line appears until retention next runs. Only the wording is late: what
+    retention keeps is decided afresh at each run (design section 10,
+    spec-review-d89 SG-D89-11).
+87. **A target's failure details and its count of skipped records start again
+    at a restart.** "Not delivered since", the number of batches in a row,
+    "Failing for", "Last delivered" and "Since Jenkins started, ... skipped"
+    are kept in memory. After a restart, a target that was failing shows, for
+    example, "Delivering. Nothing delivered yet. Sending the newest records."
+    until its next attempt fails, and "Failing for" counts from that attempt,
+    so the one-hour reason for the behind warning comes an hour after the
+    restart at the earliest. Three failed batches in a row still raise the
+    warning, and with the default backoff of 2 and 10 seconds they come within
+    about a minute. Skipped records counted before the restart are only in the
+    controller log. Nothing about delivery is lost: the target's position is
+    kept on disk (design sections 6 and 7, spec-review-d89 SG-D89-09 and
+    SG-D89-10).
+88. **Controllers that share tables must run Batch Control versions that know
+    the same table version.** Several controllers may write into the same
+    schema. When one of them runs a Batch Control whose tables are newer, and
+    migrates them, every target of an older controller that writes there stops
+    at its next connection: it makes no further attempt until Retry now, a
+    save of the configuration or a restart, and Manage Jenkins lists it at
+    once. Its records wait on its controller, and hold retention, until that
+    controller is upgraded. The plugin never writes into tables whose layout it
+    does not know, and a newer layout does not go away by waiting, so the
+    target waits for an administrator instead of retrying (design section 7,
+    spec-review-d89 SG-D89-06).
+89. **MySQL needs verify-full to any host that is not a loopback address.**
+    With verify-ca or require to such a host, every login to a MySQL server is
+    refused, whatever the account's method, `mysql_native_password` included,
+    and the target never connects. The plugin allows `caching_sha2_password`,
+    which can send the password itself inside TLS, only with verify-full or to
+    a loopback address, so that a machine in the middle cannot ask for it.
+    MariaDB Connector/J checks the allowed methods against the method the
+    server names in its first message, before it learns the account's own,
+    and MySQL names `caching_sha2_password` there for every account under its
+    default `authentication_policy`; MySQL 9 has no other method to offer.
+    Changing that policy on MySQL 8.4 changes the default method of every new
+    account on the server, so the plugin does not ask for it. The TLS mode
+    field warns, and Test connection and the status say "the server asked for
+    caching_sha2_password, which this plugin allows only with verify-full or to
+    a loopback address, so MySQL needs verify-full to this host". MariaDB
+    names `mysql_native_password` first, so MariaDB accounts using it,
+    `ed25519` or `parsec` work in every mode (design section 11a "Passwords",
+    e2e-24 F-10).
+90. **The MySQL / MariaDB kind needs the MariaDB API plugin 4.0.0 or later.**
+    Batch Control bundles no driver and uses MariaDB Connector/J from the
+    MariaDB API plugin (`mariadb-api`), an optional dependency; it does not use
+    the MySQL API plugin, whose driver has open CVEs and only a deny-list of
+    login methods. Connector/J 4.0.0 is the first version that checks server
+    certificates only against the Java trust store. Batch Control loads with
+    the version the plugin BOM manages, `3.5.10-202.v20418813713a_`, so that an
+    older MariaDB API plugin never stops the run gates from loading, but it
+    refuses that driver at run time: no connection is made, and Test
+    connection and the target's status say "the MariaDB API plugin 4.0.0 or
+    later is required". Without the plugin, **Add target** does not offer the
+    kind, and a target saved earlier stays in the list with the status "the
+    MariaDB API plugin is not installed"; its records wait, as in item 85
+    (design section 11a "Driver").
+91. **Test connection may miss a DROP or CREATE right granted on a very long
+    line.** No `EXPLAIN` covers `DROP` and `CREATE`, so Test connection reads
+    them from `SHOW GRANTS`. A line of that output longer than 4096 characters
+    is skipped as unreadable, which bounds the work a server's answer can
+    cause; no ordinary grant line comes near that length. A `DROP` granted on
+    such a line is then not warned about, and a `CREATE` on the database is not
+    seen, so an empty database is reported as "this account may not create
+    them". Nothing of a `SHOW GRANTS` line is ever shown or logged, since it
+    may hold the password hash. The writer itself is not affected: the rights
+    it uses are checked by probes, and delivery does not depend on Test
+    connection (security-43 S-43-01).
+92. **Some MySQL and MariaDB login methods are never used.** The plugin
+    allows `mysql_native_password`, `ed25519` (`client_ed25519`) and `parsec`
+    in every TLS mode, and `caching_sha2_password` with verify-full or to a
+    loopback address (item 89). It never answers a clear-text password
+    (`mysql_clear_password`), `sha256_password`, PAM (`dialog`), Kerberos,
+    GSSAPI, LDAP or Windows logins, whatever the TLS mode: each of them can
+    send the password itself to whoever asks, or log in with an identity of
+    the controller instead of the stored credential. An account
+    with such a method cannot be used; Test connection and the status say
+    "the server asked for *method*, an authentication method this plugin does
+    not allow", and the password is never sent (design section 11a
+    "Passwords").
+
 ## Activation and other plugins' buttons
 
 39. **While run control is on, a job created under it runs unattended only
@@ -1242,9 +1793,9 @@ code does on purpose.
     directly on **Manage Jenkins → Security** writes no Batch Control record,
     so that change is not in the Batch Control history.
 
-<!-- Item 51 was added after 44-50 and sits here by topic. The comment ends the list so that it renders as 51, not 44. -->
+<!-- Item 93 was added after 44-92 and sits here by topic. The comment ends the list so that it renders as 93, not 44. -->
 
-51. **A run request whose stored values do not match what the approver sees
+93. **A run request whose stored values do not match what the approver sees
     cannot be approved.** A run request keeps the submitted parameter values
     with their types (D-72, item 16), and the approved build must never
     receive values other than the ones the approver saw. Approval, and the
@@ -1254,8 +1805,15 @@ code does on purpose.
     because the plugin that provides that parameter type was removed or
     downgraded while the request was open, or whose values file
     (`requests/run/<id>.values.xml`, item 32) is missing or cannot be read
-    at all (D-72b, D-74). A request file that a development build wrote
-    before typed values were introduced holds only the masked display values.
+    at all (D-72b, D-74). The same holds when the job's parameters changed
+    while the request was open (#164): a parameter the job no longer
+    defines would be dropped by Jenkins, and one it defines since the
+    request would get no value, not even its default. A parameter added
+    since that has no default either (a file parameter, say) does not
+    count, because the request could not have held a value for it. Nor
+    does a request that holds no values at all: its build gets every
+    default, as any build without parameters given does. A
+    request file that a development build wrote before typed values were introduced holds only the masked display values.
     It is not converted, as older grant files are not (D-69), and if it has
     parameters it cannot be approved; a request without parameters is
     unaffected. No released version of the plugin ever wrote such files, so

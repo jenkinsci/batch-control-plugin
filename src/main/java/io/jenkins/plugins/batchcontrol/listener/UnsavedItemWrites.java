@@ -14,13 +14,15 @@ import org.kohsuke.accmod.Restricted;
 import org.kohsuke.accmod.restrictions.NoExternalUse;
 
 /**
- * Items whose configuration in memory carries a fail-closed change that could not be saved: the
- * D-34 lock of a new or moved job (SPEC item 8, {@link ItemChangeListener#applyActivationLock}) or
- * the removal of an authorization property a grant holder's creation payload carried (SPEC item 2,
- * D-35c, {@link GrantViolationGuard}). The change is in effect at once, because Jenkins reads the
- * item's configuration from memory; only its {@code config.xml} is stale. As for a window whose end
- * could not be written (D-74, {@code GrantService#flushUnsavedEnds}), the write is retried: the
- * periodic work saves each such item again ({@link #retry()}) until a save succeeds.
+ * Items whose configuration in memory carries a change that could not be saved: the fail-closed
+ * D-34 lock of a new or moved job (SPEC item 8, {@link ItemChangeListener#applyActivationLock}), the
+ * fail-closed removal of an authorization property a grant holder's creation payload carried (SPEC
+ * item 2, D-35c, {@link GrantViolationGuard}), or the removal of the older Batch Control properties
+ * of a job that keeps only its newest one (issue #205, {@link NewestJobPropertyListener}). The change
+ * is in effect at once, because Jenkins reads the item's configuration from memory; only its
+ * {@code config.xml} is stale. As for a window whose end could not be written (D-74,
+ * {@code GrantService#flushUnsavedEnds}), the write is retried: the periodic work saves each such
+ * item again ({@link #retry()}) until a save succeeds.
  *
  * <p>The retried save is an ordinary save of the item as it is in memory, so the configuration
  * history records what it wrote (a {@code CONFIGURE} record by SYSTEM). While an item is listed

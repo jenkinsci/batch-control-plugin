@@ -4,7 +4,7 @@
      (BatchControlRootAction#doContextMenu); each is shown only to a user who may open it (SPEC
      item 2). D-67: open items are announced only by the tab badges; the overview has no banner
      and no count table. -->
-<j:jelly xmlns:j="jelly:core" xmlns:l="/lib/layout" xmlns:bc="/io/jenkins/plugins/batchcontrol/tags">
+<j:jelly xmlns:j="jelly:core" xmlns:l="/lib/layout" xmlns:st="jelly:stapler" xmlns:bc="/io/jenkins/plugins/batchcontrol/tags">
   <l:layout title="Batch Control" type="one-column" permissions="${it.viewPermissions}">
     <j:set var="links" value="${it.links}"/>
     <l:main-panel>
@@ -26,6 +26,54 @@
       <p class="jenkins-description">
         Run approval and audit history for jobs under batch control. Use the tabs to open a screen.
       </p>
+      <!-- D-86 (#7): the administrative monitors' findings with their remedies, for
+           Overall/Administer holders only (BatchControlRootAction#isAdminChecksVisible; nothing of
+           it is rendered for anyone else). Listed whether or not a monitor is enabled or
+           dismissed, so dismissing it never hides the remedy; the monitors link here. The
+           findings and controls are the monitors' own fragments (findings.jelly,
+           controls.jelly), so the two places cannot disagree. A missing Batch Control strategy
+           is reported by batch-control-strategy alone: the configure-without-grant entry shows
+           only its standing holders here. -->
+      <j:if test="${it.adminChecksVisible}">
+        <section class="jenkins-!-margin-top-3" aria-labelledby="administrator-checks">
+          <h2 id="administrator-checks">Administrator checks</h2>
+          <j:set var="adminMonitors" value="${it.adminCheckMonitors}"/>
+          <j:choose>
+            <j:when test="${empty(adminMonitors)}">
+              <p class="jenkins-description">No findings: the Batch Control monitors under Manage Jenkins have nothing to report.</p>
+            </j:when>
+            <j:otherwise>
+              <p class="jenkins-description">
+                Only administrators see this section. It lists what the Batch Control monitors under
+                Manage Jenkins report, also when a monitor has been dismissed there.
+              </p>
+              <j:forEach var="m" items="${adminMonitors}">
+                <j:if test="${m.id == 'batch-control-strategy' or !m.strategyMissing}">
+                  <!-- Core's administrative monitor layout (l:adminMonitor), so the controls sit at
+                       the top right as on Manage Jenkins; no dismiss button here, and no
+                       data-monitor-id, which names the monitor's own box on Manage Jenkins. Each
+                       box is titled with the monitor's name. -->
+                  <div class="app-adminmonitor jenkins-alert jenkins-alert-warning" data-batch-control-admin-check="${m.id}">
+                    <l:icon src="symbol-warning-outline" class="app-adminmonitor-icon"/>
+                    <div class="app-adminmonitor-content">
+                      <div class="app-adminmonitor-controls">
+                        <st:include page="controls.jelly" it="${m}"/>
+                      </div>
+                      <h3 class="batch-control-admin-check-title">${m.displayName}</h3>
+                      <st:include page="findings.jelly" it="${m}"/>
+                      <j:if test="${!m.enabled}">
+                        <div class="jenkins-!-margin-top-2 jenkins-!-text-color-secondary">
+                          This monitor is dismissed on Manage Jenkins.
+                        </div>
+                      </j:if>
+                    </div>
+                  </div>
+                </j:if>
+              </j:forEach>
+            </j:otherwise>
+          </j:choose>
+        </section>
+      </j:if>
       <j:if test="${!links.requests and !links.activations and !links.grants and !links.history}">
         <p>
           None of the Batch Control screens is available to you right now. Grant requests can

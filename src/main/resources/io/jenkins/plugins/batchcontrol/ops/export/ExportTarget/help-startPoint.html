@@ -1,0 +1,24 @@
+<div>
+  Where a new target starts. It is applied once, by the save that adds the target, and cannot be
+  changed afterwards; the block then shows it as a sentence.
+  <ul>
+    <li><b>Everything retained</b> (the default): every run and change record still kept, from the
+      oldest retained month, and the current state of every stored request, grant, activation state
+      and incident.</li>
+    <li><b>From a month</b>: run and change records from the beginning of that month (or of the
+      oldest retained month, if that is later), and the current state of the open requests, grants
+      and incidents and of those whose last activity is in that month or later.</li>
+    <li><b>From now</b>: only records written after the save, and the current state of the open
+      requests, grants and incidents.</li>
+  </ul>
+  <p>
+    Pending requests, active grants, activation states and open incidents are always sent, whatever
+    the start point, so the copy knows about them before they next change. History older than the
+    target is not replayed step by step: each entity is sent once with what it keeps about itself
+    (when it was created and decided, and by whom).
+  </p>
+  <p>
+    To send an earlier month after saving, use <b>Resend</b>. Moving the start forward is not
+    possible: to accept a gap, remove the target and add it again later.
+  </p>
+</div>

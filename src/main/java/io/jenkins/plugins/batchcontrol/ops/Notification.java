@@ -29,6 +29,8 @@ public final class Notification {
     private final String action;
     private final List<String> details;
     private final List<String> notices;
+    private final List<String> approvers;
+    private final String actor;
 
     public Notification(String kind, String requestId, String subject, String requester,
                         String reason, List<String> recipients, String url) {
@@ -62,6 +64,25 @@ public final class Notification {
     public Notification(String kind, String requestId, String subject, String requester,
                         String reason, List<String> recipients, String url, String action,
                         List<String> details, List<String> notices) {
+        this(kind, requestId, subject, requester, reason, recipients, url, action, details, notices, null, null);
+    }
+
+    /**
+     * D-88: the full form, also naming the request's participants for channels that post to a
+     * shared audience rather than to the recipients.
+     *
+     * @param approvers the request's designated approver set, for every event (independent of the
+     *                  recipients); {@code null} for none
+     * @param actor     the user who caused the event: the decider for {@code APPROVED} and
+     *                  {@code REJECTED}, the canceller for {@code CANCELLED}; {@code null} for
+     *                  events nobody caused (expiry, invalidation) and for the others
+     */
+    public Notification(String kind, String requestId, String subject, String requester,
+                        String reason, List<String> recipients, String url, String action,
+                        List<String> details, List<String> notices, List<String> approvers, String actor) {
+        this.approvers = approvers == null
+                ? Collections.emptyList() : Collections.unmodifiableList(new ArrayList<>(approvers));
+        this.actor = actor;
         this.notices = notices == null
                 ? Collections.emptyList() : Collections.unmodifiableList(new ArrayList<>(notices));
         this.details = details == null
@@ -128,6 +149,23 @@ public final class Notification {
     /** Jenkins user ids to notify; never {@code null}. */
     public List<String> getRecipients() {
         return recipients;
+    }
+
+    /**
+     * D-88: the designated approver set of the request (Jenkins user ids), for every event, whoever
+     * the recipients are; never {@code null}, possibly empty (for example a change window whose
+     * request could not be read).
+     */
+    public List<String> getApprovers() {
+        return approvers;
+    }
+
+    /**
+     * D-88: the Jenkins user id of who caused the event: the decider for {@code APPROVED} and
+     * {@code REJECTED}, the canceller for {@code CANCELLED}; {@code null} for every other event.
+     */
+    public String getActor() {
+        return actor;
     }
 
     /** Absolute link to the request page from the configured Jenkins URL, or {@code null} when none is configured. */

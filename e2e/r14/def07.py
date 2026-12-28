@@ -26,6 +26,20 @@ def q(url):
     return parse_qsl(urlparse(url).query, keep_blank_values=True)
 
 
+def unexplained(console):
+    """The console entries a console check below fails on: all but KNOWN's substrings and core's header.js breadcrumb
+    overflow page error (e2e-13 U-1, intermittent), which is matched as H1's "U-1-header" entry matches it in every
+    other driver's console check (lib.h1.is_u1_header: the exact message and the leading stack frames xmlEscape <-
+    menuItem of header.js). The same message with another stack still fails (ci/selftest_h1.py, def07 cases)."""
+    return [c for c in console if not any(k in c for k in KNOWN) and not lib.h1.is_u1_header(c, lib.PREFIX)]
+
+
+def known_core(console):
+    """How many console entries were core's U-1 and so tolerated: on each console row as known_core (as round3.py
+    records it), so that a run shows the core error happened."""
+    return sum(1 for c in console if lib.h1.is_u1_header(c, lib.PREFIX))
+
+
 def check(role, step, ok, **kw):
     row = dict(ui=UI, role=role, step=step, ok=bool(ok), **kw)
     results.append(row)
@@ -211,8 +225,9 @@ def history(role):
             mon["after_prev"] = s.page.url.replace(BASE, "")
         s.shot("#main-panel", f"{tag}-H4-monthly")
         check(role, "H4 monthly page and its month navigation", "month=" in mon["url"] and not (set(dict(q(s.page.url))) & FORBIDDEN), **mon)
-    cons = [c for c in s.console if not any(k in c for k in KNOWN)]
-    check(role, "H console/HTTP>=400 on history pages", not cons and not s.bad, console=cons[:5], bad=s.bad[:5])
+    cons = unexplained(s.console)
+    check(role, "H console/HTTP>=400 on history pages", not cons and not s.bad, console=cons[:5], bad=s.bad[:5],
+          known_core=known_core(s.console))
     s.done()
 
 
@@ -246,8 +261,9 @@ def month_page(role, section):
     submit(s, "Show")
     keys = [k for k, _ in q(s.page.url)]
     check(role, f"{section} Show month={PREV} clean", keys == ["month"], url=s.page.url.replace(BASE, ""), rows=rows(s).count())
-    cons = [c for c in s.console if not any(k in c for k in KNOWN)]
-    check(role, f"{section} console/HTTP>=400", not cons and not s.bad, console=cons[:5], bad=s.bad[:5])
+    cons = unexplained(s.console)
+    check(role, f"{section} console/HTTP>=400", not cons and not s.bad, console=cons[:5], bad=s.bad[:5],
+          known_core=known_core(s.console))
     s.done()
 
 

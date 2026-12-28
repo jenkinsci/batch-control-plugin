@@ -208,6 +208,10 @@ public class ItemChangeListener extends ItemListener {
      * one in effect). If the save fails, the lock is in effect but its {@code config.xml} is stale,
      * and the save is retried by the periodic work ({@link UnsavedItemWrites}) until it succeeds.
      *
+     * <p>Issue #205: the lock is the job's only copy, so {@link NewestJobPropertyListener} leaves its
+     * save alone, and a later save that adds another copy (a Pipeline {@code properties} step)
+     * replaces the lock, as a configure-page save of the same values would.
+     *
      * @param what    how the log line names the job, for example {@code "New job"}
      * @param outcome the end of the log line, saying what the lock means here
      */
@@ -227,7 +231,7 @@ public class ItemChangeListener extends ItemListener {
             return;
         }
         BatchControlJobProperty existing = job.getProperty(BatchControlJobProperty.class);
-        List<BatchControlJobProperty> all = batchControlProperties(job);
+        List<BatchControlJobProperty> all = NewestJobPropertyListener.copiesOf(job);
         if (existing != null && existing.isActivationLocked() && all.size() == 1) {
             return;
         }
@@ -259,17 +263,6 @@ public class ItemChangeListener extends ItemListener {
         } finally {
             ChangeRecording.endSuppression(previouslySuppressed);
         }
-    }
-
-    /** Every {@link BatchControlJobProperty} of {@code job}, in order. */
-    private static List<BatchControlJobProperty> batchControlProperties(Job<?, ?> job) {
-        List<BatchControlJobProperty> found = new ArrayList<>();
-        for (Object property : job.getAllProperties()) {
-            if (property instanceof BatchControlJobProperty) {
-                found.add((BatchControlJobProperty) property);
-            }
-        }
-        return found;
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})

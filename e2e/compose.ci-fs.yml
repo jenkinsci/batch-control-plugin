@@ -5,7 +5,7 @@
 # r17/s39.py (section P records whether the premise holds) and for issue #32 (r26/case_rename.py: a case-only rename
 # keeps the activation; section A records the file system kind).
 #
-#   BC_CI_FS_DIR=<empty host directory> BC_COMPOSE_EXTRA=$PWD/e2e/compose.ci-fs.yml BC_UNITS=r17-s39 e2e/ci/run.sh 1/1
+#   BC_CI_FS_DIR=<empty host directory> BC_COMPOSE_EXTRA=$PWD/e2e/compose.ci-fs.yml BC_UNITS=r17-s39 e2e/ci/run.sh 1/10
 #
 # The directory must be empty at the start (a fresh store) and is not removed by `down -v`; delete it afterwards.
 # Docker Desktop's file sharing maps ownership to the accessing user, so the jenkins user (uid 1000) can write there.

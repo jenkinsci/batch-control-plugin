@@ -3,12 +3,16 @@ package io.jenkins.plugins.batchcontrol.action;
 import edu.umd.cs.findbugs.annotations.CheckForNull;
 import hudson.Extension;
 import hudson.ExtensionList;
+import hudson.model.AdministrativeMonitor;
 import hudson.model.RootAction;
 import hudson.security.Permission;
 import io.jenkins.plugins.batchcontrol.config.BatchControlConfigurationLink;
 import io.jenkins.plugins.batchcontrol.model.Incident;
 import io.jenkins.plugins.batchcontrol.model.RequestStatus;
 import io.jenkins.plugins.batchcontrol.model.RunRecord;
+import io.jenkins.plugins.batchcontrol.ops.BatchControlStrategyMonitor;
+import io.jenkins.plugins.batchcontrol.ops.ConfigureWithoutGrantMonitor;
+import io.jenkins.plugins.batchcontrol.ui.ExportScreens;
 import io.jenkins.plugins.batchcontrol.ui.GrantRequestLinks;
 import io.jenkins.plugins.batchcontrol.ui.GuardInfo;
 import io.jenkins.plugins.batchcontrol.ui.Paging;
@@ -18,6 +22,7 @@ import io.jenkins.plugins.batchcontrol.ui.RunCell;
 import io.jenkins.plugins.batchcontrol.ui.SectionAccess;
 import io.jenkins.plugins.batchcontrol.ui.SectionTabs;
 import io.jenkins.plugins.batchcontrol.ui.StatusLabels;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import jenkins.model.Jenkins;
@@ -189,6 +194,44 @@ public class BatchControlRootAction implements RootAction, ModelObjectWithContex
     /** #6, #18.1 (Wave D, D3): the Parameters cell of a run record for {@code bc:parameters} ({@link ParameterLines}). */
     public ParameterLines parameterLines(@CheckForNull Map<String, String> parameters) {
         return ParameterLines.of(parameters);
+    }
+
+    /**
+     * D-89: the words of the record export screens ({@link ExportScreens}): the status line of a
+     * target's block, the read-only target table, the line under "Retention period" and the Manage
+     * Jenkins warnings. Reached through this action for the same reason as {@link #pagerQuery}. Not
+     * a getter, so it is no URL of this action; the views that call it are gated by their own page
+     * (the Batch Control configuration, an administrative monitor).
+     */
+    public ExportScreens exportScreens() {
+        return ExportScreens.current();
+    }
+
+    /**
+     * D-86 (#7): the monitors whose findings the overview's "Administrator checks" section lists,
+     * for an Overall/Administer holder only; empty for anyone else, so nobody else sees the
+     * section. Each is listed while its condition holds ({@code isActivated()}), whether or not
+     * it is enabled or dismissed on Manage Jenkins. Read-only: the section's controls post to the
+     * monitors' own endpoints, which check Administer themselves.
+     */
+    public List<AdministrativeMonitor> getAdminCheckMonitors() {
+        if (!Jenkins.get().hasPermission(Jenkins.ADMINISTER)) {
+            return List.of();
+        }
+        List<AdministrativeMonitor> out = new ArrayList<>();
+        for (AdministrativeMonitor m : List.of(
+                ExtensionList.lookupSingleton(BatchControlStrategyMonitor.class),
+                ExtensionList.lookupSingleton(ConfigureWithoutGrantMonitor.class))) {
+            if (m.isActivated()) {
+                out.add(m);
+            }
+        }
+        return out;
+    }
+
+    /** D-86 (#7): whether the viewer may see the "Administrator checks" section (Overall/Administer). */
+    public boolean isAdminChecksVisible() {
+        return Jenkins.get().hasPermission(Jenkins.ADMINISTER);
     }
 
     /** The tabs the viewer may open, with their open-item badges (overview page). */

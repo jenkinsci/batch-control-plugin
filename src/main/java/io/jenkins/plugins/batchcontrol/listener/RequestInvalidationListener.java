@@ -29,6 +29,10 @@ import org.kohsuke.accmod.restrictions.NoExternalUse;
  * {@code fireLocationChange} from {@code AbstractItem.renameTo} and from {@code Items.move}),
  * including recursively for the children of a moved folder.
  *
+ * <p>Issue #206: a run that an executor has already taken off the queue is on no queue item; if its
+ * build has not fired {@code onStarted} yet, it stops before its first build step
+ * ({@link StartingRunStopListener}).
+ *
  * <p>A request whose file cannot be read or written when its job moves is invalidated later
  * ({@link RunRequestService#invalidateForJob}); the queued run of such a request on the moved job is
  * cancelled now all the same, so it never executes.

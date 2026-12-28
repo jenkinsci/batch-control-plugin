@@ -31,7 +31,8 @@ at the same time, but never run two agents that write to the same path at the sa
 | `docs/SPEC.md`, `docs/ARCHITECTURE.md`, `docs/DECISIONS.md` | humans only (agents may only propose) |
 | `poc/**`, `docs/POC-RESULTS.md` | poc-engineer |
 | `src/main/java/io/jenkins/plugins/batchcontrol/{model,store,policy,security,queue,listener,config,ops}/**` | core-dev |
-| `src/main/java/io/jenkins/plugins/batchcontrol/{action,ui}/**`, `src/main/resources/**` | ui-dev |
+| `src/main/java/io/jenkins/plugins/batchcontrol/{action,ui}/**`, `src/main/resources/**` except `ops/sql/**` | ui-dev |
+| `src/main/resources/io/jenkins/plugins/batchcontrol/ops/sql/**` (the record export DDL, D-89) | core-dev |
 | `src/test/**`, `docs/TEST-MATRIX.md` | test-author |
 | `e2e/**` (including `e2e/README.md`), `docs/reports/e2e-*.md`, `docs/images/**` | e2e-tester |
 | `docs/reports/security-*.md` | security-reviewer |

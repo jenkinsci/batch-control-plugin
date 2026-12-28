@@ -20,6 +20,13 @@ import org.kohsuke.accmod.restrictions.NoExternalUse;
  * comparison inside the policy services ({@code BatchClock}); this work only updates stored
  * statuses so overdue requests read EXPIRED. Tests invoke {@link #doRun()} directly.
  *
+ * <p>An approved run that is taken is never ended by the approved-run timeout, however long it
+ * waits: one whose marker is on a queue item (waiting for an executor, T-07-17) or on the current
+ * work unit of an executor that is starting its build, before the build fires {@code onStarted}
+ * and the request becomes EXECUTED (issue #204, T-07-19). Both are read before the service's lock
+ * is taken, the queue first and the executors second
+ * ({@link RunRequestService#takenMarkerRequestIds}).
+ *
  * <p>The request work is a no-op until {@link StartupRecovery} has completed for the current Jenkins
  * session: an APPROVED request from before a restart must be judged from the recovery moment
  * (SPEC item 7 exception), so it may not be expired before recovery has re-based it. Writing the
@@ -100,14 +107,16 @@ public class ExpiryPeriodicWork extends PeriodicWork {
             LOGGER.log(Level.WARNING, "Could not end the activation requests that missed an invalidation", e);
         }
         //
-        // Queue snapshot is taken outside the service lock (lock-order discipline): a request
-        // whose approved submission is waiting in the queue is not "unsubmitted" and must not
-        // expire while it waits for an executor. The snapshot instant is recorded first so the
-        // service can recognize consumption tickets claimed after the snapshot (MINOR 1 fix).
+        // The taken runs are read outside the service lock (lock-order discipline): a request
+        // whose approved run is waiting in the queue, or is being started by the executor that
+        // took it off the queue (#204), is not "unsubmitted" and must not expire. The queue is
+        // read first and the executors second, since an item only moves from the queue to an
+        // executor. The snapshot instant is recorded first so the service can recognize
+        // consumption tickets claimed after the snapshot (MINOR 1 fix).
         try {
             Instant queueSnapshotAt = BatchClock.now();
-            Set<String> queuedIds = RunRequestService.queuedMarkerRequestIds(jenkins);
-            RunRequestService.get().expireOverdue(queuedIds, queueSnapshotAt);
+            Set<String> takenIds = RunRequestService.takenMarkerRequestIds(jenkins);
+            RunRequestService.get().expireOverdue(takenIds, queueSnapshotAt);
         } catch (RuntimeException e) {
             LOGGER.log(Level.WARNING, "Expiry of run requests failed", e);
         }

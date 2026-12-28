@@ -78,6 +78,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * {@code ParametersAction} and workspace. Persistable security as in RestartRecoveryTest (a matrix
  * strategy, the dummy realm).
  *
+ * <p>The recovery submits from a timer after startup (issue #200), so each restarted session first
+ * waits until the requests it must submit have left APPROVED (matrix note 395); T-05-131 judges the
+ * two it must refuse only after its guard has been submitted.
+ *
  * <p>Written from docs/SPEC.md items 4 and 5, docs/DECISIONS.md D-72, D-72b and D-74, and
  * docs/ARCHITECTURE.md section 5 only (no src/main knowledge).
  */
@@ -156,6 +160,9 @@ public class ValuesFileRestartTest {
             assertEquals(List.of(), storeFilesContaining(r, SECRET), "premise: no store file holds the password in plaintext");
         });
         session.then(r -> {
+            // the recovery submits from a timer after startup (note 395)
+            RecoveryWaitFixtures.awaitLeftApproved("the three approved, never queued requests " + ids,
+                    ids.values().toArray(new String[0]));
             r.waitUntilNoActivity();
             for (Map.Entry<String, String> e : ids.entrySet()) {
                 Job<?, ?> job = r.jenkins.getItemByFullName(e.getKey(), Job.class);
@@ -219,6 +226,9 @@ public class ValuesFileRestartTest {
             Files.writeString(valuesPath(r, ids.get("rf-garbage")), "\u0000<garbage d74", StandardCharsets.UTF_8);
         });
         session.then(r -> {
+            // the recovery submits from a timer after startup: judge the two refusals only once it has
+            // submitted the guard (note 395)
+            RecoveryWaitFixtures.awaitLeftApproved("the unedited guard request on rf-guard", ids.get("rf-guard"));
             r.waitUntilNoActivity();
             FreeStyleProject guard = r.jenkins.getItemByFullName("rf-guard", FreeStyleProject.class);
             assertEquals(1, guard.getBuilds().size(), "guard: recovery submits the unedited approval exactly once");

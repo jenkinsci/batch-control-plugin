@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # CI e2e runner: one shard of the scripted e2e pass on a fresh Jenkins with JaCoCo coverage.
 #
-#   e2e/ci/run.sh <k>/<N>          e.g. e2e/ci/run.sh 2/7
+#   e2e/ci/run.sh <k>/<N>          e.g. e2e/ci/run.sh 2/10
 #
 # Shard k is group k of ci/shard.py GROUPS (`ci/shard.py check` lists them); N must be the number of groups, checked
 # before anything starts (exit 64 otherwise).
@@ -9,7 +9,8 @@
 #    and BC_BUILD is not "never"); records its sha256;
 # 2. writes e2e/.env with random passwords when it does not exist (CI: never commit one);
 # 3. fetches the pinned, sha256-verified JaCoCo agent (ci/fetch-jacoco.sh);
-# 4. starts docker-compose.yml + compose.prefix.yml + compose.coverage.yml (+ $BC_COMPOSE_EXTRA) under its own compose
+# 4. starts docker-compose.yml + compose.prefix.yml + compose.coverage.yml (+ the overlays the shard's units name,
+#    `shard.py compose <k>/<N>`, e.g. compose.export.yml for r32-export, + $BC_COMPOSE_EXTRA) under its own compose
 #    project (default bc-cov-<k>) on BC_PORT/BC_MAIL_PORT (default 18080/18025), from an empty JENKINS_HOME;
 # 5. waits for Jenkins (login page, admin API, plugin active);
 # 6. runs the shard's steps through pytest (ci/test_shard.py: one test per step, JUnit XML in junit.xml, Playwright
@@ -43,6 +44,10 @@ export PY
 if ! LABEL="$("$PY" "$E2E/ci/shard.py" label "$K/$N")"; then
   exit 64
 fi
+# The compose overlays the shard's units need (ci/shard.py Unit.compose; e2e-32: compose.export.yml).
+if ! UNIT_COMPOSE="$("$PY" "$E2E/ci/shard.py" compose "$K/$N")"; then
+  exit 64
+fi
 export TZ="${TZ:-Asia/Seoul}"
 export BC_PORT="${BC_PORT:-18080}"
 export BC_MAIL_PORT="${BC_MAIL_PORT:-18025}"
@@ -58,7 +63,7 @@ log() { echo "[$(date +%H:%M:%S)] run.sh $K/$N ($LABEL): $*"; }
 sha256() { if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
 
 compose_files=(-f "$E2E/docker-compose.yml" -f "$E2E/compose.prefix.yml" -f "$E2E/compose.coverage.yml")
-for f in ${BC_COMPOSE_EXTRA:-}; do compose_files+=(-f "$f"); done
+for f in $UNIT_COMPOSE ${BC_COMPOSE_EXTRA:-}; do compose_files+=(-f "$f"); done
 compose() { docker compose -p "$BC_PROJECT" --project-directory "$E2E" "${compose_files[@]}" "$@"; }
 
 rm -rf "$OUT"
@@ -80,6 +85,7 @@ fi
   echo "git_head=$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
   echo "shard=$K/$N project=$BC_PROJECT port=$BC_PORT browser=$BC_BROWSER_CHANNEL tz=$TZ"
   echo "label=$LABEL"
+  echo "compose_extra=$UNIT_COMPOSE ${BC_COMPOSE_EXTRA:-}"
 } > "$OUT/build-info.txt"
 
 # ---------------------------------------------------------------- 2. .env (passwords only; never committed)
@@ -112,6 +118,10 @@ DRIVER_OUT+=(r23/out)  # e2e-23 (bug-hunt batch A), on its own line
 DRIVER_OUT+=(r24/out)  # e2e-24 (wave A), on its own line
 DRIVER_OUT+=(r26/out)  # e2e-26 (wave B: #36, #34, #32, #33), on its own line
 DRIVER_OUT+=(h3/out)  # gap H3 (upgrade from the released plugin), on its own line
+DRIVER_OUT+=(r29/out)  # e2e-29 (core-flow gaps), on its own line
+DRIVER_OUT+=(r30/out)  # e2e-30 (coverage-gap units, docs/reports/e2e-21.md), on its own line
+DRIVER_OUT+=(r31/out)  # e2e-31 (D-88 chat and webhook channels), on its own line
+DRIVER_OUT+=(r32/out)  # e2e-32 (D-89 record export), on its own line
 for d in "${DRIVER_OUT[@]}"; do
   if [ -d "$E2E/$d" ] && [ -n "$(ls -A "$E2E/$d" 2>/dev/null)" ]; then mkdir -p "$prev/$(dirname "$d")"; mv "$E2E/$d" "$prev/$d"; fi
 done
@@ -142,6 +152,15 @@ def a = rt.getMethod('getAgent').invoke(null); a.dump(false); return 'dumped ses
     compose logs --no-color --timestamps jenkins > "$OUT/jenkins.log" 2>&1
     echo "jenkins_exit=$(docker inspect -f '{{.State.ExitCode}} oom={{.State.OOMKilled}}' "$JENKINS_CONTAINER" 2>/dev/null)" >> "$OUT/build-info.txt"
     echo "severe_lines=$(grep -c 'SEVERE' "$OUT/jenkins.log")" >> "$OUT/build-info.txt"
+    # e2e-31: the mock webhook receiver r31/channels.py starts on the project's network (it removes it itself; this
+    # covers a step killed by its timeout); it is no compose service, so it must go before the network does
+    if [ "${BC_KEEP:-0}" != 1 ]; then docker rm -f "$JENKINS_CONTAINER-r31-receiver" >/dev/null 2>&1 || true; fi
+    # e2e-32 #220: the smoke servers r32/export.py section W starts on the project's network (removed by the driver too)
+    if [ "${BC_KEEP:-0}" != 1 ]; then
+      for c in $(docker ps -aq --filter label=bc-r32-smoke=1 --filter "name=$BC_CONTAINER-export-" 2>/dev/null); do
+        docker rm -f -v "$c" >/dev/null 2>&1 || true
+      done
+    fi
     if [ "${BC_KEEP:-0}" != 1 ]; then compose down -v --remove-orphans >/dev/null 2>&1; fi
   fi
   # gap H3: the upgrade unit's own controller (h3/upgrade.py removes it itself; this covers a step killed by its timeout)
@@ -161,6 +180,7 @@ trap finish EXIT
 
 # ---------------------------------------------------------------- 4./5. stack
 log "starting $BC_PROJECT on port $BC_PORT"
+docker rm -f "$JENKINS_CONTAINER-r31-receiver" >/dev/null 2>&1 || true  # e2e-31: a receiver left by a killed run
 compose down -v --remove-orphans >/dev/null 2>&1 || true
 STACK_UP=1
 if ! compose up -d --build --quiet-pull > "$OUT/compose-up.log" 2>&1; then

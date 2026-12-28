@@ -210,6 +210,20 @@ ALLOW = [
 ] 
 _ids = [a.id for a in ALLOW]
 assert len(_ids) == len(set(_ids)), "allowlist ids must be unique"
+U1_HEADER = next(a for a in ALLOW if a.id == "U-1-header")
+
+
+def is_u1_header(entry, prefix=""):
+    """True for core's header.js breadcrumb overflow page error (e2e-13 U-1), matched by ALLOW's own "U-1-header" entry
+    exactly as Judge.console matches it in every H1 driver's console check: an error or page error whose whole
+    normalised message is U1_MSG and whose leading stack frames are U1_STACK, on the page r6/lib.py writes after "url: ".
+    For a driver that judges its console itself with its own substrings (r14/def07.py). The same message with another
+    stack, or with no stack or page recorded, is not U-1."""
+    if not is_error(entry):
+        return False
+    url = next((x[len("url: "):] for x in entry.split("\n")[1:] if x.startswith("url: ")), None)
+    return U1_HEADER.matches({"page": page_key(url, prefix=prefix) if url else None, "status": http_status(entry),
+                              "message": norm_message(entry), "stack": stack_frames(entry)})
 
 
 # ------------------------------------------------------------------ expectation tables
@@ -807,7 +821,7 @@ LAYOUT_PAGES = ("/manage/batch-control-configuration/", "/manage/configure")
 
 def monitor_def04(j, r):
     """#31 DEF-04 (docs/reports/e2e-06.md): on both /manage/ visits the strategy monitor shows its arranged item; each
-    "Mark as reviewed" sits on the last line of its item's text (vertical centres within 2 px) right after it (gap 0..24
+    "Mark as reviewed" sits in its item's table row (D-86), not a form and not floated; in a list it sat on the last line of its item's text (vertical centres within 2 px) right after it (gap 0..24
     px, not floated to the right edge), the controls share one top (2 px), and the alert shows one icon outside its
     buttons ("Before you install" once showed a second one) and no button more than one."""
     if not (r.get("r31") or {}).get("listed"):
@@ -819,9 +833,14 @@ def monitor_def04(j, r):
             continue
         if visit == "layout_global" and not lay.get("before_install"):
             j.fail("def04-before-install-shown", {"visit": visit})
-        measured = [m for m in lay.get("marks") or [] if not m.get("nested") and m.get("line")]
-        if not measured:
+        # D-86: the items are table rows; the button is in its item's row, not a form and not floated
+        rows = [m for m in lay.get("marks") or [] if m.get("row")]
+        measured = [m for m in lay.get("marks") or [] if not m.get("row") and not m.get("nested") and m.get("line")]
+        if not measured and not rows:
             j.fail("def04-mark-measured", {"visit": visit, "marks": lay.get("marks")})
+        for m in rows:
+            if not m.get("in_row") or m.get("form") or m.get("float") not in ("none", None):
+                j.fail("def04-mark-in-row", {"visit": visit, "item": m.get("item")}, m)
         for m in measured:
             if m.get("dy") is None or m["dy"] > 2 or m.get("gap") is None or not 0 <= m["gap"] <= 24:
                 j.fail("def04-mark-beside-item", {"visit": visit, "item": m.get("item")}, m)
@@ -976,12 +995,13 @@ def judge_role(name, res, ctx=None):
             "4 item API": [],
             "5 global API": [],
         }
-        # Historical baseline rows predate the REST observations. Keep those rows
-        # replayable, but require the complete API snapshot whenever any API field exists.
-        api_present = any(key in res for key in api_expected)
+        # #155: the REST snapshot is required, so a driver change that stops calling getRoleAssignments fails instead of
+        # passing silently. Only selftest_h1.py's replay of rows recorded before #148 passes pre148_role_api (and lists
+        # it as skipped); a row that has any API field is still checked in full.
+        api_checked = not (ctx or {}).get("pre148_role_api") or any(key in res for key in api_expected)
         api_got = {key: (res.get(key) or {}).get("roles") for key in api_expected}
         api_status = {key: (res.get(key) or {}).get("status") for key in api_expected}
-        api_ok = (not api_present or
+        api_ok = (not api_checked or
                   (api_got == api_expected and all(status == 200 for status in api_status.values())))
         if got != ASSIGN_TABLE or strat != {RS_STRATEGY} or res.get("nobc rows after reload") != 0 or not api_ok:
             j.fail("assign", {"table": got, "expected": ASSIGN_TABLE, "strategy": sorted(map(str, strat)),
@@ -992,20 +1012,21 @@ def judge_role(name, res, ctx=None):
             j.fail("assign-requests", {"assign GET": res.get("assign GET"), "bad requests": bad_req(), "bad": res.get("bad")})
         j.console("console", res.get("console"), {"role": "admin", "page": "/manage/role-strategy/"})
     elif name == "manage_roles":
-        # The checked-in historical fixture has no REST snapshots; enforce them on
-        # current runs while allowing that pre-assertion data to be replayed.
-        api_present = "global role API" in res or "item role API" in res
+        # #155: both getRole snapshots are required, as for assign_roles above; only the replay of rows recorded before
+        # #148 (ctx pre148_role_api) may lack them.
+        api_checked = (not (ctx or {}).get("pre148_role_api")
+                       or "global role API" in res or "item role API" in res)
         global_api = res.get("global role API") or {}
         item_api = res.get("item role API") or {}
         global_body = global_api.get("body") or {}
         item_body = item_api.get("body") or {}
         global_permissions = global_body.get("permissionIds", {})
         item_permissions = item_body.get("permissionIds", {})
-        global_api_ok = (not api_present or
+        global_api_ok = (not api_checked or
                          (global_api.get("status") == 200
                           and set(global_permissions) == {"hudson.model.Hudson.Read"}
                           and global_permissions.get("hudson.model.Hudson.Read") is True))
-        item_api_ok = (not api_present or
+        item_api_ok = (not api_checked or
                        (item_api.get("status") == 200 and item_body.get("pattern") == "team(/.*)?"
                         and set(item_permissions) == {"hudson.model.Item.Read", "hudson.model.Item.Configure"}
                         and item_permissions.get("hudson.model.Item.Read") is True

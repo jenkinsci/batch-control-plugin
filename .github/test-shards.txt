@@ -26,6 +26,7 @@
 # Surefire run of the ten earlier groups.
 #   run requests               33 classes  ~2,360 s  11.4 / 12.8 min
 #   run approval and mail      28 classes  ~2,310 s  11.5 / 12.9 min
+#   chat and webhook channels  13 classes  ~1,040 s   ~5 min (not measured, see below)
 #   activation and new jobs    28 classes  ~2,580 s  12.0 / 13.3 min
 #   incidents refusals reruns  21 classes  ~2,300 s  11.6 / 11.8 min
 #   permission windows         33 classes  ~2,650 s  12.3 / 13.2 min
@@ -33,6 +34,7 @@
 #   authorization and links    27 classes  ~2,600 s  13.1 / 13.3 min
 #   permissions and plugins    40 classes  ~2,160 s  10.7 / 12.0 min
 #   audit history and storage  50 classes  ~2,740 s  12.7 / 14.1 min
+#   record export              16 classes  ~1,280 s   ~6 min (not measured, see below)
 #   build parameters           19 classes  ~1,800 s   9.8 / 10.6 min
 #   pages forms and config     19 classes  ~1,700 s  10.0 / 10.3 min
 # ItemIdentityBindingTest (~545 s, items and moves) and AuthorizationEntryGuardTest (~535 s,
@@ -40,6 +42,21 @@
 # classes of its group, so it starts at once. The last two groups were one, "parameters and
 # ui", until D2: with D2's classes it came out at 16.7 / 17.9 min in the same model, against
 # 14.2 min (mean of the four jobs) measured without them.
+# "chat and webhook channels" (D-88) is its own group rather than part of "run approval and
+# mail": its 13 classes (~109 tests) post over real HTTP to a local receiver, one creates
+# ~1,600 requests, one waits 10-15 s and one restarts Jenkins, and that group is already
+# among the slowest. Its classes had no CI or timed local run yet: the estimate is the mean
+# class time of the runs above (~80 s: ~25,500 s over the 317 classes in the table) times 13.
+# Replace it with measured times after the first Build run.
+# "record export" (D-89) is its own group rather than part of "audit history and storage",
+# whose records it exports and which is already among the slowest: its classes export to a
+# real PostgreSQL and over HTTP to a local webhook receiver, ExportRestartTest restarts
+# Jenkins and ExportWithoutPostgresqlApiTest starts a separate one. ExportDatabaseTest and
+# ExportSecretHygieneTest each start an embedded PostgreSQL once per class (zonky
+# embedded-postgres: server binaries from Maven, no Docker, so the Windows runner runs them
+# too). Its classes had no CI or timed local run yet: the estimate is, as for the channels
+# group, the mean class time of the runs above (~80 s) times 16. Replace it with measured
+# times after the first Build run.
 #
 # .github/scripts/test-shards.py check fails the workflow when a test class matches no
 # group or more than one group, when a group matches no class and when a pattern matches
@@ -62,12 +79,17 @@ DiscoverOnlyRequestScreenTest ExpiryAndCancelTest MissedInvalidationGapTest
 QueuedApprovedRunExpiryTest
 DecidedRequest*Test
 MultiApproverTest PendingCountTest QueueBlockTest RunControlUsabilityTest
-DeprecatedUserCauseTest
+DeprecatedUserCauseTest UpstreamEntryPointTest
 DecisionAreaTest
 RejectConfirmationTest
 OwnerScenario*Test
 # notifications
 EmailNotification*Test ExpiryNoticeIsolationTest Notification*Test
+
+[chat and webhook channels]
+# D-88: Slack, Teams, Google Chat and generic webhook channels (ChannelFixtures and
+# ChannelPayloads are helpers, not tests)
+Channel*Test
 
 [activation and new jobs]
 Activation*Test
@@ -124,6 +146,7 @@ Matrix*Test
 PermissionDescriptionTest PermissionNameTest PermissionsTest SystemBuildWarningTest
 # the administrative monitors: standing permissions, dismissal, redirects
 Monitor*Test
+AdminChecksTest
 Role*Test
 Strategy*Test
 # other plugins, present or absent
@@ -144,10 +167,15 @@ Snapshot*Test
 BoundedReadTest FileStoreFailSoftTest LegacySnapshotPlantTest MonthFileGapTest
 MonthBucketZoneTest
 OversizedLineTest RecordIsolationGapTest RecordLookupPathTest RestartRecoveryTest
-SharingRetryTest UnreadableOpenRequestGapTest
+SharingRetryTest UnreadableEntityHistoryTest UnreadableOpenRequestGapTest
 PathCodec*Test
 Retention*Test
 Store*Test
+
+[record export]
+# D-89: the record export to a PostgreSQL database and a webhook (ExportFixtures and
+# ExportDatabaseFixtures are helpers, not tests)
+Export*Test
 
 [build parameters]
 CredentialsParameterTest DialogTypedParameterTest ParameterValuePageTest RunParameterTest

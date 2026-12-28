@@ -16,8 +16,13 @@
 3. r15/check.py's duplicate check (h1.r15_duplicates) through the runner's verdict (shard.r15_problems): repeats
    inside core's side-panel widgets pass, repeats among task links or in the app bar fail.
 4. STALE: an empty run reports the applicable allowlist entries as stale.
+5. r14/def07.py judges its console itself (its own KNOWN substrings): each of its `cons = ...` filters, as the script
+   writes it, must leave out core's U-1 page error as H1's U-1-header entry matches it (exact message, leading stack
+   frames; h1.is_u1_header) and must still report the same message with another stack and an unrelated page error.
+   `--def07 FILE` checks only another copy of the script (the red proof against the filter before U-1).
 Exit 0 when every expectation holds; prints PASS/FAIL per check."""
 import argparse
+import ast
 import copy
 import glob
 import gzip
@@ -26,6 +31,7 @@ import json
 import os
 import re
 import sys
+import types
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -208,6 +214,9 @@ def upgrade(unit):
         SKIPPED.append(("help layout", "#31 E2E-D4: the recorded help rows carry no layout (helpcheck.py measures it since "
                                        "#31), so the replay waives the required layout (ctx pre31_layout); the synthetic "
                                        "cases cover it"))
+    if d in ("role/assign_roles", "role/manage_roles"):
+        SKIPPED.append((d, "#155: the recorded rows carry no role-strategy REST snapshot (the role scripts record it since "
+                           "#148), so the replay waives it (ctx pre148_role_api); the synthetic cases cover it"))
     if d == "monitor":
         SKIPPED.append(("monitor", "T-05: the old step never had its premise (no Install control); the new step sets up "
                                    "the global matrix itself, only a new run has its rows"))
@@ -234,6 +243,8 @@ def replay(units):
             ctx = dict(ctx or {}, pre31_layout=True)
         if u["driver"] == "crawl":  # #31: the recorded crawl rows predate the design-reference scan
             ctx = dict(ctx or {}, pre31_design_ref=True)
+        if u["driver"] in ("role/assign_roles", "role/manage_roles"):  # #155: the recorded rows predate #148's REST snapshot
+            ctx = dict(ctx or {}, pre148_role_api=True)
         lines = h1.judge(u["driver"], rows, ctx).lines()
         for line in lines:
             if line.startswith("FAIL "):
@@ -315,6 +326,44 @@ def _manage_edit(change=None, **parts):
     for k, v in parts.items():
         res[k.replace("_", " ")] = dict(res[k.replace("_", " ")], **v)
     res.update(change or {})
+    return res
+
+
+ASSIGN_API_KEYS = ("0 global API", "0 item API", "1 global API", "2 item API", "3 item API", "4 item API", "5 global API")
+
+
+def _assign_roles(change=None, drop=()):
+    """assign_roles.py's res (judge_role "assign_roles") as a green run logs it; `change` replaces keys, `drop` removes
+    them (#155: the getRoleAssignments snapshots are required)."""
+    res = {"nobc rows after reload": 0, "assign GET": 200, "requests": [], "bad": [], "console": [],
+           "0 global API": {"status": 200, "roles": []}, "0 item API": {"status": 200, "roles": []},
+           "1 global API": {"status": 200, "roles": ["e2e13-global"]},
+           "2 item API": {"status": 200, "roles": ["e2e13-team", "team-all"]},
+           "3 item API": {"status": 200, "roles": ["team-all"]},
+           "4 item API": {"status": 200, "roles": []}, "5 global API": {"status": 200, "roles": []}}
+    for step, (root, item, configure) in h1.ASSIGN_TABLE.items():
+        res.update({f"{step}: nobc GET /": root, f"{step}: nobc GET team/app-1": item,
+                    f"{step}: nobc GET team/app-1/configure": configure, f"{step}: strategy": h1.RS_STRATEGY})
+    res.update(change or {})
+    for k in drop:
+        del res[k]
+    return res
+
+
+def _manage_roles(change=None, drop=()):
+    """manage_roles.py's first part (judge_role "manage_roles") as a green run logs it; `change` replaces keys, `drop`
+    removes them (#155: the getRole snapshots are required)."""
+    res = {"manage-roles GET": 200, "global role listed": 1, "item role listed": 1, "item role after reload": 1,
+           "add enabled with invalid pattern": False,
+           "server item role": "team(/.*)? [hudson.model.Item.Configure, hudson.model.Item.Read]", "strategy": h1.RS_STRATEGY,
+           "global role API": {"status": 200, "body": {"permissionIds": {"hudson.model.Hudson.Read": True}}},
+           "item role API": {"status": 200, "body": {"pattern": "team(/.*)?",
+                                                     "permissionIds": {"hudson.model.Item.Read": True,
+                                                                       "hudson.model.Item.Configure": True}}},
+           "requests": [], "bad": [], "console": []}
+    res.update(change or {})
+    for k in drop:
+        del res[k]
     return res
 
 
@@ -992,81 +1041,44 @@ def synthetic():
            "browser configure GET": 200, "browser configure save": [200, "/job/team/job/app-1/configure"],
            "description saved": "saved", "role edit bad": [], "request console": [], "approver console": [],
            "role edit console": [], "admin console": []}], {}, "pass", None),
-        ("role: Manage Roles round-trips both saved roles through role-strategy REST", "role/manage_roles",
-         [{"manage-roles GET": 200, "global role listed": 1, "item role listed": 1, "item role after reload": 1,
-           "add enabled with invalid pattern": False, "server item role": "team(/.*)? [hudson.model.Item.Configure, hudson.model.Item.Read]",
-           "strategy": h1.RS_STRATEGY,
-           "global role API": {"status": 200, "body": {"permissionIds": {"hudson.model.Hudson.Read": True}}},
-           "item role API": {"status": 200, "body": {"pattern": "team(/.*)?",
-             "permissionIds": {"hudson.model.Item.Read": True, "hudson.model.Item.Configure": True}}},
-           "requests": [], "bad": [], "console": []}], {}, "pass", None),
-        ("role: Manage Roles REST response loses a saved permission", "role/manage_roles",
-         [{"manage-roles GET": 200, "global role listed": 1, "item role listed": 1, "item role after reload": 1,
-           "add enabled with invalid pattern": False, "server item role": "team(/.*)? [hudson.model.Item.Read]",
-           "strategy": h1.RS_STRATEGY,
-           "global role API": {"status": 200, "body": {"permissionIds": {"hudson.model.Hudson.Read": True}}},
-           "item role API": {"status": 200, "body": {"pattern": "team(/.*)?",
-             "permissionIds": {"hudson.model.Item.Read": True}}},
-           "requests": [], "bad": [], "console": []}], {}, "fail", "manage"),
-        ("role: Manage Roles REST response gains an extra saved permission", "role/manage_roles",
-         [{"manage-roles GET": 200, "global role listed": 1, "item role listed": 1, "item role after reload": 1,
-           "add enabled with invalid pattern": False, "server item role": "team(/.*)? [hudson.model.Item.Build, hudson.model.Item.Configure, hudson.model.Item.Read]",
-           "strategy": h1.RS_STRATEGY,
-           "global role API": {"status": 200, "body": {"permissionIds": {"hudson.model.Hudson.Read": True}}},
-           "item role API": {"status": 200, "body": {"pattern": "team(/.*)?",
-             "permissionIds": {"hudson.model.Item.Read": True, "hudson.model.Item.Configure": True,
-                              "hudson.model.Item.Build": True}}},
-           "requests": [], "bad": [], "console": []}], {}, "fail", "manage"),
-        ("role: Assign Roles round-trips assignment and unassignment through role-strategy REST", "role/assign_roles",
-         [{"0 before: nobc GET /": 403, "0 before: nobc GET team/app-1": 403, "0 before: nobc GET team/app-1/configure": 403,
-           "1 global assigned: nobc GET /": 200, "1 global assigned: nobc GET team/app-1": 404,
-           "1 global assigned: nobc GET team/app-1/configure": 404,
-           "2 item roles e2e13-team+team-all assigned: nobc GET /": 200,
-           "2 item roles e2e13-team+team-all assigned: nobc GET team/app-1": 200,
-           "2 item roles e2e13-team+team-all assigned: nobc GET team/app-1/configure": 200,
-           "3 e2e13-team unassigned (team-all kept): nobc GET /": 200,
-           "3 e2e13-team unassigned (team-all kept): nobc GET team/app-1": 200,
-           "3 e2e13-team unassigned (team-all kept): nobc GET team/app-1/configure": 403,
-           "4 item entry removed: nobc GET /": 200, "4 item entry removed: nobc GET team/app-1": 404,
-           "4 item entry removed: nobc GET team/app-1/configure": 404,
-           "5 global entry removed: nobc GET /": 403, "5 global entry removed: nobc GET team/app-1": 403,
-           "5 global entry removed: nobc GET team/app-1/configure": 403,
-           "0 before: strategy": h1.RS_STRATEGY, "1 global assigned: strategy": h1.RS_STRATEGY,
-           "2 item roles e2e13-team+team-all assigned: strategy": h1.RS_STRATEGY,
-           "3 e2e13-team unassigned (team-all kept): strategy": h1.RS_STRATEGY,
-           "4 item entry removed: strategy": h1.RS_STRATEGY, "5 global entry removed: strategy": h1.RS_STRATEGY,
-           "nobc rows after reload": 0, "assign GET": 200, "requests": [], "bad": [], "console": [],
-           "0 global API": {"status": 200, "roles": []}, "0 item API": {"status": 200, "roles": []},
-           "1 global API": {"status": 200, "roles": ["e2e13-global"]},
-           "2 item API": {"status": 200, "roles": ["e2e13-team", "team-all"]},
-           "3 item API": {"status": 200, "roles": ["team-all"]},
-           "4 item API": {"status": 200, "roles": []}, "5 global API": {"status": 200, "roles": []}}],
+        ("role: Manage Roles round-trips both saved roles through role-strategy REST", "role/manage_roles", [_manage_roles()],
          {}, "pass", None),
+        ("role: Manage Roles REST response loses a saved permission", "role/manage_roles",
+         [_manage_roles({"server item role": "team(/.*)? [hudson.model.Item.Read]",
+                         "item role API": {"status": 200, "body": {"pattern": "team(/.*)?",
+                                                                   "permissionIds": {"hudson.model.Item.Read": True}}}})],
+         {}, "fail", "manage"),
+        ("role: Manage Roles REST response gains an extra saved permission", "role/manage_roles",
+         [_manage_roles({"server item role": "team(/.*)? [hudson.model.Item.Build, hudson.model.Item.Configure, hudson.model.Item.Read]",
+                         "item role API": {"status": 200, "body": {"pattern": "team(/.*)?",
+                                                                   "permissionIds": {"hudson.model.Item.Read": True,
+                                                                                     "hudson.model.Item.Configure": True,
+                                                                                     "hudson.model.Item.Build": True}}}})],
+         {}, "fail", "manage"),
+        # #155: the REST snapshots are required; a driver change that stops calling getRole fails instead of passing
+        ("role: #155 Manage Roles without the getRole snapshots (the driver stopped calling the API)", "role/manage_roles",
+         [_manage_roles(drop=("global role API", "item role API"))], {}, "fail", "manage"),
+        ("role: #155 Manage Roles without the item role's getRole snapshot", "role/manage_roles",
+         [_manage_roles(drop=("item role API",))], {}, "fail", "manage"),
+        ("role: #155 Manage Roles replayed from before #148 (pre148_role_api) needs no snapshot", "role/manage_roles",
+         [_manage_roles(drop=("global role API", "item role API"))], {"pre148_role_api": True}, "pass", None),
+        ("role: #155 Manage Roles replayed from before #148 still checks a snapshot it has", "role/manage_roles",
+         [_manage_roles({"item role API": {"status": 404, "body": {}}})], {"pre148_role_api": True}, "fail", "manage"),
+        ("role: Assign Roles round-trips assignment and unassignment through role-strategy REST", "role/assign_roles",
+         [_assign_roles()], {}, "pass", None),
         ("role: Assign Roles REST API misses the item-role assignment", "role/assign_roles",
-         [{"0 before: nobc GET /": 403, "0 before: nobc GET team/app-1": 403, "0 before: nobc GET team/app-1/configure": 403,
-           "1 global assigned: nobc GET /": 200, "1 global assigned: nobc GET team/app-1": 404,
-           "1 global assigned: nobc GET team/app-1/configure": 404,
-           "2 item roles e2e13-team+team-all assigned: nobc GET /": 200,
-           "2 item roles e2e13-team+team-all assigned: nobc GET team/app-1": 200,
-           "2 item roles e2e13-team+team-all assigned: nobc GET team/app-1/configure": 200,
-           "3 e2e13-team unassigned (team-all kept): nobc GET /": 200,
-           "3 e2e13-team unassigned (team-all kept): nobc GET team/app-1": 200,
-           "3 e2e13-team unassigned (team-all kept): nobc GET team/app-1/configure": 403,
-           "4 item entry removed: nobc GET /": 200, "4 item entry removed: nobc GET team/app-1": 404,
-           "4 item entry removed: nobc GET team/app-1/configure": 404,
-           "5 global entry removed: nobc GET /": 403, "5 global entry removed: nobc GET team/app-1": 403,
-           "5 global entry removed: nobc GET team/app-1/configure": 403,
-           "0 before: strategy": h1.RS_STRATEGY, "1 global assigned: strategy": h1.RS_STRATEGY,
-           "2 item roles e2e13-team+team-all assigned: strategy": h1.RS_STRATEGY,
-           "3 e2e13-team unassigned (team-all kept): strategy": h1.RS_STRATEGY,
-           "4 item entry removed: strategy": h1.RS_STRATEGY, "5 global entry removed: strategy": h1.RS_STRATEGY,
-           "nobc rows after reload": 0, "assign GET": 200, "requests": [], "bad": [], "console": [],
-           "0 global API": {"status": 200, "roles": []}, "0 item API": {"status": 200, "roles": []},
-           "1 global API": {"status": 200, "roles": ["e2e13-global"]},
-           "2 item API": {"status": 200, "roles": ["team-all"]},
-           "3 item API": {"status": 200, "roles": ["team-all"]},
-           "4 item API": {"status": 200, "roles": []}, "5 global API": {"status": 200, "roles": []}}],
-         {}, "fail", "assign"),
+         [_assign_roles({"2 item API": {"status": 200, "roles": ["team-all"]}})], {}, "fail", "assign"),
+        # #155: the REST snapshots are required; a driver change that stops calling getRoleAssignments fails
+        ("role: #155 Assign Roles without the getRoleAssignments snapshots (the driver stopped calling the API)",
+         "role/assign_roles", [_assign_roles(drop=ASSIGN_API_KEYS)], {}, "fail", "assign"),
+        ("role: #155 Assign Roles without one step's getRoleAssignments snapshot", "role/assign_roles",
+         [_assign_roles(drop=("3 item API",))], {}, "fail", "assign"),
+        ("role: #155 Assign Roles replayed from before #148 (pre148_role_api) needs no snapshot", "role/assign_roles",
+         [_assign_roles(drop=ASSIGN_API_KEYS)], {"pre148_role_api": True}, "pass", None),
+        ("role: #155 Assign Roles replayed from before #148 still checks a snapshot it has (404)", "role/assign_roles",
+         [_assign_roles({"3 item API": {"status": 404, "roles": ["team-all"]}})], {"pre148_role_api": True}, "fail", "assign"),
+        ("role: #155 Assign Roles replayed from before #148 still checks a snapshot it has (roles)", "role/assign_roles",
+         [_assign_roles({"2 item API": {"status": 200, "roles": ["team-all"]}})], {"pre148_role_api": True}, "fail", "assign"),
         ("role: Manage Roles save loses the window (200 -> 403)", "role/grant_overlay",
          [{"0 before: requester configure": 403, "1 requested (pending): requester configure": 403,
            "2 approved (window open): requester configure": 200, "3 after a Manage Roles save during the window: requester configure": 403,
@@ -1610,6 +1622,78 @@ def run_r15_check():
     return results
 
 
+# ------------------------------------------------------------------ r14/def07.py's own console filters
+DEF07 = HERE.parent / "r14" / "def07.py"
+# The entry behind def07's failure in fork run 50450386749 (job 155671613795; def07-new, admin, "H console/HTTP>=400 on
+# history pages"). The runner's failure message cut the row inside menuItem's frame: the text up to there is verbatim,
+# the rest is core's header.js stack as the baseline fixture's two recorded U-1 entries carry it (only the static hash,
+# 5249f5cd here, differs), on a history page.
+DEF07_U1_CI = ("pageerror: Cannot read properties of undefined (reading 'replace')\nstack: TypeError: Cannot read properties "
+               "of undefined (reading 'replace')\n    at xmlEscape (http://localhost:18080/jenkins/static/5249f5cd/jsbundles/"
+               "header.js:37:14)\n    at Object.menuItem (http://localhost:18080/jenkins"  # the CI log's text ends here
+               "/static/5249f5cd/jsbundles/header.js:173:17)\n"
+               "    at http://localhost:18080/jenkins/static/5249f5cd/jsbundles/header.js:484:32\n    at Array.map (<anonymous>)\n"
+               "url: http://localhost:18080/jenkins/batch-control/history/?kind=runs")
+_U1_TAIL = DEF07_U1_CI.split("\n", 1)[1]
+
+
+def def07_cases():
+    """(name, console entry, want "tolerated" | "reported") for each of def07's console filters."""
+    first = DEF07_U1_CI.split("\n", 1)[0]
+    xml_from_other = DEF07_U1_CI.replace("at Object.menuItem (", "at Object.render (")
+    return [
+        ("the U-1 entry of fork run 50450386749 (history page, admin, new UI)", DEF07_U1_CI, "tolerated"),
+        ("the U-1 entry the baseline recorded on the requests page", U1_ENTRY, "tolerated"),
+        ("unchanged: core's D-70 MIME line (KNOWN)", D70_LINE, "tolerated"),
+        ("not hidden: the same message with another stack (U1_OTHER_STACK)", U1_OTHER_STACK, "reported"),
+        ("not hidden: the same message without a stack", first + "\nurl: http://localhost:18080/jenkins/batch-control/history/",
+         "reported"),
+        ("not hidden: header.js's xmlEscape called from another function", xml_from_other, "reported"),
+        ("not hidden: U-1's stack under another message",
+         "pageerror: Cannot read properties of null (reading 'replace')\n" + _U1_TAIL, "reported"),
+        ("not hidden: an unrelated page error",
+         "pageerror: boom is not defined\nstack: ReferenceError: boom is not defined\n    at render (http://localhost:18080/"
+         "jenkins/plugin/batch-control/ui/dialogOpener.js:12:3)\nurl: http://localhost:18080/jenkins/batch-control/changes/",
+         "reported"),
+    ]
+
+
+def def07_filters(path=DEF07):
+    """r14/def07.py's console filters as written: every `cons = <expression>` of the script, compiled to be evaluated
+    over a stand-in session `s` whose console holds the entries. The script drives Jenkins at import, so only its
+    function definitions and its literal constants (KNOWN and the like) are executed, with lib = these H1 rules and the
+    CI path prefix. Returns (namespace, [(line, code)])."""
+    tree = ast.parse(Path(path).read_text(), str(path))
+    ns = {"lib": types.SimpleNamespace(h1=h1, PREFIX=PREFIX)}
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            try:
+                ast.literal_eval(node.value)
+            except (ValueError, TypeError, SyntaxError):
+                continue
+        elif not isinstance(node, ast.FunctionDef):
+            continue
+        exec(compile(ast.Module(body=[node], type_ignores=[]), str(path), "exec"), ns)
+    sites = [n for n in ast.walk(tree) if isinstance(n, ast.Assign)
+             and [t.id for t in n.targets if isinstance(t, ast.Name)] == ["cons"]]
+    return ns, [(n.lineno, compile(ast.Expression(body=n.value), str(path), "eval")) for n in sites]
+
+
+def run_def07(path=DEF07):
+    """Each def07_cases() entry through each of def07's console filters: a "tolerated" entry must leave nothing, a
+    "reported" one must be left as it is (the check then FAILS)."""
+    ns, sites = def07_filters(path)
+    if not sites:
+        return [(False, f"{path}: no `cons = ...` console filter found", "any", [])]
+    results = []
+    for line, code in sites:
+        for name, entry, want in def07_cases():
+            left = eval(code, dict(ns, s=types.SimpleNamespace(console=[entry])))
+            ok = left == ([] if want == "tolerated" else [entry])
+            results.append((ok, f"line {line}: {name}", want, [x[:160] for x in left]))
+    return results
+
+
 def run_stale():
     lines = h1.judge("crawl", [], crawl_ctx("admin", "classic")).lines()
     stale = {x.split()[2] for x in lines if x.startswith("STALE allow ")}
@@ -1621,7 +1705,13 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--baseline", help="directory holding the e2e-shard-<k> artefact directories of a CI run")
     ap.add_argument("--make-fixture", metavar="DIR", help="write ci/fixtures/h1-baseline.json.gz from such a directory")
+    ap.add_argument("--def07", metavar="FILE", help="only check the console filters of this copy of r14/def07.py")
     a = ap.parse_args()
+    if a.def07:
+        res = run_def07(a.def07)
+        for ok, name, want, left in res:
+            print(f"{'PASS' if ok else 'FAIL'} selftest-h1 def07 console ({want}): {name}" + ("" if ok else f" -> left {left}"))
+        return 0 if all(ok for ok, *_ in res) else 1
     if a.make_fixture:
         units = compact(read_artefacts(a.make_fixture))
         FIXTURE.parent.mkdir(parents=True, exist_ok=True)
@@ -1661,7 +1751,10 @@ def check_all(baseline=None):
     st_ok, stale_ids, want_ids = run_stale()
     report.append(f"{'PASS' if st_ok else 'FAIL'} selftest-h1 stale: an empty admin classic crawl reports {sorted(stale_ids)}"
                   + ("" if st_ok else f", expected {sorted(want_ids)}"))
-    good = not fails and all(ok for ok, *_ in syn) and all(ok for ok, *_ in r15c) and st_ok
+    d7 = run_def07()
+    for ok, name, want, left in d7:
+        report.append(f"{'PASS' if ok else 'FAIL'} selftest-h1 def07 console ({want}): {name}" + ("" if ok else f" -> left {left}"))
+    good = not fails and all(ok for ok, *_ in syn) and all(ok for ok, *_ in r15c) and st_ok and all(ok for ok, *_ in d7)
     return good, report
 
 

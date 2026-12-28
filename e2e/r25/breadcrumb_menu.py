@@ -2,12 +2,13 @@
 same viewer, also for a requester whose BatchControl/Request is held on one folder only (D-38b admits such a user to the
 page through their own requests; the menu used to be built from Jenkins-level permissions and came back empty).
 
-usage: python breadcrumb_menu.py [AMGN]   rows: out/breadcrumb_menu.jsonl, shots: screenshots/run-25/R25-41-*.png
+usage: python breadcrumb_menu.py [AMGND]   rows: out/breadcrumb_menu.jsonl, shots: screenshots/run-25/R25-41-*.png
 Folder r25-team (matrix-auth folder property) holds r25-team/r25-job (Freestyle, approval-required). Accounts (local,
-BC_OTHER_PASSWORD): r25-folder-req, r25-folder-act and r25-folder-new hold Overall/Read on Jenkins and Item/Read, Item/Build
-and BatchControl/Request on r25-team only; r25-folder-req has a pending run request of its own, r25-folder-act a pending
-ACTIVATE request of its own and no run request (both filed over REST), r25-folder-new has none. nobc (JCasC) holds no
-Batch Control permission.
+BC_OTHER_PASSWORD): r25-folder-req, r25-folder-act, r25-folder-new and r25-folder-dlg hold Overall/Read on Jenkins and
+Item/Read, Item/Build and BatchControl/Request on r25-team only; r25-folder-req has a pending run request of its own, r25-folder-act a pending
+ACTIVATE request of its own and no run request (both filed over REST), r25-folder-new has none; r25-folder-dlg files
+its own in D (not r25-folder-new: any run request of its own admits a user to the page, so N's guard would no longer hold
+on the next run). nobc (JCasC) holds no Batch Control permission.
 
 The menu is read twice: as JSON from GET /batch-control/contextMenu in the viewer's browser context (what core's breadcrumb
 script fetches), and on the screen, by clicking core's dropdown indicator next to the "Batch Control" breadcrumb of
@@ -25,10 +26,16 @@ G  guards: admin and approver-1: the menu lists exactly the tab bar's sections (
    today; approver-1: no Configuration entry); the dropdown on screen shows them.
 N  guards: users who cannot open the page get no menu entries, as today: nobc and r25-folder-new (folder-level Request,
    no request of their own) get 404 for /batch-control/, and /batch-control/contextMenu lists nothing.
-cleanup: cancels r25-folder-req's and r25-folder-act's pending requests (approver-1's inbox is left as it was)."""
+D  contract (#120, SPEC 2 D-38b): r25-folder-dlg (Request on the folder only) opens r25-team/r25-job, files Request Run
+   through the job page's dialog and lands on its own request page /batch-control/requests/<uuid>/ with 200 (in the
+   browser and over REST), never 403 or 404. Guards: the job page offers the dialog; the page shows the request's reason;
+   the store holds one PENDING run request by r25-folder-dlg with that reason (read through the script console).
+cleanup: cancels r25-folder-req's, r25-folder-act's and r25-folder-dlg's pending requests (approver-1's inbox is left as
+it was)."""
 import json
 import re
 import sys
+import time
 
 sys.path.insert(0, __file__.rsplit("/", 1)[0])
 import lib  # noqa: E402
@@ -36,7 +43,7 @@ from lib import api, check, note, Session  # noqa: E402
 
 lib.LOGNAME[0] = "breadcrumb_menu"
 FOLDER, JOB = "r25-team", "r25-team/r25-job"
-REQ, ACT, NEW = "r25-folder-req", "r25-folder-act", "r25-folder-new"
+REQ, ACT, NEW, DLG = "r25-folder-req", "r25-folder-act", "r25-folder-new", "r25-folder-dlg"
 APPROVER = "approver-1"
 FOLDER_PERMS = ["hudson.model.Item.Read", "hudson.model.Item.Build", lib.PERM + "Request"]
 S = {}
@@ -69,7 +76,7 @@ return ids.join(',')""")
 
 
 def sec_A():
-    accounts = {u: lib.ensure_account(u, ["hudson.model.Hudson.Read"]) for u in (REQ, ACT, NEW)}
+    accounts = {u: lib.ensure_account(u, ["hudson.model.Hudson.Read"]) for u in (REQ, ACT, NEW, DLG)}
     made = lib.gv("""import jenkins.model.Jenkins
 import hudson.model.*
 import hudson.security.*
@@ -81,7 +88,7 @@ def uber = j.pluginManager.uberClassLoader
 def cl = uber.loadClass('com.cloudbees.hudson.plugins.folder.properties.AuthorizationMatrixProperty')
 def prop = f.getProperties().get(cl)
 if (prop == null) { prop = cl.getConstructor(List).newInstance([]); f.addProperty(prop) }
-['""" + REQ + "', '" + ACT + "', '" + NEW + """'].each { u -> """ + json.dumps(FOLDER_PERMS) + """.each { pid ->
+['""" + REQ + "', '" + ACT + "', '" + NEW + "', '" + DLG + """'].each { u -> """ + json.dumps(FOLDER_PERMS) + """.each { pid ->
   prop.add(Permission.fromId(pid), new PermissionEntry(AuthorizationType.USER, u)) } }
 f.save()
 if (f.getItem('r25-job') == null) { def p = f.createProject(FreeStyleProject, 'r25-job'); p.setDescription('e2e-25 #41'); p.save() }
@@ -108,15 +115,16 @@ def R = """ + lib.BC + """.security.BatchControlPermissions.REQUEST
 def any = """ + lib.BC + """.ui.SectionAccess.anyPermission()
 def perm = { uid, Closure c -> def u = User.getById(uid, false); u == null ? null : c(u.impersonate2()) }
 def out = [:]
-['""" + REQ + "', '" + ACT + "', '" + NEW + """', 'nobc'].each { uid ->
+['""" + REQ + "', '" + ACT + "', '" + NEW + "', '" + DLG + """', 'nobc'].each { uid ->
   out[uid] = [job_request: perm(uid) { a -> job.getACL().hasPermission2(a, R) },
               job_read: perm(uid) { a -> job.getACL().hasPermission2(a, Item.READ) },
               jenkins_any_bc: perm(uid) { a -> any.any { p -> j.getACL().hasPermission2(a, p) } }] }
 return groovy.json.JsonOutput.toJson(out)""")
     S["facts"] = f
-    ok = (all(f[u]["job_request"] is True and f[u]["jenkins_any_bc"] is False for u in (REQ, ACT, NEW))
+    ok = (all(f[u]["job_request"] is True and f[u]["jenkins_any_bc"] is False for u in (REQ, ACT, NEW, DLG))
           and f["nobc"]["jenkins_any_bc"] is False and bool(own) and bool(own_act) and "approvalRequired=true" in prop)
-    check("A", "arrangement: r25-team/r25-job approval-required; r25-folder-req, r25-folder-act and r25-folder-new hold "
+    check("A", "arrangement: r25-team/r25-job approval-required; r25-folder-req, r25-folder-act, r25-folder-new and "
+          "r25-folder-dlg hold "
           "Request on the folder only (none on Jenkins); r25-folder-req has a pending run request of its own, r25-folder-act "
           "a pending ACTIVATE request; nobc holds no Batch Control permission", ok, folder_items=made, accounts=accounts,
           facts=f, own=own, own_activation=own_act, filed=filed, prop=prop)
@@ -246,12 +254,72 @@ def sec_N():
               not [h for h in links if re.search(r"/batch-control/?$", h or "")], links=[h for h in links if "batch" in (h or "")][:5])
 
 
+STORED_BY = """def st = jenkins.model.Jenkins.get().pluginManager.uberClassLoader.loadClass('""" + lib.BC + """.store.Store')
+    .getMethod('get').invoke(null)
+return groovy.json.JsonOutput.toJson(st.listRunRequests().findAll { it.requester == %s && it.reason == %s }
+    .collect { [id: it.id, status: String.valueOf(it.status), job: it.jobFullName] })"""
+
+
+def stored_by(user, reason):
+    """Run requests by `user` with `reason`, read from the store (script console, reading only)."""
+    out = lib.gv(STORED_BY % (json.dumps(user), json.dumps(reason)))
+    try:
+        return json.loads(out)
+    except ValueError:
+        return [{"unreadable": out[:120]}]
+
+
+def sec_D():
+    reason = f"e2e-25 #120 Request Run from the job page {int(time.time() * 1000)}"
+    s = Session(DLG, fresh=True)
+    r = s.go("/job/" + JOB.replace("/", "/job/") + "/")
+    row = {"job_page": r.status if r else None}
+    try:
+        # the selector round3 H uses: on the new job page Request Run is an app bar button
+        entry = s.page.locator(".jenkins-app-bar a, .jenkins-app-bar button, [data-testid] button, a, button",
+                               has_text="Request Run")
+        row["entries"] = entry.count()
+        entry.first.click()
+        s.page.wait_for_selector("dialog[open] textarea[name=reason]")
+        d = s.page.locator("dialog[open]").first
+        d.locator("textarea[name=reason]").fill(reason)
+        lib.tick(d, "approvers", APPROVER)
+        s.shot("dialog[open]", "R25-120-1-run-dialog")
+        with s.page.expect_navigation() as nav:
+            d.get_by_role("button", name="Submit Request").click()
+        s.page.wait_for_load_state("load")
+        row["browser_status"] = nav.value.status if nav.value else None
+        row["landing"] = path_of(s.page.url)
+        row["shows_reason"] = reason in s.page.locator("#main-panel").inner_text()
+        s.shot("#main-panel", "R25-120-2-landing")
+    except Exception as e:  # noqa: recorded; the contract check below then fails on the missing measurements
+        row["error"] = repr(e)[:300]
+    s.done()
+    landing = row.get("landing") or ""
+    prefix = lib.PREFIX.rstrip("/")
+    m = re.fullmatch(re.escape(prefix) + r"/batch-control/requests/(" + lib.UUID + r")/", landing)
+    row["rest_status"] = api(DLG, landing[len(prefix):]).status_code if m else None
+    stored = stored_by(DLG, reason)
+    check("D", "guard: the job page offers r25-folder-dlg (Request on the folder only) the Request Run dialog",
+          row.get("job_page") == 200 and row.get("entries", 0) >= 1,
+          **{k: row.get(k) for k in ("job_page", "entries", "error")})
+    check("D", "#120 contract (D-38b): after Request Run from the job page, r25-folder-dlg lands on its own request page "
+          "/batch-control/requests/<uuid>/ with 200 (browser and REST), never 403 or 404",
+          bool(m) and row.get("browser_status") == 200 and row.get("rest_status") == 200, **row)
+    check("D", "guard: the landing page shows the request's reason, and the store holds one PENDING run request by "
+          "r25-folder-dlg with that reason, on r25-team/r25-job, the one the page names",
+          row.get("shows_reason") is True and len(stored) == 1 and stored[0].get("status") == "PENDING"
+          and stored[0].get("job") == JOB and bool(m) and stored[0].get("id") == m.group(1), stored=stored,
+          landing=landing)
+
+
 def cleanup():
     done = {rid: api(REQ, f"/batch-control/requests/{rid}/cancel", "POST").status_code for rid in pending_own()}
     done.update({rid: api(ACT, f"/batch-control/activations/{rid}/cancel", "POST").status_code
                  for rid in pending_own(ACT, "activation-requests")})
-    note("cleanup", "cancelled r25-folder-req's and r25-folder-act's pending requests", cancelled=done)
+    done.update({rid: api(DLG, f"/batch-control/requests/{rid}/cancel", "POST").status_code for rid in pending_own(DLG)})
+    note("cleanup", "cancelled r25-folder-req's, r25-folder-act's and r25-folder-dlg's pending requests", cancelled=done)
 
 
 if __name__ == "__main__":
-    lib.run(sys.argv, {"A": sec_A, "M": sec_M, "G": sec_G, "N": sec_N}, cleanup=cleanup)
+    lib.run(sys.argv, {"A": sec_A, "M": sec_M, "G": sec_G, "N": sec_N, "D": sec_D}, cleanup=cleanup)

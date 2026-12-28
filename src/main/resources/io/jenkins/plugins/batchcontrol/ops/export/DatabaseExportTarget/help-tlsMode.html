@@ -1,0 +1,40 @@
+<div>
+  How the connection is protected.
+  <ul>
+    <li><b>verify-full</b> (the default): encrypted, and the server's certificate and host name are
+      checked. Use it wherever you can.</li>
+    <li><b>verify-ca</b>: encrypted, and the certificate must be issued by an authority in the Java
+      trust store, but the host name is not checked. That trust store usually holds the public
+      certificate authorities, so a certificate any of them issued, for any name, passes.</li>
+    <li><b>require</b>: encrypted, but the certificate is not checked at all.</li>
+    <li><b>disable</b>: no encryption at all. Accepted only to a loopback address
+      (<code>localhost</code>, <code>127.0.0.0/8</code>, <code>::1</code>), where the connection
+      never leaves the controller.</li>
+  </ul>
+  <p>
+    Use <b>require</b> and <b>verify-ca</b> only on a network you trust. With either, a machine in
+    the middle can pose as the database server, and the records it accepts count as delivered
+    without reaching the real database.
+  </p>
+  <p>
+    Whatever the mode, the plugin never sends the password in clear text. Set the role's
+    authentication on the server (<code>pg_hba.conf</code>) to <code>scram-sha-256</code>
+    (recommended) or <code>md5</code>. A server that asks for a clear-text password
+    (<code>password</code>), GSSAPI or SSPI gets no answer: the connection is refused, and
+    <b>Test connection</b> reports the refusal. This needs the PostgreSQL driver 42.7.11 or later,
+    which the PostgreSQL API plugin carries (the plugin's version starts with the driver's, for
+    example <code>42.7.11-94</code>). With an older driver no connection is made at all, and the
+    status says why.
+  </p>
+  <p>
+    The two <b>verify</b> modes check the server certificate against the Java trust store of the
+    Jenkins controller, as every other <code>https</code> connection Jenkins makes does. They do not
+    read a certificate file from the home directory of the user Jenkins runs as, which is where the
+    PostgreSQL driver looks by default. If the database's certificate is signed by a private
+    certificate authority, add that authority to the trust store of the Java runtime Jenkins runs
+    on (or to the trust store Jenkins is started with), then restart Jenkins.
+  </p>
+  <p>
+    <b>Test connection</b> reports the mode the connection used.
+  </p>
+</div>

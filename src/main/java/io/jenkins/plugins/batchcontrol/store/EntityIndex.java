@@ -79,7 +79,7 @@ final class EntityIndex {
         return entry.status() == RequestStatus.PENDING;
     }
 
-    private static Instant lastActivity(RunRequest request) {
+    static Instant lastActivity(RunRequest request) {
         Instant last = request.getCreatedAt();
         last = later(last, request.getDecidedAt());
         last = later(last, request.getQueuedAt());
@@ -91,7 +91,7 @@ final class EntityIndex {
         return last;
     }
 
-    private static Instant lastActivity(GrantRequest request) {
+    static Instant lastActivity(GrantRequest request) {
         Instant last = request.getCreatedAt();
         last = later(last, request.getDecidedAt());
         for (GrantRequest.ApproverChange change : request.getApproverChanges()) {
@@ -100,7 +100,7 @@ final class EntityIndex {
         return last;
     }
 
-    private static Instant lastActivity(ActivationRequest request) {
+    static Instant lastActivity(ActivationRequest request) {
         Instant last = request.getCreatedAt();
         last = later(last, request.getDecidedAt());
         for (ActivationRequest.ApproverChange change : request.getApproverChanges()) {

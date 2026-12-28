@@ -6,7 +6,6 @@ import java.util.Locale;
 import jenkins.model.Jenkins;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
-import org.jvnet.hudson.test.JenkinsRule;
 import org.jvnet.hudson.test.junit.jupiter.RealJenkinsExtension;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -47,10 +46,31 @@ public class RoleStrategyTooOldRealJenkinsTest {
     public void t_02_122_batchControlIsNotLoadedNextToRoleStrategy898() throws Throwable {
         assumeTrue(getClass().getClassLoader().getResource(OLD_HPI) != null,
                 "role-strategy 898 is not on the test class path at " + OLD_HPI + " (needs the pom copy step)");
-        rr.then(RoleStrategyTooOldRealJenkinsTest::refused);
+        String required = requiredRoleStrategy();
+        rr.then(r -> {
+            refused(required);
+        });
     }
 
-    private static void refused(JenkinsRule r) throws Throwable {
+    /**
+     * The role-strategy build this plugin is built against, as the plugin's own manifest declares it
+     * ({@code Plugin-Dependencies} of {@code the.hpl}): 927 normally (D-35g), the newest release in the
+     * weekly role-strategy job (#169). Only its build number (the part before the first dot) is returned.
+     */
+    private static String requiredRoleStrategy() throws java.io.IOException {
+        try (java.io.InputStream in = RoleStrategyTooOldRealJenkinsTest.class.getClassLoader().getResourceAsStream("the.hpl")) {
+            assertNotNull(in, "premise: the plugin manifest the.hpl is on the test class path");
+            String deps = new java.util.jar.Manifest(in).getMainAttributes().getValue("Plugin-Dependencies");
+            for (String dep : String.valueOf(deps).split(",")) {
+                if (dep.startsWith("role-strategy:")) {
+                    return dep.substring("role-strategy:".length()).split("[.;]")[0];
+                }
+            }
+        }
+        throw new AssertionError("premise: the plugin manifest declares role-strategy");
+    }
+
+    private static void refused(String required) throws Throwable {
         PluginWrapper role = Jenkins.get().getPluginManager().getPlugin("role-strategy");
         assertNotNull(role, "premise: role-strategy is installed");
         assertTrue(role.getVersion().startsWith("898."), "premise: the installed role-strategy is 898, was " + role.getVersion());
@@ -71,7 +91,8 @@ public class RoleStrategyTooOldRealJenkinsTest {
             reason = String.valueOf(failed.cause) + " " + failed.getExceptionString();
         }
         assertTrue(reason.toLowerCase(Locale.ROOT).contains("role"), "the refusal must name role-strategy: " + reason);
-        assertTrue(reason.contains("927"), "the refusal must name the required version 927 (D-35g): " + reason);
+        assertTrue(reason.contains(required), "the refusal must name the required version " + required
+                + " (D-35g; the version the build depends on, #169): " + reason);
         System.out.println("T-02-122 refusal of batch-control: " + reason.lines().limit(3).toList());
         // nothing of Batch Control may be loaded
         assertTrue(Jenkins.get().getPluginManager().getPlugins().stream()

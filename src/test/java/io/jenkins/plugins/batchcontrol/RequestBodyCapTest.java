@@ -28,7 +28,6 @@ import jakarta.servlet.ServletRequest;
 import jakarta.servlet.ServletResponse;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.IOException;
-import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -38,13 +37,11 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import jenkins.model.Jenkins;
-import org.htmlunit.FormEncodingType;
 import org.htmlunit.HttpMethod;
 import org.htmlunit.Page;
 import org.htmlunit.WebRequest;
 import org.htmlunit.WebResponse;
 import org.htmlunit.html.HtmlForm;
-import org.htmlunit.util.KeyDataPair;
 import org.htmlunit.util.NameValuePair;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -248,6 +245,12 @@ public class RequestBodyCapTest {
     /**
      * T-05-64 (SPEC section 6, CSRF): a well-formed multipart submission under the cap but without a
      * crumb is refused with 403; no request is created and no temporary file is left behind.
+     *
+     * <p>Sent as raw HTTP with the logged-in session's cookie (an API token would be exempt from the
+     * crumb), head and body in one write: through HtmlUnit the client was still writing the body when
+     * the refusal closed the connection, which Windows reported as an aborted connection (#107). Guard:
+     * the same request with the session's crumb is not refused with 403, so the cookie authenticates
+     * and the 403 is the missing crumb's.
      */
     @Test
     @Tag("core")
@@ -255,19 +258,32 @@ public class RequestBodyCapTest {
         Set<String> before = ApproverFormFixtures.runRequestIds();
         Set<Path> tempBefore = tempFiles(j);
         JenkinsRule.WebClient wc = ApproverFormFixtures.client(j, "u1");
-        WebRequest request = new WebRequest(new URL(j.getURL(), job.getUrl() + "batch-control/submit"), HttpMethod.POST);
-        request.setEncodingType(FormEncodingType.MULTIPART);
-        List<NameValuePair> fields = new ArrayList<>();
-        fields.add(new NameValuePair("reason", "month-end batch"));
-        fields.add(new NameValuePair("approvers", "a1"));
-        fields.add(new NameValuePair("DATE", "2026-10-01"));
-        fields.add(new KeyDataPair("UPLOAD", uploadFile("data.csv", payload("no-crumb-marker-Yt47", 2048)), "data.csv",
-                "application/octet-stream", StandardCharsets.UTF_8));
-        request.setRequestParameters(fields);
+        StringBuilder cookies = new StringBuilder();
+        for (var c : wc.getCookieManager().getCookies()) {
+            cookies.append(cookies.length() == 0 ? "" : "; ").append(c.getName()).append('=').append(c.getValue());
+        }
+        assertTrue(cookies.length() > 0, "premise: the logged-in client holds a session cookie");
+        String boundary = "t0564-boundary-Yt47";
+        List<Object[]> parts = new ArrayList<>();
+        parts.add(RawHttpFixtures.part("reason", null, "month-end batch".getBytes(StandardCharsets.UTF_8)));
+        parts.add(RawHttpFixtures.part("approvers", null, "a1".getBytes(StandardCharsets.UTF_8)));
+        parts.add(RawHttpFixtures.part("DATE", null, "2026-10-01".getBytes(StandardCharsets.UTF_8)));
+        parts.add(RawHttpFixtures.part("UPLOAD", "data.csv", payload("no-crumb-marker-Yt47", 2048)));
+        byte[] body = RawHttpFixtures.multipart(boundary, parts);
+        List<String[]> headers = RawHttpFixtures.headers(
+                RawHttpFixtures.header("Cookie", cookies.toString()),
+                RawHttpFixtures.header("Content-Type", "multipart/form-data; boundary=" + boundary),
+                RawHttpFixtures.header("Content-Length", String.valueOf(body.length)));
+        String submit = job.getUrl() + "batch-control/submit";
 
-        assertEquals(403, wc.getPage(request).getWebResponse().getStatusCode(), "a multipart state change without a crumb must be refused");
+        assertEquals(403, RawHttpFixtures.post(j.getURL(), submit, headers, body, false),
+                "a multipart state change without a crumb must be refused");
         assertEquals(before, ApproverFormFixtures.runRequestIds(), "no request may be created");
         assertEquals(tempBefore, tempFiles(j), "no temporary file may be left behind");
+
+        int crumbed = RawHttpFixtures.post(j.getURL(), wc.createCrumbedUrl(submit).toString(), headers, body, false);
+        assertTrue(crumbed != 403 && crumbed < 500, "guard: the same request with the session's crumb must not be refused"
+                + " with 403 (the cookie must authenticate, the 403 above must be the missing crumb's), got HTTP " + crumbed);
     }
 
     /**

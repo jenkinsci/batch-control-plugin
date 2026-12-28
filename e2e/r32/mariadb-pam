@@ -1,0 +1,6 @@
+# e2e-24 #220 (T-14-128, unit r32-export): the PAM service of the MariaDB account bc_pam (compose.export.yml mounts this
+# file as /etc/pam.d/mariadb in export-mariadb). pam_exec hands r32/pam-log.sh every password a client sends for the
+# account (expose_authtok) and the script writes it down, so r32/export.py can tell whether Jenkins ever sent the
+# password to a server that asked for it through PAM. Any password is accepted: the account exists only for this check.
+auth    required  pam_exec.so expose_authtok quiet /bin/sh /etc/r32/pam-log.sh
+account required  pam_permit.so

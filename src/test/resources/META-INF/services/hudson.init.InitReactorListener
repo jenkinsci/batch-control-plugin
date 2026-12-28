@@ -1,0 +1,2 @@
+io.jenkins.plugins.batchcontrol.QueueRestoreHold
+io.jenkins.plugins.batchcontrol.ExecutorStartHold

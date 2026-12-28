@@ -51,6 +51,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * quiet-down; under D-72b (7) a cancelled approved queue item is no longer resubmitted, so that
  * fixture would now model a different case (matrix note 265; T-05-87 pins that case).
  *
+ * <p>The recovery submits from a timer shortly after startup (issue #200), so each restarted session
+ * first waits for its observable effect ({@link RecoveryWaitFixtures}, matrix note 395): T-04-02 and
+ * T-07-04 until their request has left APPROVED; T-RT-17, whose own request the recovery must leave
+ * alone, until a sentinel request planted before the restart has been recovered.
+ *
  * Written from docs/SPEC.md and docs/TEST-MATRIX.md only (no src/main knowledge).
  */
 @Tag("core")
@@ -63,6 +68,7 @@ public class RestartRecoveryTest {
     final JenkinsSessionExtension session = new JenkinsSessionExtension();
 
     private String requestId;
+    private String sentinelId;
 
     @AfterEach
     public void resetClock() {
@@ -86,6 +92,8 @@ public class RestartRecoveryTest {
             assertTrue(job.getBuilds().isEmpty(), "no build may exist before the restart");
         });
         session.then(r -> {
+            // the recovery submits from a timer after startup (note 395)
+            RecoveryWaitFixtures.awaitLeftApproved("the approved, never submitted request " + requestId, requestId);
             r.waitUntilNoActivity();
             FreeStyleProject job = r.jenkins.getItemByFullName(JOB, FreeStyleProject.class);
             assertNotNull(job);
@@ -126,6 +134,9 @@ public class RestartRecoveryTest {
         BatchClock.setForTest(Clock.fixed(T0.plus(Duration.ofMinutes(61)), ZoneOffset.UTC));
 
         session.then(r -> {
+            // the recovery submits from a timer after startup (note 395); an EXPIRED request has left
+            // APPROVED too, and the assertion below then says so
+            RecoveryWaitFixtures.awaitLeftApproved("the approved, never submitted request " + requestId, requestId);
             r.waitUntilNoActivity();
             RunRequest reloaded = RunRequestService.get().load(requestId);
             assertNotEquals(RequestStatus.EXPIRED, reloaded.getStatus(), "restart downtime is the documented exception: the request must not expire");
@@ -137,12 +148,21 @@ public class RestartRecoveryTest {
         });
     }
 
-    /** T-RT-17: queued-but-not-started at shutdown -> after restart exactly one build (no duplicate). */
+    /**
+     * T-RT-17: queued-but-not-started at shutdown -> after restart exactly one build (no duplicate).
+     * The dedup is judged once the recovery has submitted a sentinel request (note 395).
+     */
     @Test
     public void t_rt_17_noDuplicateBuildWhenQueuedItemSurvivesRestart() throws Throwable {
         session.then(r -> {
             FreeStyleProject job = prepare(r);
             RunRequest request = createAsU1(r, job);
+            // note 395: a sentinel the recovery must submit, so the dedup is judged after the recovery ran
+            FreeStyleProject sentinel = RecoveryWaitFixtures.sentinelJob(r);
+            String sentinelRequest = createAsU1(r, sentinel).getId();
+            QueueRefusalFixtures.refusedBeforeTheGate(sentinel, () -> approveAsA1(sentinelRequest));
+            RecoveryWaitFixtures.assertSentinelPlanted(r, sentinelRequest);
+            sentinelId = sentinelRequest;
 
             r.jenkins.doQuietDown();
             approveAsA1(request.getId());
@@ -153,6 +173,9 @@ public class RestartRecoveryTest {
             requestId = request.getId();
         });
         session.then(r -> {
+            // the request's run is restored from queue.xml, so it gives no sign of the recovery, which
+            // runs from a timer after startup; wait until the recovery has submitted the sentinel (note 395)
+            RecoveryWaitFixtures.awaitSentinelRecovered(r, sentinelId);
             r.waitUntilNoActivity();
             FreeStyleProject job = r.jenkins.getItemByFullName(JOB, FreeStyleProject.class);
             assertEquals(1, job.getBuilds().size(), "restored queue item + startup recovery must be deduplicated by requestId: "

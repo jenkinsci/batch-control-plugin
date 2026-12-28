@@ -1,0 +1,34 @@
+<?jelly escape-by-default='true'?>
+<!-- D-89 (docs/DESIGN-RECORD-EXPORT.md section 8 "Actions in a target's block"): Retry now (while
+     the target is not delivering) and Resend... (a saved target only; a block not saved yet has
+     neither). They act on the saved target, not on the form, so they cannot be part of the
+     configuration form: a nested form is not allowed, and its fields would be sent with the
+     configuration. Each is a plain button (type="button", never submitted with the form) whose data
+     ui/exportTargets.js reads: it posts, with the crumb, a form of its own to the absolute URL
+     (manage/batch-control-configuration/exportRetry or exportResend, BatchControlConfigurationLink,
+     @RequirePOST and Overall/Administer), so the buttons work from Manage Jenkins > System too.
+     Resend asks for the month in core's dialog first, and both say "save first" while the page
+     has unsaved changes. The name is escaped by default. Without JavaScript they do nothing. -->
+<j:jelly xmlns:j="jelly:core" xmlns:st="jelly:stapler" xmlns:f="/lib/form">
+  <st:documentation>
+    The Retry now and Resend buttons of a saved record export target.
+    <st:attribute name="view" use="required">The target's ExportScreens.TargetView.</st:attribute>
+  </st:documentation>
+  <j:set var="bcView" value="${attrs.view}"/>
+  <j:if test="${bcView.saved}">
+    <f:entry>
+      <div class="jenkins-buttons-row jenkins-buttons-row--invert">
+        <j:if test="${bcView.retryShown}">
+          <button type="button" class="jenkins-button jenkins-button--primary"
+                  data-batch-control-export-action="retry"
+                  data-batch-control-export-target="${bcView.savedName}"
+                  data-batch-control-export-url="${rootURL}/manage/batch-control-configuration/exportRetry">Retry now</button>
+        </j:if>
+        <button type="button" class="jenkins-button"
+                data-batch-control-export-action="resend"
+                data-batch-control-export-target="${bcView.savedName}"
+                data-batch-control-export-url="${rootURL}/manage/batch-control-configuration/exportResend">Resend…</button>
+      </div>
+    </f:entry>
+  </j:if>
+</j:jelly>
