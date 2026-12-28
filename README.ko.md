@@ -1,4 +1,4 @@
-이 문서는 정본인 영문 [README.md](README.md)의 한국어 번역이며 2026-12-21 기준입니다. 두 문서가 어긋나면 영문판이 맞습니다.
+이 문서는 정본인 영문 [README.md](README.md)의 한국어 번역이며 2026-12-28 기준입니다. 두 문서가 어긋나면 영문판이 맞습니다.
 
 # Batch Control
 
@@ -8,6 +8,10 @@ CI 서버가 아니라 **배치 실행 관리 도구**로 운영되는 Jenkins �
 야간·주기 운영 작업을 Jenkins로 돌리고, 잡을 손으로 시작하거나 잡이 하는 일을 바꾸는 것이 운영
 변경인 팀을 위한 플러그인입니다. 설치만으로 달라지는 것은 없습니다. 두 통제 모두 관리자가 켤
 때까지 꺼져 있습니다.
+
+**문서(영문):** [시작하기](docs/features/getting-started.md) ·
+[개념](docs/features/concepts.md) · [전체 기능](docs/features/README.md) ·
+[권한](docs/features/reference/permissions.md) · [알려진 제약](docs/LIMITATIONS.md)
 
 ## 동작 모습
 
@@ -26,36 +30,41 @@ CI 서버가 아니라 **배치 실행 관리 도구**로 운영되는 Jenkins �
 
 ## 주요 기능
 
-- **실행 승인.** 사람이 보호된 잡을 수동으로 실행하면(Build Now, REST, CLI, Replay) 큐 진입
+- **[실행 승인](docs/features/run-approval.md).** 사람이 보호된 잡을 수동으로 실행하면(Build Now, REST, CLI, Replay) 큐 진입
   시점에 거부되고 실행 요청이 됩니다. 지정된 결재자만 결정할 수 있고, 처음 내려진 결정으로 요청이
-  닫히며, 자기 요청은 승인할 수 없습니다(관리자는 설정에서 막지 않는 한 가능합니다). 승인된 빌드는
+  닫히며, 자기 요청은 승인할 수 없습니다(관리자는 설정에서 막지 않는 한 가능합니다.
+  [결재자 지정](docs/features/approver-sets.md) 참고). 승인된 빌드는
   결재자가 본 파라미터를 그대로 받아 한 번만 실행됩니다.
-- **활성화.** 실행 통제가 켜진 동안 만든 잡은 **Require approval to run**,
+- **[활성화](docs/features/job-activation.md).** 실행 통제가 켜진 동안 만든 잡은 **Require approval to run**,
   **Block cron (timer) triggers**, **Block upstream triggers**가 체크된 채로 시작합니다.
   결재자가 활성화할 때까지 타이머, 업스트림 트리거, SCM 트리거, 웹훅으로 실행되지 않으며,
   타이머와 업스트림 트리거는 해당 스위치까지 해제해야 실행됩니다. 보류(hold) 요청이 승인되면
   활성화된 잡이 다시 운영에서 빠집니다. 기존 잡은 일정대로 계속 실행됩니다.
-- **권한 창.** 상시 권한이 없는 사용자가 잡 하나나 폴더 하나에 대해 `CREATE`, `CONFIGURE`,
+- **[권한 창](docs/features/change-control.md).** 상시 권한이 없는 사용자가 잡 하나나 폴더 하나에 대해 `CREATE`, `CONFIGURE`,
   `DELETE`를 제한된 시간 동안 요청합니다. 창은 스스로 닫힙니다. 변경 통제가 켜진 동안에는 상시
   권한으로 잡을 삭제할 수 있는 사용자도 승인된 `DELETE` 창이 있어야 삭제할 수 있습니다(관리자는
   예외).
-- **빌드와 무관한 감사 이력.** 실행, 요청, 결정, 모든 경로(UI, REST, CLI, Job DSL)에서 일어난
+- **빌드와 무관한 [감사 이력](docs/features/audit-history.md).** 실행, 요청, 결정, 모든 경로(UI, REST, CLI, Job DSL)에서 일어난
   diff가 붙은 설정 변경, 실패가
-  `$JENKINS_HOME/batch-control/` 아래에 보관되며, 이력 화면과 CSV 내보내기를 제공합니다.
+  `$JENKINS_HOME/batch-control/` 아래에 보관되며, 이력 화면,
+  [실행 대시보드](docs/features/dashboard.md), [변경 기록](docs/features/change-records.md),
+  [CSV 내보내기](docs/features/csv-and-monthly-summaries.md)를 제공합니다.
   보관 기간이 끝나기 전에는 수정하거나 삭제할 방법이 없습니다.
-- **인시던트.** 실패하거나 불안정한 실행은(기본값이며, 설정에서 중단된 실행을 추가할 수
+- **[인시던트](docs/features/incidents.md).** 실패하거나 불안정한 실행은(기본값이며, 설정에서 중단된 실행을 추가할 수
   있습니다) 콘솔 마지막 100줄과 함께 인시던트(오류 건)를 엽니다. 확인, 해결, 요청을 통한
   재실행으로 처리합니다.
-- **채팅·웹훅 알림.** 결재자가 Slack, Microsoft Teams(Workflows), Google Chat, 또는 JSON 웹훅(HMAC-SHA256
+- **[채팅·웹훅 알림](docs/features/chat-and-webhook-notifications.md).** 결재자가 Slack, Microsoft Teams(Workflows), Google Chat, 또는 JSON 웹훅(HMAC-SHA256
   서명 선택)을 받는 시스템으로 요청 소식을 받습니다. 메시지는 요청 화면으로 연결될 뿐이고 결정은
-  Jenkins에서 합니다. Jenkins 관리자가 채널을 추가할 때까지 꺼져 있습니다
-  ([설정](docs/USER-GUIDE.md#chat-and-webhook-notifications), 영문).
-- **기록 내보내기.** 모든 기록을 Jenkins가 직접 쓰는 PostgreSQL, MySQL 또는 MariaDB 데이터베이스의 고정된 `bc_*` 테이블이나
+  Jenkins에서 합니다. Jenkins 관리자가 채널을 추가할 때까지 꺼져 있습니다.
+- **[기록 내보내기](docs/features/record-export.md).** 모든 기록을 Jenkins가 직접 쓰는 PostgreSQL, MySQL 또는 MariaDB 데이터베이스의 고정된 `bc_*` 테이블이나
   서명된 JSON 웹훅으로 빠짐없이 계속 복사해, 감사와 Jenkins보다 긴 보관에 씁니다. Jenkins 관리자가 대상을
-  추가할 때까지 꺼져 있습니다([설정](docs/USER-GUIDE.md#record-export), 영문).
+  추가할 때까지 꺼져 있습니다.
 - **기존 보안 설정과 맞물림.** Matrix Authorization Strategy와 Role-based Authorization
-  Strategy의 Batch Control 변형을 통해 동작합니다. 이메일 알림(기본값은 꺼짐)을 지원하고,
-  Configuration as Code로 설정할 수 있습니다.
+  Strategy의 Batch Control 변형을 통해 동작합니다([권한 전략](docs/features/authorization-strategies.md)).
+  [이메일 알림](docs/features/mail-notifications.md)(기본값은 꺼짐)을 지원하고,
+  [Configuration as Code](docs/features/configuration-as-code.md)로, Pipeline 잡은
+  [`properties` 스텝](docs/features/pipeline-step.md)으로도 설정할 수 있습니다. 스크립트와
+  대시보드용 [조회 엔드포인트](docs/features/rest-api.md)가 있습니다.
 
 ## 스크린샷
 
@@ -154,9 +163,9 @@ plugins**는 업그레이드를 함께 제안하지만 **Deploy Plugin**은 제�
    **Reject**(반려)를 고릅니다. 승인되면 빌드가 큐에 들어갑니다.
 
 실행 통제가 켜진 동안 만든 잡은 무인 실행 전에 활성화 승인이 필요합니다
-([활성화](docs/USER-GUIDE.md#activation-putting-a-job-into-service)). 전체 설정 방법은
-[사용자 가이드](docs/USER-GUIDE.md#configuration)에 있습니다(영문. 사용자 가이드와 제약 목록은
-영문으로만 제공됩니다).
+([잡 활성화](docs/features/job-activation.md)). [시작하기](docs/features/getting-started.md)가 같은
+단계를 스크린샷과 함께 설명하고, [전역 설정](docs/features/global-settings.md)이 모든 항목을
+설명합니다(문서는 영문으로만 제공됩니다).
 
 ## 켜기 전에 읽어 둘 것
 
@@ -181,13 +190,30 @@ plugins**는 업그레이드를 함께 제안하지만 **Deploy Plugin**은 제�
 | `BatchControl/ViewHistory` | 모든 잡에 대한 이력 화면, 대시보드, CSV 내보내기 조회와 인시던트 확인·해결 |
 | `BatchControl/Manage` | 전역 설정 관리와 권한 창 회수(`Overall/Administer`가 함의) |
 
-[전체 규칙](docs/USER-GUIDE.md#3-assign-the-permissions).
+[전체 규칙](docs/features/reference/permissions.md)(Batch Control이 확인하는 Jenkins 기본 권한 포함).
 
 ## 문서
 
-- [사용자 가이드](docs/USER-GUIDE.md): 두 통제의 동작, 설정, 화면, 알림, 그리고 결정을 바꾸는
-  [제약](docs/USER-GUIDE.md#limitations).
-- [알려진 제약](docs/LIMITATIONS.md): 전체 목록.
+기능마다 [`docs/features/`](docs/features/README.md) 아래에 별도 문서가 있습니다(영문).
+[시작하기](docs/features/getting-started.md)와 [개념](docs/features/concepts.md)부터 읽고, 역할에 맞는
+문서로 넘어가십시오.
+
+| 역할 | 읽을 문서 |
+|---|---|
+| 설정하는 관리자 | [Getting started](docs/features/getting-started.md), [Global settings](docs/features/global-settings.md), [Authorization strategies](docs/features/authorization-strategies.md), [Configuration as Code](docs/features/configuration-as-code.md) |
+| 잡을 실행하거나 바꾸는 요청자 | [Run approval](docs/features/run-approval.md), [Change control and permission windows](docs/features/change-control.md) |
+| 결재자 | [Run approval](docs/features/run-approval.md), [Approver sets](docs/features/approver-sets.md), [Job activation](docs/features/job-activation.md) |
+| 감사 담당자 | [Audit history](docs/features/audit-history.md), [Change records](docs/features/change-records.md), [CSV exports and monthly summaries](docs/features/csv-and-monthly-summaries.md), [Record export](docs/features/record-export.md) |
+| 장애를 처리하는 운영자 | [Incidents](docs/features/incidents.md), [Run dashboard](docs/features/dashboard.md) |
+
+참조: [권한](docs/features/reference/permissions.md),
+[Configuration as Code 키](docs/features/reference/casc.md),
+[웹훅 페이로드](docs/features/reference/webhook-payloads.md),
+[REST API](docs/features/rest-api.md).
+
+- [알려진 제약](docs/LIMITATIONS.md): 전체 목록. 어느 통제든 켜기 전에 읽어 둘 만합니다.
+- [사용자 가이드](docs/USER-GUIDE.md): 예전의 한 페이지짜리 가이드. 기존 링크를 위해
+  남겨 두었습니다.
 - 이슈와 기능 요청: <https://github.com/jenkinsci/batch-control-plugin/issues>.
 
 ## 기여
