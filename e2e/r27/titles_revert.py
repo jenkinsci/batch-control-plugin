@@ -231,6 +231,15 @@ def md = java.security.MessageDigest.getInstance('SHA-256')
 return groovy.json.JsonOutput.toJson([lines: inner.size(), sha: md.digest(inner.join('|').getBytes('UTF-8')).encodeHex().toString()])""")
 
 
+def strategy_change_records(since):
+    """D-52: strategy change records written at or after the server time mark (epoch millis)."""
+    return lib.facts(f"""def res = []
+(new File(jenkins.model.Jenkins.get().rootDir, 'batch-control/changes').listFiles() ?: []).findAll {{ it.name.endsWith('.jsonl') }}.sort {{ it.name }}.each {{
+  it.eachLine('UTF-8') {{ l -> def m = new groovy.json.JsonSlurper().parseText(l)
+    if ((m.at as long) >= {since}L && m.type == 'STRATEGY_CHANGE') res << [user: m.user, detail: String.valueOf(m.detail), at: m.at] }} }}
+return groovy.json.JsonOutput.toJson(res)""")
+
+
 def settings():
     """Server state: the Batch Control settings the configuration form saves."""
     return lib.facts(lib.L25.CFG + """return groovy.json.JsonOutput.toJson([run: cfg.runControlEnabled,
@@ -1330,10 +1339,16 @@ def sec_R():
         s = revert_place("R", path, tag, n, matrix)
         if s is None:
             continue
+        mark = int(gv("return System.currentTimeMillis()"))
         kept = revert_through("R", s, path, tag, n, "ProjectMatrixAuthorizationStrategy")
+        reverted_records = strategy_change_records(mark)
         restored = lib.restore_strategy()
         check("R", "arrangement: the Batch Control strategy restored through the monitor's migrate endpoint, every entry "
               "kept", restored[1] == matrix and entries() == kept, restored=restored, entries=entries())
+        records = strategy_change_records(mark)
+        check("R", f"D-52: {path}: revert and install each write one STRATEGY_CHANGE by admin",
+              len(reverted_records) == 1 and len(records) == 2 and all(r["user"] == "admin" for r in records),
+              reverted_records=reverted_records, records=records)
     # a refused save re-renders the form inside the POST (e2e-04 FD-15): the entry is inside Advanced there as well
     cfg = settings()
     s = Session("admin")
