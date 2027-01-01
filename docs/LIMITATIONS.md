@@ -446,6 +446,25 @@ newer sections in English.
     contained that class, so only development and test instances can be
     affected (D-35e).
 
+<!-- Item 95 was added after 94 and sits here by topic. The comment ends the list so that it renders as 95, not 47. -->
+
+95. **Dismissing the strategy monitor hides it from Manage Jenkins, but
+    not from the Batch Control overview.** The `batch-control-strategy`
+    administrative monitor on Manage Jenkins carries core's **Dismiss**
+    button. Dismissing it hides the monitor from Manage Jenkins, so a
+    dismissed monitor is not evidence that the strategy is installed or
+    that its warnings about builds that run as SYSTEM and items changed
+    under a permission window no longer apply. The warnings and the
+    one-click install button stay visible to holders of
+    Overall/Administer in the **Administrator checks** section of the
+    Batch Control overview, which notes that the monitor is dismissed on
+    Manage Jenkins — that section is the place to look after a
+    dismissal. To bring the monitor back, go to Manage Jenkins › System,
+    open the **Administrative monitors** section, click its
+    **Administrative monitors** button, tick **Batch Control: grants
+    need a Batch Control authorization strategy**, and save.
+
+
 ## Automation and generated jobs
 
 Read this section before enabling run control on an instance that generates jobs
