@@ -11,6 +11,11 @@ where starting a job by hand or changing what it does is an operational change.
 Installing the plugin changes nothing by itself: both controls are off until an
 administrator turns them on.
 
+**Documentation:** [Getting started](docs/features/getting-started.md) ·
+[Concepts](docs/features/concepts.md) · [All features](docs/features/README.md) ·
+[Permissions](docs/features/reference/permissions.md) ·
+[Known limitations](docs/LIMITATIONS.md)
+
 ## See it in action
 
 **Requester's view:** a manual build of a protected job is refused, the same
@@ -30,45 +35,49 @@ demo in [`demo/`](demo/README.md).
 
 ## Key features
 
-- **Run approval.** A person's manual run of a protected job (Build Now, REST,
+- **[Run approval](docs/features/run-approval.md).** A person's manual run of a protected job (Build Now, REST,
   CLI, Replay) is refused at queue entry and becomes a run request. Only the
   designated approvers may decide it; the first decision closes it, and nobody
   approves their own request (administrators may, unless the settings say
-  otherwise). The approved build gets exactly the parameters the approver saw,
-  once.
-- **Activation.** A job created while run control is on starts with
+  otherwise; see [Approver sets](docs/features/approver-sets.md)). The approved build gets
+  exactly the parameters the approver saw, once.
+- **[Activation](docs/features/job-activation.md).** A job created while run control is on starts with
   **Require approval to run**, **Block cron (timer) triggers** and
   **Block upstream triggers** checked. It does not run on a timer, upstream
   trigger, SCM trigger or webhook until an approver activates it, and timer and
   upstream triggers also need those switches cleared. An approved hold request
   takes an activated job out of service again. Existing jobs keep their
   schedules.
-- **Permission windows.** A user without standing rights requests `CREATE`,
+- **[Permission windows](docs/features/change-control.md).** A user without standing rights requests `CREATE`,
   `CONFIGURE` or `DELETE` on one job or folder for a limited time; the window
   closes by itself. While change control is on, deleting a job needs an
   approved `DELETE` window even from a user whose standing permissions allow it
   (administrators excepted).
-- **Audit history independent of builds.** Runs, requests, decisions,
+- **[Audit history](docs/features/audit-history.md) independent of builds.** Runs, requests, decisions,
   configuration changes from every path (UI, REST, CLI, Job DSL) with diffs, and
   failures are kept under
-  `$JENKINS_HOME/batch-control/`, with history screens and CSV export but no
-  edit or delete before retention expiry.
-- **Incidents.** Failed and unstable runs open an incident (the default;
+  `$JENKINS_HOME/batch-control/`, with history screens, a
+  [run dashboard](docs/features/dashboard.md), [change records](docs/features/change-records.md)
+  and [CSV exports](docs/features/csv-and-monthly-summaries.md) but no edit or delete
+  before retention expiry.
+- **[Incidents](docs/features/incidents.md).** Failed and unstable runs open an incident (the default;
   aborted runs can be added in the settings) with the last 100 console lines,
   to acknowledge, resolve and rerun through a request.
-- **Chat and webhook notifications.** Approvers hear about requests in Slack,
+- **[Chat and webhook notifications](docs/features/chat-and-webhook-notifications.md).** Approvers hear about requests in Slack,
   Microsoft Teams (Workflows), Google Chat or any receiver of a JSON webhook,
   optionally signed with HMAC-SHA256. The message links to the request, and the decision is still made in
-  Jenkins. Off until a Jenkins administrator adds a channel
-  ([setup](docs/USER-GUIDE.md#chat-and-webhook-notifications)).
-- **Record export.** A continuous, lossless copy of every record, written by
+  Jenkins. Off until a Jenkins administrator adds a channel.
+- **[Record export](docs/features/record-export.md).** A continuous, lossless copy of every record, written by
   Jenkins into fixed `bc_*` tables in a PostgreSQL, MySQL or MariaDB database
   or posted as signed JSON to a webhook receiver, for audits and retention beyond Jenkins. Off until
-  a Jenkins administrator adds a target
-  ([setup](docs/USER-GUIDE.md#record-export)).
+  a Jenkins administrator adds a target.
 - **Fits your security setup.** Works through Batch Control variants of Matrix
-  Authorization Strategy and Role-based Authorization Strategy; e-mail
-  notifications (off by default); configurable with Configuration as Code.
+  Authorization Strategy and Role-based Authorization Strategy
+  ([Authorization strategies](docs/features/authorization-strategies.md));
+  [e-mail notifications](docs/features/mail-notifications.md) (off by default);
+  configurable with [Configuration as Code](docs/features/configuration-as-code.md) and,
+  per Pipeline job, with the [`properties` step](docs/features/pipeline-step.md); read
+  endpoints for [scripts and dashboards](docs/features/rest-api.md).
 
 ## Screenshots
 
@@ -175,8 +184,10 @@ logins and a walkthrough are in [`demo/README.md`](demo/README.md).
    and chooses **Approve** or **Reject**. On approval the build is queued.
 
 Jobs created while run control is on need an approved activation before they run
-unattended ([Activation](docs/USER-GUIDE.md#activation-putting-a-job-into-service)).
-The full setup is in the [user guide](docs/USER-GUIDE.md#configuration).
+unattended ([Job activation](docs/features/job-activation.md)).
+[Getting started](docs/features/getting-started.md) walks through the same steps with
+screenshots, and [Global settings](docs/features/global-settings.md) explains every
+field.
 
 ## Read before you turn it on
 
@@ -202,14 +213,32 @@ The full setup is in the [user guide](docs/USER-GUIDE.md#configuration).
 | `BatchControl/ViewHistory` | View the history screens, dashboards and CSV exports, for every job, and acknowledge or resolve incidents |
 | `BatchControl/Manage` | Manage the global configuration and revoke windows (implied by `Overall/Administer`) |
 
-[The full rules](docs/USER-GUIDE.md#3-assign-the-permissions).
+[The full rules](docs/features/reference/permissions.md), including the core
+permissions Batch Control checks.
 
 ## Documentation
 
-- [User guide](docs/USER-GUIDE.md): how both controls work, configuration, the
-  screens, notifications, and the [limitations](docs/USER-GUIDE.md#limitations)
-  that change decisions.
-- [Known limitations](docs/LIMITATIONS.md): the complete list.
+Every feature has its own page under [`docs/features/`](docs/features/README.md). Start
+with [Getting started](docs/features/getting-started.md) and
+[Concepts](docs/features/concepts.md), then read by role:
+
+| You are | Read |
+|---|---|
+| An administrator setting it up | [Getting started](docs/features/getting-started.md), [Global settings](docs/features/global-settings.md), [Authorization strategies](docs/features/authorization-strategies.md), [Configuration as Code](docs/features/configuration-as-code.md) |
+| A requester who runs or changes jobs | [Run approval](docs/features/run-approval.md), [Change control and permission windows](docs/features/change-control.md) |
+| An approver | [Run approval](docs/features/run-approval.md), [Approver sets](docs/features/approver-sets.md), [Job activation](docs/features/job-activation.md) |
+| An auditor | [Audit history](docs/features/audit-history.md), [Change records](docs/features/change-records.md), [CSV exports and monthly summaries](docs/features/csv-and-monthly-summaries.md), [Record export](docs/features/record-export.md) |
+| An operator who handles failures | [Incidents](docs/features/incidents.md), [Run dashboard](docs/features/dashboard.md) |
+
+Reference: [Permissions](docs/features/reference/permissions.md),
+[Configuration as Code keys](docs/features/reference/casc.md),
+[Webhook payloads](docs/features/reference/webhook-payloads.md),
+[REST API](docs/features/rest-api.md).
+
+- [Known limitations](docs/LIMITATIONS.md): the complete list, worth reading
+  before you turn either control on.
+- [User guide](docs/USER-GUIDE.md): the earlier single-page guide, kept for
+  its links.
 - Issues and feature requests: <https://github.com/jenkinsci/batch-control-plugin/issues>.
 
 ## Contributing

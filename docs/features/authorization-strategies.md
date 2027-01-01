@@ -51,7 +51,7 @@ pages' validation to role-strategy's own code, so the pages behave as they do on
 role-based strategy. Batch Control does not load next to an older role-strategy.
 
 > [!NOTE]
-> Not yet released: role-strategy 928 and newer add a user and group search to **Assign Roles**. The
+> Available since 1963.ve560ed762ecd: role-strategy 928 and newer add a user and group search to **Assign Roles**. The
 > variant forwards the search to role-strategy, so it works as on the plain strategy for users who
 > may manage roles (test T-02-221, issue #166). With role-strategy 927, which has no search, the page
 > has none under either strategy.
@@ -172,6 +172,23 @@ A second monitor, **Batch Control: standing change permissions bypass change con
 and groups that hold `Job/Create`, `Job/Configure`, `Job/Delete` or `Job/Move` directly from the
 strategy, outside permission windows. It reads only global matrix entries and global roles
 ([item 12](../LIMITATIONS.md#the-authorization-strategy)).
+
+### Administrator checks on the Batch Control page
+
+> **Available since:** 1963.ve560ed762ecd
+
+Holders of `Overall/Administer` see an **Administrator checks** section on the Batch Control overview
+(`/batch-control/`). It repeats what the two monitors above report, each in its own box titled with the
+monitor's name and with the same buttons, such as **Mark as reviewed**. A monitor dismissed on
+**Manage Jenkins** is still listed here, with the note *This monitor is dismissed on Manage Jenkins.*,
+so dismissing a monitor never hides its remedy. With nothing to report, the section says
+*No findings: the Batch Control monitors under Manage Jenkins have nothing to report.*
+
+- Nobody else sees the section, including holders of `BatchControl/Manage` without
+  `Overall/Administer`.
+- While no Batch Control strategy is installed, only the strategy monitor's box is shown: the warning
+  about the missing strategy comes from that monitor alone.
+- The section adds no tab and no count; the tabs and their badges are unchanged.
 
 ## What is recorded
 

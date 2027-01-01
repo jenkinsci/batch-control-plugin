@@ -123,7 +123,8 @@ approvers' channel" is what most installations want first.
 A channel receives each subscribed event **once**, whoever the event's
 recipients are. The message names the designated approvers in plain text
 (`Approvers: alice, bob`) rather than mentioning them, because a webhook
-cannot resolve a Jenkins user to a chat user (section 2, point 2).
+cannot resolve a Jenkins user to a chat user (section 2, point 2). A message
+that names a decider or canceller leaves the approvers out (D-88a).
 
 To still ping someone, a Slack channel may name one **Slack user group**
 (`mentionGroupId`, for example the group behind `@batch-approvers`), which the
@@ -496,8 +497,8 @@ The fixed schema is deliberate: no user-defined templates (section 10).
   Google Chat URLs are HTTPS anyway, so an HTTPS-only rule for them would
   protect little, and `http://` keeps self-hosted relays and the tests' local
   receiver possible. (Changed at implementation start, 2026-12-18.) Google Chat
-  turns an `http://` button link into `https://`, so its "Open request" button
-  works only when Jenkins answers over HTTPS.
+  turns an `http://` button link into `https://`, so its button works only
+  when Jenkins answers over HTTPS.
 - **Retries.** Up to two retries, after 2 s and 10 s, when nothing was sent (a
   refused connection, a connect timeout, an unknown host), on HTTP 429
   (honouring `Retry-After` given in seconds or as an HTTP-date, capped at 30 s)
