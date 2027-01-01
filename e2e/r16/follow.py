@@ -17,6 +17,8 @@ X  w16 holds a CONFIGURE window on r16-delf/x. configurer (standing Item/Delete,
    The administrator deletes the folder in the browser: the DELETE change records of the folder and of every item
    inside it name admin (core deletes the children as SYSTEM; 1864bdc), the window ends (GRANT_REVOKE by admin) and
    confers nothing on an item re-created at r16-delf/x; the Changes screen shows the deletions under admin, none SYSTEM
+   dr16 and dn16 (standing Item/Delete, no window) try Delete Project on r16-delmsg/job: both refused; dr16 (may request
+   windows) is pointed to Grants, dn16 to an administrator; the job stays (D-78)
 C  mv16 has native Item/Move on r16-mvsrc/mv-job and Item/Create on r16-mvdst1 and r16-mvdst2, no Delete: a move is
    refused (403, plain message naming Delete, nothing moved); the same move repeated within a minute writes one
    GRANT_VIOLATION; a move to another destination writes its own; after the minute the same move writes again
@@ -204,6 +206,66 @@ def sec_M():
     api("admin", J(new) + "/doDelete", "POST")
 
 
+def arrange_job_deleters():
+    """D-78: two users with standing Item/Delete on r16-delmsg and no window; only dr16 may request windows."""
+    return groovy(r'''
+import hudson.model.*
+import hudson.security.*
+import org.jenkinsci.plugins.matrixauth.*
+import com.cloudbees.hudson.plugins.folder.properties.AuthorizationMatrixProperty as FAMP
+def j = jenkins.model.Jenkins.get()
+def s = j.getAuthorizationStrategy()
+['dr16', 'dn16'].each { u ->
+  if (User.getById(u, false) == null) j.getSecurityRealm().createAccount(u, "''' + ENV["BC_OTHER_PASSWORD"] + r'''")
+  ['hudson.model.Hudson.Read', 'hudson.model.View.Read'].each { s.add(Permission.fromId(it), new PermissionEntry(AuthorizationType.USER, u)) }
+}
+s.add(Permission.fromId('io.jenkins.plugins.batchcontrol.security.BatchControlPermissions.RequestGrant'),
+      new PermissionEntry(AuthorizationType.USER, 'dr16'))
+j.save()
+def F = com.cloudbees.hudson.plugins.folder.Folder
+def d = j.getItem('r16-delmsg') ?: j.createProject(F, 'r16-delmsg')
+if (d.getItem('job') == null) d.createProject(FreeStyleProject, 'job')
+def prop = d.getProperties().get(FAMP)
+if (prop == null) { prop = new FAMP([:]); d.addProperty(prop) }
+['dr16', 'dn16'].each { u -> [Item.READ, Item.DELETE].each { prop.add(it, new PermissionEntry(AuthorizationType.USER, u)) } }
+d.save()
+return 'ok'
+''')
+
+
+def refused_job_delete(user, tag):
+    """`user` presses Delete Project on r16-delmsg/job; returns the response status and the refusal page's text."""
+    s = Session(user)
+    s.go(J("r16-delmsg/job") + "/")
+    entry = s.page.locator("#tasks a, #tasks button, .jenkins-app-bar a, .jenkins-app-bar button", has_text=re.compile(r"Delete Project"))
+    refusal, status = "", None
+    if not entry.count():  # the new job page keeps Delete Project in the app bar's "More actions" menu
+        more = s.page.get_by_test_id("app-bar-overflow-button")
+        if more.count():
+            more.first.click()
+            entry = s.page.locator(".tippy-box .jenkins-dropdown__item", has_text=re.compile(r"Delete Project"))
+            try:
+                entry.first.wait_for(state="visible", timeout=5000)
+            except Exception as e:  # noqa
+                note("X", f"no Delete Project in {user}'s More actions menu", error=repr(e)[:200])
+    if entry.count():
+        entry.first.click()
+        s.page.wait_for_selector("dialog[open] button[data-id=ok]", timeout=10000)
+        try:
+            with s.page.expect_navigation(timeout=20000) as nav:
+                s.page.locator("dialog[open] button[data-id=ok]").first.click()
+            status = nav.value.status if nav.value else None
+        except Exception as e:  # noqa
+            note("X", f"no navigation after {user}'s delete confirmation", error=repr(e)[:200])
+        s.page.wait_for_load_state("load")
+        refusal = re.sub(r"\s+", " ", s.text())
+        if status is None and any(b.startswith("400 POST") and b.endswith("/job/r16-delmsg/job/job/doDelete") for b in s.bad):
+            status = 400  # the dialog's form POST answered 400
+        s.shot("#main-panel", f"R16-FOLLOW-X-{tag}")
+    s.done()
+    return status, refusal
+
+
 def sec_X():
     revoke_all(U)
     gid = window(U, "r16-delf/x", ["CONFIGURE"], reason="e2e-16 deletion: configure r16-delf/x")
@@ -278,6 +340,19 @@ def s=d.getItem('sub') ?: d.createProject(F,'sub'); if(s.getItem('y')==null) s.c
     check("X", "the Changes screen lists the deletions of the folder and its items under admin, none under SYSTEM",
           len(shown) >= 4 and all(re.search(r"\badmin\b", r) for r in shown[:4]) and not any("SYSTEM" in r for r in shown[:4]),
           rows=shown[:5])
+
+    # D-78: the refused deletion of a job tells each user what they can do about it
+    arrange_job_deleters()
+    status, text = refused_job_delete("dr16", "03-requester-refused")
+    check("X", "dr16 (Item/Delete, may request windows) is refused Delete Project: 400 page naming the Delete window and "
+          "pointing to Grants, not to an administrator; the job stays (D-78)",
+          status == 400 and "Delete permission window" in text and "Grants screen" in text
+          and "Ask a Jenkins administrator" not in text and exists("r16-delmsg/job"), status=status, text=text[:300])
+    status, text = refused_job_delete("dn16", "04-non-requester-refused")
+    check("X", "dn16 (Item/Delete, may not request windows) is refused Delete Project: 400 page telling them to ask an "
+          "administrator, not pointing to Grants; the job stays (D-78)",
+          status == 400 and "Delete permission window" in text and "Ask a Jenkins administrator" in text
+          and "Grants screen" not in text and exists("r16-delmsg/job"), status=status, text=text[:300])
 
 
 def arrange_mover():
