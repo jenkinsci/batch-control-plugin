@@ -239,6 +239,15 @@ def refused_job_delete(user, tag):
     s.go(J("r16-delmsg/job") + "/")
     entry = s.page.locator("#tasks a, #tasks button, .jenkins-app-bar a, .jenkins-app-bar button", has_text=re.compile(r"Delete Project"))
     refusal, status = "", None
+    if not entry.count():  # the new job page keeps Delete Project in the app bar's "More actions" menu
+        more = s.page.get_by_test_id("app-bar-overflow-button")
+        if more.count():
+            more.first.click()
+            entry = s.page.locator(".tippy-box .jenkins-dropdown__item", has_text=re.compile(r"Delete Project"))
+            try:
+                entry.first.wait_for(state="visible", timeout=5000)
+            except Exception as e:  # noqa
+                note("X", f"no Delete Project in {user}'s More actions menu", error=repr(e)[:200])
     if entry.count():
         entry.first.click()
         s.page.wait_for_selector("dialog[open] button[data-id=ok]", timeout=10000)
