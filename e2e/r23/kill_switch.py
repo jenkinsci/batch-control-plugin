@@ -2,13 +2,16 @@
 JENKINS_HOME/batch-control/changes/ unwritable, turning change control off (the kill switch) completes: no 500, off in
 memory and on disk, every open permission window revoked, and after change control is back on the window confers nothing.
 
-usage: python kill_switch.py [AFS]   rows: out/kill_switch.jsonl, shots: screenshots/run-23/R23-R3-01-*.png
+usage: python kill_switch.py [ATFS]   rows: out/kill_switch.jsonl, shots: screenshots/run-23/R23-R3-01-*.png
 Item r23-killswitch (Freestyle); the requester (no standing Job/Configure) gets a 15-minute CONFIGURE window from
 approver-1 (REST). The fault is arranged with `docker exec -u root` (chmod 555 on changes/, 444 on its files) and the
 exact modes are restored after each section and at the end, also on failure. Change control is left on.
 
 A  arrangement: the item, change control on, changes/ writable; premise: the requester can neither open nor save the
    item's configuration (403).
+T  the record of the switch: with changes/ writable, the administrator unticks "change control" on
+   /manage/batch-control-configuration/ and saves, then ticks it and saves: exactly two CONFIG_TOGGLE records, both by
+   admin, first true -> false, then false -> true; change control is on again in memory and in the stored configuration.
 F  the form path: inside the window (premise: the requester's config.xml POST answers 200), changes/ unwritable, the
    administrator unticks "change control" on /manage/batch-control-configuration/ in a new browser context and saves:
    the save answers below 500 and the page is no error page; change control is off in memory and in the stored
@@ -140,6 +143,37 @@ def sec_A():
           created=created, writable=writable, change_control=on, configure=get, save=post, container=lib.CONTAINER)
 
 
+def sec_T():
+    mark = lib.changes_mark()
+    s = Session("admin", fresh=True)
+
+    # turn the switch off
+    s.go("/manage/batch-control-configuration/")
+    s.page.locator('input[name="_.changeControlEnabled"]').set_checked(False, force=True)
+    with s.page.expect_response(lambda r: "configSubmit" in r.url and r.request.method == "POST"):
+        s.page.locator('button[name="Submit"]').click()
+    s.page.wait_for_load_state("load")
+
+    # turn the switch on
+    s.go("/manage/batch-control-configuration/")
+    s.page.locator('input[name="_.changeControlEnabled"]').set_checked(True, force=True)
+    with s.page.expect_response(lambda r: "configSubmit" in r.url and r.request.method == "POST"):
+        s.page.locator('button[name="Submit"]').click()
+    s.page.wait_for_load_state("load")
+
+    s.done()
+    records = lib.changes_since(mark, lambda r: r.get("type") == "CONFIG_TOGGLE")
+    check("T", "exactly two CONFIG_TOGGLE records were written", len(records) == 2, records=records)
+    check("T", "both records are by admin and for change control",
+          bool(records) and all(r["user"] == "admin" and r["target"] == "changeControlEnabled"
+                                for r in records))
+    details = [r["detail"] for r in records]
+    check("T", "the first record is on to off, the second is off to on",
+          details == ["true -> false", "false -> true"], details=details)
+    check("T", "change control is on again in memory and in the stored configuration",
+          change_control() == "true" and stored_change_control() == "true")
+
+
 def sec_F():
     gid = open_window("F")
     fault = break_changes()
@@ -187,4 +221,4 @@ def cleanup():
 
 
 if __name__ == "__main__":
-    lib.run(sys.argv, {"A": sec_A, "F": sec_F, "S": sec_S}, cleanup)
+    lib.run(sys.argv, {"A": sec_A, "T": sec_T, "F": sec_F, "S": sec_S}, cleanup)
